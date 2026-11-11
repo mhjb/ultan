@@ -1,0 +1,10 @@
+local/
+app/node_modules/
+app/wrangler.jsonc
+app/.dev.vars
+app/.wrangler/
+app/dist/
+app/playwright-report/
+app/test-results/
+*.tsbuildinfo
+.DS_Store

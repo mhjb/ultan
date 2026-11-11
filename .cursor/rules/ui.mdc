@@ -1,0 +1,13 @@
+---
+description: House style, accessibility, page weight
+globs: app/src/web/**,app/public/**
+alwaysApply: false
+---
+
+Server-rendered HTML first. OPAC search and record pages work without JavaScript and do not load HTMX.
+
+Use libraryName() and libraryShortName() for every visible library name. Do not hardcode an instance name.
+
+Self-host at most two font files: IBM Plex Sans regular and IBM Plex Mono regular, subsetted woff2. They count toward the 100 KB page budget, excluding cover images only.
+
+White background, buttercup accent, WCAG 2.1 AA contrast for text. CSRF on every state-changing form, staff and borrower.

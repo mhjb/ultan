@@ -1,0 +1,197 @@
+import { describe, expect, it } from "vitest";
+import { lcShapeWarning, lcSortKey, spineLines } from "../../src/domain/call-number.ts";
+import { apa7 } from "../../src/domain/citations.ts";
+import { calendarDate, dueInstant, shouldRunDailyJob } from "../../src/domain/clock.ts";
+import { decideCheckout, decideRenewal, itemStatus, type CheckoutInput } from "../../src/domain/circulation.ts";
+import { isbn10To13, isbn13To10, isIsbn } from "../../src/domain/isbn.ts";
+import { labelRow, ownershipTemplate, resolveTemplate, toZpl } from "../../src/domain/labels.ts";
+import { extractRecord, marcFromQuickForm, normaliseHeading } from "../../src/domain/marc.ts";
+import { noticeForLoan, renderNotice } from "../../src/domain/notices.ts";
+import { parseQuery } from "../../src/domain/search-query.ts";
+import { normaliseForSearch } from "../../src/domain/text.ts";
+import { libraryName, withLibraryIdentity } from "../../src/lib/brand.ts";
+
+const zone = "Pacific/Auckland";
+
+function checkout(over: Partial<CheckoutInput> = {}): CheckoutInput {
+  return {
+    item: { barcode: "2026-0001", notForLoan: 0, itemTypeNotForLoan: false, lost: false, withdrawn: false, damaged: false },
+    patron: { id: 1, expiry: "2027-01-01", restrictionNote: "", restrictedUntil: null, status: "active" },
+    openLoan: null,
+    heldForOther: false,
+    overdueCount: 0,
+    openLoanCount: 0,
+    rule: { loanDays: 14, renewals: 2, renewalDays: 14, maxLoans: 10, holdsAllowed: 4 },
+    closedDays: new Set<string>(),
+    now: new Date("2026-11-11T00:00:00.000Z"),
+    timeZone: zone,
+    channel: "desk",
+    staffOverride: false,
+    overrideDueAt: null,
+    ...over,
+  };
+}
+
+describe("search and classification", () => {
+  it("OPAC-1 normaliseForSearch folds Küng, ß and ł", () => {
+    expect(normaliseForSearch("Küng")).toBe("kung");
+    expect(normaliseForSearch("Straße")).toBe("strasse");
+    expect(normaliseForSearch("Łódź")).toBe("lodz");
+  });
+
+  it("OPAC-1 parseQuery keeps phrases and prefixes the last word", () => {
+    expect(parseQuery('ti:"sermon on the mount" theolog')).toEqual({
+      kind: "match",
+      match: 'title : "sermon on the mount" theolog*',
+    });
+  });
+
+  it("OPAC-1 a bare ISBN jumps to the record", () => {
+    expect(parseQuery("9780306406157").kind).toBe("isbn");
+  });
+
+  it("CAT-10 warns when a call number has no cutter", () => {
+    expect(lcShapeWarning("BS2095")).toMatch(/cutter/);
+    expect(lcShapeWarning("BS2095 .H86 2017")).toBeNull();
+  });
+
+  it("LBL-1 splits BS2095 .H86 2017 without breaking the cutter", () => {
+    expect(spineLines("BS2095 .H86 2017")).toEqual(["BS2095", ".H86", "2017"]);
+    expect(spineLines("BS2095 .H86 2017", "NORTH")).toEqual(["NORTH", "BS2095", ".H86", "2017"]);
+  });
+
+  it("orders LC numbers with a padded class number and decimal cutters", () => {
+    expect(lcSortKey("E184.5 .A5") < lcSortKey("E184.52 .A5")).toBe(true);
+    expect(lcSortKey("QA76 .H8") < lcSortKey("QA76 .H86")).toBe(true);
+    expect(lcSortKey("QA76 .H86") < lcSortKey("QA76 .H9")).toBe(true);
+  });
+});
+
+describe("circulation rules", () => {
+  it("CIRC-2 blocks checkout when the patron is expired", () => {
+    const decision = decideCheckout(checkout({ patron: { id: 1, expiry: "2020-01-01", restrictionNote: "", restrictedUntil: null, status: "active" } }));
+    expect(decision.outcome).toBe("block");
+    if (decision.outcome === "block") expect(decision.code).toBe("EXPIRED");
+  });
+
+  it("CIRC-2 blocks a reference item unless staff override a due date", () => {
+    const blocked = decideCheckout(checkout({ item: { barcode: "A00001", notForLoan: 1, itemTypeNotForLoan: false, lost: false, withdrawn: false, damaged: false } }));
+    expect(blocked).toMatchObject({ outcome: "block", code: "NOT_FOR_LOAN" });
+    const allowed = decideCheckout(checkout({
+      item: { barcode: "A00001", notForLoan: 1, itemTypeNotForLoan: false, lost: false, withdrawn: false, damaged: false },
+      staffOverride: true,
+      overrideDueAt: "2026-11-12T10:00:00.000Z",
+    }));
+    expect(allowed).toMatchObject({ outcome: "ok", dueAt: "2026-11-12T10:00:00.000Z" });
+  });
+
+  it("CIRC-3 asks staff to confirm when the borrower has overdues", () => {
+    const decision = decideCheckout(checkout({ overdueCount: 2 }));
+    expect(decision).toMatchObject({ outcome: "confirm", code: "RESERVE_WAITING" });
+  });
+
+  it("PWA-10 refuses a phone checkout that would need staff confirmation", () => {
+    const decision = decideCheckout(checkout({ channel: "phone", heldForOther: true }));
+    expect(decision).toMatchObject({ outcome: "block", message: "Please ask at the desk." });
+  });
+
+  it("CIRC-1 moves a due date off a closed day", () => {
+    const due = dueInstant("2026-11-11", 14, new Set(["2026-11-25"]), zone);
+    expect(calendarDate(new Date(due), zone)).toBe("2026-11-26");
+  });
+
+  it("CIRC-5 blocks a renewal when another patron holds the item", () => {
+    const decision = decideRenewal({
+      openLoan: { patronId: 1, dueAt: "2026-11-20T00:00:00.000Z", renewals: 0 },
+      rule: { loanDays: 14, renewals: 2, renewalDays: 14, maxLoans: 10, holdsAllowed: 4 },
+      heldForOther: true,
+      closedDays: new Set(),
+      now: new Date("2026-11-11T00:00:00.000Z"),
+      timeZone: zone,
+    });
+    expect(decision).toMatchObject({ outcome: "block", code: "RESERVED" });
+  });
+
+  it("REF-2 itemStatus says not for loan before an open loan", () => {
+    expect(itemStatus(
+      { barcode: "A", notForLoan: 1, itemTypeNotForLoan: false, lost: false, withdrawn: false, damaged: false },
+      { dueAt: "2026-11-20T00:00:00.000Z" },
+      null,
+    ).name).toBe("not_for_loan");
+  });
+});
+
+describe("notices, labels, brand", () => {
+  it("NOTE-1 picks due soon and the configured overdue days", () => {
+    const due = new Date("2026-11-14T10:00:00.000Z");
+    expect(noticeForLoan(due.toISOString(), new Date("2026-11-11T10:00:00.000Z"), "UTC", 3, [1, 14, 28])).toBe("due_soon");
+    const overdue = new Date("2026-11-10T10:00:00.000Z");
+    expect(noticeForLoan(overdue.toISOString(), new Date("2026-11-11T10:00:00.000Z"), "UTC", 3, [1, 14, 28])).toBe("overdue");
+  });
+
+  it("NOTE-1 runs only when the local hour is 07:00", () => {
+    expect(shouldRunDailyJob(new Date("2026-11-11T18:00:00.000Z"), 7, zone)).toBe(true);
+    expect(shouldRunDailyJob(new Date("2026-06-15T19:00:00.000Z"), 7, zone)).toBe(true);
+    expect(shouldRunDailyJob(new Date("2026-11-11T19:00:00.000Z"), 7, zone)).toBe(false);
+  });
+
+  it("NOTE-3 renders a patron name and an item loop", () => {
+    expect(renderNotice("Hello {{patron.first_name}}\n{{#items}}- {{item.title}}\n{{/items}}", { first_name: "Ada" }, [{ title: "Example" }])).toBe(
+      "Hello Ada\n- Example\n",
+    );
+  });
+
+  it("LBL-2 puts the barcode text in the QR field", () => {
+    const resolved = resolveTemplate(ownershipTemplate(), {
+      libraryShortName: "Library",
+      address: "1 Example Street",
+      barcode: "2026-0001",
+      callNumber: "BS2095 .H86 2017",
+      spineLines: ["BS2095", ".H86", "2017"],
+      branchCode: "NORTH",
+      title: "Example",
+    });
+    expect(toZpl(resolved)).toContain("^FD2026-0001^FS");
+    expect(labelRow([resolved, resolved], 1)).toHaveLength(3);
+  });
+
+  it("OPAC-6 builds an APA citation", () => {
+    expect(apa7({ authors: ["Example, A."], year: "2017", title: "Example title", edition: "", publisher: "Example Press" })).toContain("Example Press");
+  });
+
+  it("CAT-1 quick form writes a 245 and a 050", () => {
+    const extracted = extractRecord(marcFromQuickForm({
+      title: "Example title",
+      author: "A. Example",
+      isbn: "9780306406157",
+      edition: "",
+      publisher: "Example Press",
+      pubYear: "2017",
+      extent: "",
+      series: "",
+      note: "",
+      summary: "",
+      subjects: ["Theology"],
+      lcClass: "BS2095",
+      lcCutter: ".H86",
+      dewey: "",
+    }));
+    expect(extracted.title).toBe("Example title");
+    expect(extracted.callNumber).toContain("BS2095");
+    expect(extracted.isbns).toContain("9780306406157");
+    expect(isIsbn("9780306406157")).toBe(true);
+    expect(isbn13To10("9780306406157")).toBeTruthy();
+    expect(isbn10To13(isbn13To10("9780306406157")!)).toBe("9780306406157");
+  });
+
+  it("AUTH-3 normalises a heading without punctuation", () => {
+    expect(normaliseHeading("Wright, N. T.")).toBe(normaliseHeading("wright n t"));
+  });
+
+  it("BRAND-1 libraryName defaults to Library", () => {
+    expect(libraryName()).toBe("Library");
+    withLibraryIdentity("Example Library", "Example", () => {
+      expect(libraryName()).toBe("Example Library");
+    });
+  });
+});

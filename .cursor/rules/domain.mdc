@@ -1,0 +1,11 @@
+---
+description: Pure business rules and table-driven tests
+globs: app/src/domain/**,app/tests/unit/**
+alwaysApply: false
+---
+
+Business rules live in app/src/domain as pure functions. No Workers, D1, R2, fetch, or filesystem APIs in that folder.
+
+Name tests after requirement IDs. Prefer table-driven cases for circulation decisions, due dates, call-number sorting, and search normalisation.
+
+Dates going into due-date maths are calendar dates in the library time zone. Stored instants are UTC ISO strings.

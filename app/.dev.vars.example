@@ -1,0 +1,5 @@
+BOOTSTRAP_ADMIN_EMAIL=admin@example.org.nz
+GOOGLE_CLIENT_ID=
+GOOGLE_CLIENT_SECRET=
+EMAIL_FROM=notices@example.org.nz
+APP_TIMEZONE=Pacific/Auckland

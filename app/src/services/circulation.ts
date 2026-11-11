@@ -1,0 +1,370 @@
+import { calendarDate } from "../domain/clock.ts";
+import {
+  decideCheckout,
+  decideRenewal,
+  isReference,
+  itemStatus,
+  lookupLoanRule,
+  type ItemFlags,
+  type LoanRule,
+  type PatronFlags,
+} from "../domain/circulation.ts";
+import { canPlaceHold, nextQueuedHold, queuePosition, type HoldRow } from "../domain/holds.ts";
+import type { Database, Statement } from "../db/database.ts";
+import { identity } from "../db/queries.ts";
+
+type ItemRow = {
+  id: number;
+  record_id: number;
+  barcode: string;
+  not_for_loan: number;
+  lost: number;
+  withdrawn: number;
+  damaged: number;
+  item_type: string;
+  home_branch: string;
+  current_branch: string;
+  call_number: string;
+  location: string;
+  collection: string;
+  enumchron: string;
+  public_note: string;
+};
+
+type PatronRow = {
+  id: number;
+  card_number: string;
+  surname: string;
+  first_name: string;
+  preferred_name: string;
+  category: string;
+  email: string;
+  phone: string;
+  expiry: string | null;
+  restriction_note: string;
+  restricted_until: string | null;
+  status: string;
+  phone_circ_enabled: number;
+  phone_circ_until: string | null;
+};
+
+type RuleRow = LoanRule & { category: string; itemType: string; branch: string | null };
+
+const ITEM_SQL = "select * from items where barcode = ?";
+
+export async function loadRules(db: Database): Promise<RuleRow[]> {
+  const rows = await db.all<{
+    patron_category: string;
+    item_type: string;
+    branch: string | null;
+    loan_days: number;
+    renewals: number;
+    renewal_days: number;
+    max_loans: number | null;
+    holds_allowed: number | null;
+  }>("select * from loan_rules");
+  return rows.map((row) => ({
+    category: row.patron_category,
+    itemType: row.item_type,
+    branch: row.branch,
+    loanDays: row.loan_days,
+    renewals: row.renewals,
+    renewalDays: row.renewal_days,
+    maxLoans: row.max_loans,
+    holdsAllowed: row.holds_allowed,
+  }));
+}
+
+async function itemTypeNotForLoan(db: Database, code: string): Promise<boolean> {
+  const row = await db.get<{ not_for_loan: number }>(
+    "select not_for_loan from lookups where kind = 'item_type' and code = ?",
+    [code],
+  );
+  return (row?.not_for_loan ?? 0) !== 0;
+}
+
+function flags(item: ItemRow, typeNotForLoan: boolean): ItemFlags {
+  return {
+    barcode: item.barcode,
+    notForLoan: item.not_for_loan,
+    itemTypeNotForLoan: typeNotForLoan,
+    lost: item.lost !== 0,
+    withdrawn: item.withdrawn !== 0,
+    damaged: item.damaged !== 0,
+  };
+}
+
+function patronFlags(patron: PatronRow): PatronFlags {
+  return {
+    id: patron.id,
+    expiry: patron.expiry,
+    restrictionNote: patron.restriction_note,
+    restrictedUntil: patron.restricted_until,
+    status: patron.status,
+  };
+}
+
+export async function checkoutBarcode(
+  db: Database,
+  input: {
+    patronId: number;
+    barcode: string;
+    channel: "desk" | "phone";
+    actor: string;
+    now: Date;
+    staffOverride?: boolean;
+    overrideDueAt?: string | null;
+    returnBranch?: string | null;
+  },
+): Promise<{ ok: true; dueAt: string } | { ok: false; code: string; message: string; needsConfirm?: boolean }> {
+  const { zone } = await identity(db);
+  const patron = await db.get<PatronRow>("select * from patrons where id = ?", [input.patronId]);
+  if (!patron) return { ok: false, code: "UNKNOWN_BARCODE", message: "Borrower not found." };
+  if (input.channel === "phone") {
+    const today = calendarDate(input.now, zone);
+    const allowed = patron.phone_circ_enabled === 1 && (!patron.phone_circ_until || patron.phone_circ_until >= today);
+    if (!allowed) return { ok: false, code: "NOT_FOR_LOAN", message: "Phone check-out is not switched on for this borrower." };
+  }
+  const item = await db.get<ItemRow>(ITEM_SQL, [input.barcode]);
+  const typeNotForLoan = item ? await itemTypeNotForLoan(db, item.item_type) : false;
+  const openLoan = item
+    ? await db.get<{ patron_id: number; due_at: string; renewals: number }>(
+        "select patron_id, due_at, renewals from loans where item_id = ? and returned_at is null",
+        [item.id],
+      )
+    : undefined;
+  const waiting = item
+    ? await db.get<{ patron_id: number }>(
+        "select patron_id from holds where item_id = ? and status = 'waiting' and patron_id != ?",
+        [item.id, patron.id],
+      )
+    : undefined;
+  const queuedOther = item
+    ? await db.get<{ id: number }>(
+        "select id from holds where record_id = ? and status = 'queued' and patron_id != ? limit 1",
+        [item.record_id, patron.id],
+      )
+    : undefined;
+  const overdue = await db.get<{ n: number }>(
+    "select count(*) as n from loans where patron_id = ? and returned_at is null and due_at < ?",
+    [patron.id, input.now.toISOString()],
+  );
+  const openCount = await db.get<{ n: number }>(
+    "select count(*) as n from loans where patron_id = ? and returned_at is null",
+    [patron.id],
+  );
+  const rules = await loadRules(db);
+  const rule = item ? lookupLoanRule(rules, patron.category, item.item_type, item.home_branch) : null;
+  const closed = new Set((await db.all<{ date: string }>("select date from closed_days")).map((row) => row.date));
+  const decision = decideCheckout({
+    item: item ? flags(item, typeNotForLoan) : null,
+    patron: patronFlags(patron),
+    openLoan: openLoan ? { patronId: openLoan.patron_id, dueAt: openLoan.due_at, renewals: openLoan.renewals } : null,
+    heldForOther: Boolean(waiting || queuedOther),
+    overdueCount: overdue?.n ?? 0,
+    openLoanCount: openCount?.n ?? 0,
+    rule,
+    closedDays: closed,
+    now: input.now,
+    timeZone: zone,
+    channel: input.channel,
+    staffOverride: input.staffOverride ?? false,
+    overrideDueAt: input.overrideDueAt ?? null,
+  });
+  if (decision.outcome === "confirm") {
+    return { ok: false, code: decision.code, message: decision.message, needsConfirm: true };
+  }
+  if (decision.outcome === "block") return { ok: false, code: decision.code, message: decision.message };
+  if (!item) return { ok: false, code: "UNKNOWN_BARCODE", message: "That barcode is not in the catalogue." };
+
+  const statements: Statement[] = [];
+  if (openLoan && openLoan.patron_id === patron.id) {
+    statements.push({
+      sql: "update loans set returned_at = ? where item_id = ? and returned_at is null",
+      params: [input.now.toISOString(), item.id],
+    });
+  }
+  statements.push({
+    sql: `insert into loans (item_id, patron_id, checked_out_at, due_at, renewals, channel)
+          values (?, ?, ?, ?, 0, ?)`,
+    params: [item.id, patron.id, input.now.toISOString(), decision.dueAt, input.channel],
+  });
+  statements.push({
+    sql: "update items set total_loans = total_loans + 1, current_branch = ? where id = ?",
+    params: [input.returnBranch || item.current_branch, item.id],
+  });
+  statements.push(audit(input.now, input.channel === "phone" ? "patron phone" : "staff", input.actor, "checkout", item.id, patron.id, {
+    dueAt: decision.dueAt,
+    override: input.staffOverride ?? false,
+  }));
+  await db.batch(statements);
+  return { ok: true, dueAt: decision.dueAt };
+}
+
+export async function checkinBarcode(
+  db: Database,
+  input: { barcode: string; branch: string; actor: string; now: Date; channel: "desk" | "phone" },
+): Promise<{ ok: true; holdFor?: string; message: string } | { ok: false; message: string }> {
+  const item = await db.get<ItemRow>(ITEM_SQL, [input.barcode]);
+  if (!item) return { ok: false, message: "That barcode is not in the catalogue." };
+  const hold = await db.get<{ id: number; patron_id: number; first_name: string; surname: string }>(
+    `select h.id, h.patron_id, p.first_name, p.surname
+     from holds h join patrons p on p.id = h.patron_id
+     where h.record_id = ? and h.status = 'queued'
+     order by h.placed_at, h.priority, h.id limit 1`,
+    [item.record_id],
+  );
+  const statements: Statement[] = [
+    {
+      sql: "update loans set returned_at = ? where item_id = ? and returned_at is null",
+      params: [input.now.toISOString(), item.id],
+    },
+    {
+      sql: "update items set current_branch = ?, date_last_seen = ? where id = ?",
+      params: [input.branch, input.now.toISOString(), item.id],
+    },
+    audit(input.now, input.channel === "phone" ? "patron phone" : "staff", input.actor, "checkin", item.id, null, {
+      branch: input.branch,
+    }),
+  ];
+  if (hold) {
+    const expires = new Date(input.now.getTime() + 7 * 86_400_000);
+    statements.push({
+      sql: "update holds set status = 'waiting', item_id = ?, waiting_since = ?, expires_at = ? where id = ?",
+      params: [item.id, input.now.toISOString(), expires.toISOString(), hold.id],
+    });
+  }
+  await db.batch(statements);
+  if (hold) {
+    return { ok: true, holdFor: `${hold.first_name} ${hold.surname}`.trim(), message: "Leave this on the holds shelf." };
+  }
+  return { ok: true, message: "Checked in." };
+}
+
+export async function renewLoan(
+  db: Database,
+  input: { loanId: number; actor: string; now: Date; patronId?: number },
+): Promise<{ ok: true; dueAt: string } | { ok: false; code: string; message: string }> {
+  const loan = await db.get<{
+    id: number;
+    item_id: number;
+    patron_id: number;
+    due_at: string;
+    renewals: number;
+    record_id: number;
+    item_type: string;
+    home_branch: string;
+    category: string;
+  }>(
+    `select l.id, l.item_id, l.patron_id, l.due_at, l.renewals, i.record_id, i.item_type, i.home_branch, p.category
+     from loans l
+     join items i on i.id = l.item_id
+     join patrons p on p.id = l.patron_id
+     where l.id = ? and l.returned_at is null`,
+    [input.loanId],
+  );
+  if (!loan) return { ok: false, code: "NO_MORE_RENEWALS", message: "That loan is already closed." };
+  if (input.patronId != null && input.patronId !== loan.patron_id) {
+    return { ok: false, code: "RESERVED", message: "That loan belongs to someone else." };
+  }
+  const otherHold = await db.get<{ id: number }>(
+    "select id from holds where record_id = ? and status in ('queued', 'waiting') and patron_id != ?",
+    [loan.record_id, loan.patron_id],
+  );
+  const rules = await loadRules(db);
+  const rule = lookupLoanRule(rules, loan.category, loan.item_type, loan.home_branch);
+  if (!rule) return { ok: false, code: "NO_MORE_RENEWALS", message: "No loan rule matches." };
+  const { zone } = await identity(db);
+  const closed = new Set((await db.all<{ date: string }>("select date from closed_days")).map((row) => row.date));
+  const decision = decideRenewal({
+    openLoan: { patronId: loan.patron_id, dueAt: loan.due_at, renewals: loan.renewals },
+    rule,
+    heldForOther: Boolean(otherHold),
+    closedDays: closed,
+    now: input.now,
+    timeZone: zone,
+  });
+  if (decision.outcome === "block") return { ok: false, code: decision.code, message: decision.message };
+  await db.batch([
+    {
+      sql: "update loans set due_at = ?, renewals = ? where id = ?",
+      params: [decision.dueAt, decision.renewals, loan.id],
+    },
+    audit(input.now, input.patronId != null ? "patron" : "staff", input.actor, "renew", loan.item_id, loan.patron_id, {
+      dueAt: decision.dueAt,
+    }),
+  ]);
+  return { ok: true, dueAt: decision.dueAt };
+}
+
+export async function placeHold(
+  db: Database,
+  input: { recordId: number; patronId: number; pickupBranch: string; actor: string; now: Date },
+): Promise<{ ok: true; position: number } | { ok: false; message: string }> {
+  const copies = await db.all<{ not_for_loan: number; item_type: string; withdrawn: number; lost: number }>(
+    "select not_for_loan, item_type, withdrawn, lost from items where record_id = ?",
+    [input.recordId],
+  );
+  const enriched = [];
+  for (const copy of copies) {
+    enriched.push({
+      notForLoan: copy.not_for_loan,
+      itemTypeNotForLoan: await itemTypeNotForLoan(db, copy.item_type),
+      withdrawn: copy.withdrawn !== 0,
+      lost: copy.lost !== 0,
+    });
+  }
+  const patron = await db.get<{ category: string }>("select category from patrons where id = ?", [input.patronId]);
+  const rules = await loadRules(db);
+  const rule = lookupLoanRule(rules, patron?.category ?? "*", copies[0]?.item_type ?? "*", input.pickupBranch);
+  const existing = await db.get<{ n: number }>(
+    "select count(*) as n from holds where patron_id = ? and status in ('queued', 'waiting')",
+    [input.patronId],
+  );
+  const allowed = canPlaceHold({
+    copies: enriched,
+    existingHoldCount: existing?.n ?? 0,
+    holdsAllowed: rule?.holdsAllowed ?? null,
+  });
+  if (!allowed.ok) return allowed;
+  const inserted = await db.run(
+    `insert into holds (record_id, patron_id, pickup_branch, placed_at, status, priority)
+     values (?, ?, ?, ?, 'queued', 0)`,
+    [input.recordId, input.patronId, input.pickupBranch, input.now.toISOString()],
+  );
+  await db.batch([
+    audit(input.now, "patron", input.actor, "hold", null, input.patronId, { recordId: input.recordId }),
+  ]);
+  const holds = await db.all<HoldRow>(
+    `select id, record_id as recordId, patron_id as patronId, status, placed_at as placedAt, priority
+     from holds where record_id = ?`,
+    [input.recordId],
+  );
+  return { ok: true, position: queuePosition(holds, inserted.lastId) ?? 1 };
+}
+
+export async function recordHoldQueue(db: Database, recordId: number): Promise<HoldRow[]> {
+  return db.all<HoldRow>(
+    `select id, record_id as recordId, patron_id as patronId, status, placed_at as placedAt, priority
+     from holds where record_id = ?`,
+    [recordId],
+  );
+}
+
+export { isReference, itemStatus, nextQueuedHold };
+
+function audit(
+  now: Date,
+  actorType: string,
+  actorId: string,
+  action: string,
+  itemId: number | null,
+  patronId: number | null,
+  details: Record<string, unknown>,
+): Statement {
+  return {
+    sql: `insert into audit_log (at, actor_type, actor_id, action, item_id, patron_id, details)
+          values (?, ?, ?, ?, ?, ?, ?)`,
+    params: [now.toISOString(), actorType, actorId, action, itemId, patronId, JSON.stringify(details)],
+  };
+}

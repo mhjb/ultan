@@ -1,0 +1,44 @@
+import type { Child } from "hono/jsx";
+import { libraryName, libraryShortName } from "../lib/brand.ts";
+
+export function Layout(props: {
+  title: string;
+  csrf?: string;
+  staff?: boolean;
+  kiosk?: boolean;
+  head?: Child;
+  children: Child;
+}) {
+  const name = libraryName();
+  const shortName = libraryShortName();
+  return (
+    <html lang="en">
+      <head>
+        <meta charset="utf-8" />
+        <meta name="viewport" content="width=device-width, initial-scale=1" />
+        <title>{props.title ? `${props.title} — ${shortName}` : name}</title>
+        <link rel="stylesheet" href="/site.css" />
+        {props.head}
+        {props.staff ? <script src="/vendor/htmx.min.js"></script> : null}
+      </head>
+      <body hx-headers={props.csrf ? JSON.stringify({ "x-csrf-token": props.csrf }) : undefined}>
+        <header class="mast">
+          <div class="wrap">
+            <a class="brand" href={props.kiosk ? "/kiosk" : "/"}>{name}</a>
+            {props.kiosk ? null : (
+              <nav class="nav">
+                {props.staff ? <a href="/staff">Admin</a> : <a href="/auth">Sign in</a>}
+                <a href="/account">My loans</a>
+              </nav>
+            )}
+          </div>
+        </header>
+        <main class={props.kiosk ? "wrap kiosk" : "wrap"}>{props.children}</main>
+      </body>
+    </html>
+  );
+}
+
+export function csrfField(token: string) {
+  return <input type="hidden" name="csrf" value={token} />;
+}

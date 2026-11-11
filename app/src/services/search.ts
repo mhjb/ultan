@@ -1,0 +1,172 @@
+import { itemStatus, type ItemFlags } from "../domain/circulation.ts";
+import { parseQuery } from "../domain/search-query.ts";
+import type { Database } from "../db/database.ts";
+
+export type SearchHit = {
+  id: number;
+  title: string;
+  author: string;
+  pubYear: string;
+  callNumber: string;
+};
+
+export type Facet = { name: string; value: string; count: number };
+
+export async function searchRecords(
+  db: Database,
+  rawQuery: string,
+  filters: { branch?: string; available?: boolean; itemType?: string; sort?: string },
+): Promise<{ hits: SearchHit[]; parsed: ReturnType<typeof parseQuery>; facets: Facet[] }> {
+  const parsed = parseQuery(rawQuery);
+  if (parsed.kind === "isbn" || parsed.kind === "barcode") {
+    const hit = parsed.kind === "isbn"
+      ? await db.get<SearchHit>(
+          `select r.id, r.title, r.author, r.pub_year as pubYear, coalesce(i.call_number, '') as callNumber
+           from records r left join items i on i.record_id = r.id
+           where r.isbns like ? limit 1`,
+          [`%${parsed.value}%`],
+        )
+      : await db.get<SearchHit>(
+          `select r.id, r.title, r.author, r.pub_year as pubYear, i.call_number as callNumber
+           from items i join records r on r.id = i.record_id where i.barcode = ?`,
+          [parsed.value],
+        );
+    return { hits: hit ? [hit] : [], parsed, facets: [] };
+  }
+  const where: string[] = [];
+  const params: (string | number | null)[] = [];
+  let from = "records r";
+  if (parsed.kind === "match") {
+    from = "records_fts join records r on r.id = records_fts.rowid";
+    where.push("records_fts match ?");
+    params.push(parsed.match);
+  }
+  if (filters.branch) {
+    where.push("exists (select 1 from items i where i.record_id = r.id and (i.current_branch = ? or i.home_branch = ?))");
+    params.push(filters.branch, filters.branch);
+  }
+  if (filters.itemType) {
+    where.push("exists (select 1 from items i where i.record_id = r.id and i.item_type = ?)");
+    params.push(filters.itemType);
+  }
+  if (filters.available) {
+    where.push(`exists (
+      select 1 from items i
+      where i.record_id = r.id and i.not_for_loan = 0 and i.lost = 0 and i.withdrawn = 0
+        and not exists (select 1 from loans l where l.item_id = i.id and l.returned_at is null)
+    )`);
+  }
+  const rank = parsed.kind === "match" ? ", bm25(records_fts, 10.0, 8.0, 6.0, 4.0, 3.0, 3.0, 1.0) as rank" : "";
+  const order = filters.sort === "title"
+    ? "r.title_sort"
+    : filters.sort === "author"
+      ? "r.author_sort"
+      : filters.sort === "newest"
+        ? "r.created_at desc"
+        : parsed.kind === "match"
+          ? "rank"
+          : "r.title_sort";
+  const sql = `select r.id, r.title, r.author, r.pub_year as pubYear,
+      coalesce((select call_number from items where record_id = r.id order by id limit 1), '') as callNumber
+      ${rank}
+    from ${from}
+    ${where.length ? `where ${where.join(" and ")}` : ""}
+    order by ${order}
+    limit 50`;
+  const hits = await db.all<SearchHit>(sql, params);
+  const facets = await facetsFor(db, from, where, params);
+  return { hits, parsed, facets };
+}
+
+async function facetsFor(db: Database, from: string, where: string[], params: (string | number | null)[]): Promise<Facet[]> {
+  const clause = where.length ? `where ${where.join(" and ")} and r.author != ''` : "where r.author != ''";
+  const rows = await db.all<{ value: string; count: number }>(
+    `select r.author as value, count(*) as count from ${from} ${clause} group by r.author order by count desc limit 12`,
+    params,
+  );
+  return rows.map((row) => ({ name: "author", value: row.value, count: row.count }));
+}
+
+export type HoldingView = {
+  id: number;
+  barcode: string;
+  callNumber: string;
+  collection: string;
+  location: string;
+  enumchron: string;
+  branch: string;
+  status: string;
+  dueAt: string | null;
+};
+
+export async function recordPage(db: Database, id: number) {
+  const record = await db.get<{
+    id: number;
+    marc: string;
+    title: string;
+    author: string;
+    publisher: string;
+    pub_year: string;
+    edition: string;
+    isbns: string;
+    subjects: string;
+    series: string;
+    notes: string;
+    lc_class: string;
+  }>("select * from records where id = ?", [id]);
+  if (!record) return null;
+  const items = await db.all<{
+    id: number;
+    barcode: string;
+    call_number: string;
+    collection: string;
+    location: string;
+    enumchron: string;
+    current_branch: string;
+    not_for_loan: number;
+    lost: number;
+    withdrawn: number;
+    damaged: number;
+    item_type: string;
+  }>("select * from items where record_id = ? order by call_number_sort, id", [id]);
+  const holdings: HoldingView[] = [];
+  for (const item of items) {
+    const loan = await db.get<{ due_at: string }>(
+      "select due_at from loans where item_id = ? and returned_at is null",
+      [item.id],
+    );
+    const waiting = await db.get<{ patron_id: number }>(
+      "select patron_id from holds where item_id = ? and status = 'waiting'",
+      [item.id],
+    );
+    const type = await db.get<{ not_for_loan: number }>(
+      "select not_for_loan from lookups where kind = 'item_type' and code = ?",
+      [item.item_type],
+    );
+    const flags: ItemFlags = {
+      barcode: item.barcode,
+      notForLoan: item.not_for_loan,
+      itemTypeNotForLoan: (type?.not_for_loan ?? 0) !== 0,
+      lost: item.lost !== 0,
+      withdrawn: item.withdrawn !== 0,
+      damaged: item.damaged !== 0,
+    };
+    const status = itemStatus(
+      flags,
+      loan ? { dueAt: loan.due_at } : null,
+      waiting ? { patronId: waiting.patron_id } : null,
+    );
+    holdings.push({
+      id: item.id,
+      barcode: item.barcode,
+      callNumber: item.call_number,
+      collection: item.collection,
+      location: item.location,
+      enumchron: item.enumchron,
+      branch: item.current_branch,
+      status: status.name,
+      dueAt: status.until ?? null,
+    });
+  }
+  return { record, holdings };
+}

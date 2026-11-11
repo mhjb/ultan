@@ -1,0 +1,13 @@
+---
+description: Schema and migrations
+globs: app/migrations/**,app/src/db/**
+alwaysApply: false
+---
+
+Never edit an applied migration; add a new numbered one.
+
+Drizzle Kit generates migrations from app/src/db/schema.ts. The FTS5 virtual table is only in a hand-written custom migration and is never declared in the Drizzle schema.
+
+Writes that must succeed together go through db.batch(). Do not call db.transaction() or issue BEGIN in application code.
+
+Item status is computed by itemStatus(), not stored.
