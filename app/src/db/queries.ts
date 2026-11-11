@@ -165,14 +165,19 @@ export async function insertItem(
     itemType: string;
     collection?: string;
     location?: string;
+    enumchron?: string;
+    copyNumber?: string;
+    notForLoan?: number;
+    publicNote?: string;
+    staffNote?: string;
     now: string;
     actor: string;
   },
 ): Promise<number> {
   const result = await db.run(
     `insert into items
-      (record_id, home_branch, current_branch, barcode, call_number, call_number_sort, item_type, collection, location, date_acquired)
-     values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      (record_id, home_branch, current_branch, barcode, call_number, call_number_sort, item_type, collection, location, enumchron, copy_number, not_for_loan, public_note, staff_note, date_acquired)
+     values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     [
       input.recordId,
       input.homeBranch,
@@ -183,6 +188,11 @@ export async function insertItem(
       input.itemType,
       input.collection ?? "",
       input.location ?? "",
+      input.enumchron ?? "",
+      input.copyNumber ?? "",
+      input.notForLoan ?? 0,
+      input.publicNote ?? "",
+      input.staffNote ?? "",
       input.now.slice(0, 10),
     ],
   );

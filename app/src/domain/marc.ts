@@ -1,7 +1,7 @@
 /** MARC-in-JSON, the stored form of a bibliographic or authority record. */
 
 import { isbnIndexForms } from "./isbn.ts";
-import { sortKey } from "./text.ts";
+import { normaliseForSearch, sortKey } from "./text.ts";
 
 export type MarcSubfield = Record<string, string>;
 
@@ -230,6 +230,88 @@ export function headingText(field: MarcField): string {
     .join(" ")
     .replace(/\s+/g, " ")
     .trim();
+}
+
+export function marcToLines(record: MarcRecord): string {
+  const lines = [`LDR ${record.leader}`];
+  for (const field of record.fields) {
+    const tag = tagOf(field);
+    const value = Object.values(field)[0];
+    if (typeof value === "string") {
+      lines.push(`${tag} ${value}`);
+      continue;
+    }
+    if (!value) continue;
+    const subs = value.subfields
+      .map((entry) => {
+        const code = Object.keys(entry)[0] ?? "";
+        return `$${code} ${entry[code] ?? ""}`;
+      })
+      .join(" ");
+    lines.push(`${tag} ${value.ind1}${value.ind2} ${subs}`.trimEnd());
+  }
+  return lines.join("\n");
+}
+
+export function marcFromLines(text: string): { ok: true; record: MarcRecord } | { ok: false; error: string } {
+  let leader = EMPTY_LEADER;
+  const fields: MarcField[] = [];
+  for (const rawLine of text.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line) continue;
+    if (line.startsWith("LDR ")) {
+      leader = line.slice(4);
+      continue;
+    }
+    const match = /^(\d{3}) (.*)$/.exec(line);
+    if (!match) return { ok: false, error: "A field must start with a three-digit tag." };
+    const tag = match[1] ?? "";
+    const rest = match[2] ?? "";
+    if (Number(tag) < 10) {
+      fields.push({ [tag]: rest });
+      continue;
+    }
+    const body = rest.slice(2).trim();
+    const subfieldList: MarcSubfield[] = [];
+    for (const part of body.split("$").slice(1)) {
+      const code = part[0] ?? "";
+      if (!/^[a-z0-9]$/i.test(code)) return { ok: false, error: `${tag} has a subfield that is not a single character.` };
+      subfieldList.push({ [code]: part.slice(1).trim() });
+    }
+    if (subfieldList.length === 0) return { ok: false, error: `${tag} needs a subfield.` };
+    fields.push({ [tag]: { ind1: rest[0] || " ", ind2: rest[1] || " ", subfields: subfieldList } });
+  }
+  const title = fields.find((field) => tagOf(field) === "245");
+  if (!title || !subfield(title, "a").trim()) return { ok: false, error: "A 245 $a title is required." };
+  return { ok: true, record: { leader, fields } };
+}
+
+export function duplicateWarning(
+  records: { id: number; title: string; author: string; isbns: string[] }[],
+  candidate: { id: number; title: string; author: string; isbns: string[] },
+): string | null {
+  const key = (title: string, author: string) => normaliseForSearch(`${title} ${author}`);
+  const mine = key(candidate.title, candidate.author);
+  for (const record of records) {
+    if (record.id === candidate.id) continue;
+    if (candidate.isbns.some((isbn) => isbn && record.isbns.includes(isbn))) return `ISBN already on record ${record.id}.`;
+    if (mine && key(record.title, record.author) === mine) return `Title and author already on record ${record.id}.`;
+  }
+  return null;
+}
+
+/** AUTH-3: an unmatched heading that normalises to exactly one authority gains its id in $9. */
+export function linkExactHeadings(record: MarcRecord, authorities: { id: number; headingNorm: string }[]): MarcRecord {
+  const fields = record.fields.map((field) => {
+    const tag = tagOf(field);
+    if (!/^(1|6|7)\d\d$/.test(tag) || subfield(field, "9")) return field;
+    const matches = authorities.filter((authority) => authority.headingNorm === normaliseHeading(headingText(field)));
+    if (matches.length !== 1) return field;
+    const value = Object.values(field)[0];
+    if (!value || typeof value === "string") return field;
+    return { [tag]: { ...value, subfields: [...value.subfields, { "9": String(matches[0]!.id) }] } };
+  });
+  return { ...record, fields };
 }
 
 /** AUTH-3: case, punctuation, diacritics, and fuller-form $q do not affect a match. */

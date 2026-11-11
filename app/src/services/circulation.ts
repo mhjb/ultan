@@ -9,6 +9,7 @@ import {
   type LoanRule,
   type PatronFlags,
 } from "../domain/circulation.ts";
+import { referenceOverrideOk } from "../domain/finish.ts";
 import { canPlaceHold, nextQueuedHold, queuePosition, type HoldRow } from "../domain/holds.ts";
 import type { Database, Statement } from "../db/database.ts";
 import { identity } from "../db/queries.ts";
@@ -114,6 +115,7 @@ export async function checkoutBarcode(
     now: Date;
     staffOverride?: boolean;
     overrideDueAt?: string | null;
+    overrideReason?: string | null;
     returnBranch?: string | null;
   },
 ): Promise<{ ok: true; dueAt: string } | { ok: false; code: string; message: string; needsConfirm?: boolean }> {
@@ -156,6 +158,14 @@ export async function checkoutBarcode(
   const rules = await loadRules(db);
   const rule = item ? lookupLoanRule(rules, patron.category, item.item_type, item.home_branch) : null;
   const closed = new Set((await db.all<{ date: string }>("select date from closed_days")).map((row) => row.date));
+  if (item && isReference(flags(item, typeNotForLoan)) && input.staffOverride) {
+    const override = referenceOverrideOk({
+      reference: true,
+      dueAt: input.overrideDueAt ?? "",
+      reason: input.overrideReason ?? "",
+    });
+    if (!override.ok) return { ok: false, code: "NOT_FOR_LOAN", message: override.message };
+  }
   const decision = decideCheckout({
     item: item ? flags(item, typeNotForLoan) : null,
     patron: patronFlags(patron),
@@ -195,7 +205,9 @@ export async function checkoutBarcode(
   });
   statements.push(audit(input.now, input.channel === "phone" ? "patron phone" : "staff", input.actor, "checkout", item.id, patron.id, {
     dueAt: decision.dueAt,
+    channel: input.channel,
     override: input.staffOverride ?? false,
+    reason: input.overrideReason ?? "",
   }));
   await db.batch(statements);
   return { ok: true, dueAt: decision.dueAt };

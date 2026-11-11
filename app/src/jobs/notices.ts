@@ -8,6 +8,7 @@ export async function runNotices(
   db: Database,
   now: Date,
   send: (message: { to: string; subject: string; text: string }) => Promise<SendResult>,
+  sendPush?: (message: { endpoint: string; text: string }) => Promise<SendResult>,
 ): Promise<{ sent: number; failed: number }> {
   const byPatron = await noticeGroups(db, now);
   let sent = 0;
@@ -26,6 +27,10 @@ export async function runNotices(
     );
     if (result.ok) sent += 1;
     else failed += 1;
+    if (sendPush) {
+      const devices = await db.all<{ endpoint: string }>("select endpoint from push_subscriptions where patron_id = ?", [patronId]);
+      for (const device of devices) await sendPush({ endpoint: device.endpoint, text: body });
+    }
   }
   return { sent, failed };
 }

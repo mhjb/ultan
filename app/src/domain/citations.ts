@@ -44,6 +44,19 @@ function invertName(name: string): string {
   return `${surname}, ${given}.`;
 }
 
+export function ris(source: CitationSource): string {
+  const lines = ["TY  - BOOK", `TI  - ${source.title}`, ...source.authors.map((author) => `AU  - ${author}`)];
+  if (source.year) lines.push(`PY  - ${source.year}`);
+  if (source.publisher) lines.push(`PB  - ${source.publisher}`);
+  lines.push("ER  - ");
+  return lines.join("\n");
+}
+
+export function bibtex(source: CitationSource): string {
+  const key = source.title.replace(/[^\p{L}\p{N}]+/gu, "").slice(0, 24) || "book";
+  return `@book{${key}, title={${source.title}}, author={${source.authors.join(" and ")}}, year={${source.year}}, publisher={${source.publisher}}}`;
+}
+
 export function coins(source: CitationSource): string {
   const params = new URLSearchParams();
   params.set("ctx_ver", "Z39.88-2004");

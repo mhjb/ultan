@@ -70,6 +70,7 @@ export function isRestricted(patron: PatronFlags, todayYmd: string): boolean {
   return patron.restrictedUntil >= todayYmd;
 }
 
+/** REF-1: the item type or the item itself can mark a copy not for loan. */
 export function isReference(item: ItemFlags): boolean {
   return item.itemTypeNotForLoan || item.notForLoan !== 0;
 }

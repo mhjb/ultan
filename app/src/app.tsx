@@ -3,23 +3,27 @@ import { getCookie, setCookie } from "hono/cookie";
 import { z } from "zod";
 import { exchangeGoogleCode, type GoogleProfile } from "./auth/google.ts";
 import { buildGoogleAuthorizeUrl, newToken, pkceChallenge, safeEqual, sha256 } from "./auth/tokens.ts";
-import { spineLines } from "./domain/call-number.ts";
+import { lcShapeWarning, spineLines } from "./domain/call-number.ts";
 import { nextItemBarcode } from "./domain/items.ts";
 import { queuePosition } from "./domain/holds.ts";
 import { ownershipTemplate, resolveTemplate, spineTemplate, toLabelHtml, toZpl } from "./domain/labels.ts";
-import { extractRecord, marcFromQuickForm, overlayMarc, type MarcRecord } from "./domain/marc.ts";
+import { analyticsToken, copySourceSchema, defaultCopySource, nearHeadingMatches, staffMayUseBranch, usageEvent, weeklySummary } from "./domain/finish.ts";
+import { duplicateWarning, extractRecord, linkExactHeadings, marcFromLines, marcFromQuickForm, marcToLines, normaliseHeading, overlayMarc, type MarcRecord } from "./domain/marc.ts";
 import { googleNameFill, loanIdsToAnonymise, nextCardNumber, patronPhotoKey, registrationIsApproved } from "./domain/patrons.ts";
 import type { Database } from "./db/database.ts";
-import { identity, insertItem, insertRecord, setting, updateRecord } from "./db/queries.ts";
+import { identity, insertItem, insertRecord, revisionStatement, setting, updateRecord } from "./db/queries.ts";
 import { withLibraryIdentity } from "./lib/brand.ts";
 import { cancelHold, checkinBarcode, checkoutBarcode, placeHold, recordHoldQueue, renewLoan, setItemLost } from "./services/circulation.ts";
 import { recordPage, searchRecords } from "./services/search.ts";
 import { csrfField, Layout } from "./web/layout.tsx";
 import { dumpDatabase } from "./jobs/backup.ts";
 import { previewNotices } from "./jobs/notices.ts";
+import { coverIsbnKey, coverPlaceholder, coverRecordKey, fetchCover } from "./services/covers.ts";
+import { fetchOpenLibrary } from "./services/openlibrary.ts";
+import { registerFinish } from "./routes/finish.tsx";
 import { fetchGooglePicture } from "./services/patron-photo.ts";
 import { searchLibraryOfCongress } from "./services/sru.ts";
-import type { ObjectBucket } from "./storage.ts";
+import type { ObjectBucket, StoredObject } from "./storage.ts";
 import { AccountPage, HomePage, MessagePage, PatronEditPage, PatronListPage, RecordPage, RegisterPage, StaffHome, type PatronFields } from "./web/pages.tsx";
 
 export type AppOptions = {
@@ -139,6 +143,14 @@ async function photoResponse(bucket: ObjectBucket | undefined, key: string | nul
   });
 }
 
+async function imageResponse(object: StoredObject): Promise<Response> {
+  const contentType = object.httpMetadata?.contentType ?? "";
+  if (!["image/jpeg", "image/png", "image/webp", "image/gif"].includes(contentType)) return new Response("No cover.", { status: 404 });
+  return new Response(await object.arrayBuffer(), {
+    headers: { "content-type": contentType, "cache-control": "public, max-age=86400" },
+  });
+}
+
 type Vars = {
   csrf: string;
   email: string;
@@ -146,6 +158,7 @@ type Vars = {
   staffRole: string | null;
   sessionHash: string;
   form: Record<string, string>;
+  files: Record<string, { bytes: Uint8Array; type: string }>;
 };
 
 const COOKIE = "session";
@@ -276,6 +289,7 @@ export function createApp(db: Database, options: AppOptions = {}) {
     c.set("staffRole", session.staff_role);
     c.set("sessionHash", session.id_hash);
     c.set("form", {});
+    c.set("files", {});
     await next();
   });
 
@@ -283,10 +297,16 @@ export function createApp(db: Database, options: AppOptions = {}) {
     if (c.req.method === "GET" || c.req.method === "HEAD") return next();
     const parsed = await c.req.parseBody().catch(() => ({}));
     const form: Record<string, string> = {};
+    const files: Record<string, { bytes: Uint8Array; type: string }> = {};
     for (const [key, value] of Object.entries(parsed)) {
       if (typeof value === "string") form[key] = value;
+      else if (value && typeof value === "object" && "arrayBuffer" in value) {
+        const file = value as { arrayBuffer: () => Promise<ArrayBuffer>; type?: string };
+        files[key] = { bytes: new Uint8Array(await file.arrayBuffer()), type: file.type || "application/octet-stream" };
+      }
     }
     c.set("form", form);
+    c.set("files", files);
     const token = c.req.header("x-csrf-token") || form.csrf || "";
     if (!safeEqual(token, c.get("csrf"))) {
       return c.text("The form token did not match. Reload the page and try again.", 403);
@@ -295,19 +315,72 @@ export function createApp(db: Database, options: AppOptions = {}) {
   });
 
   app.use("*", async (c, next) => {
+    const kioskToken = getCookie(c, "kiosk");
+    if (kioskToken) {
+      const device = await db.get<{ revoked_at: string | null }>(
+        "select revoked_at from kiosk_devices where token_hash = ?",
+        [await sha256(kioskToken)],
+      );
+      if (device && !device.revoked_at) {
+        const path = c.req.path;
+        const allowed = path.startsWith("/kiosk") || path.startsWith("/covers/") || path.startsWith("/fonts/") || path === "/site.css" || path === "/manifest.webmanifest" || path === "/sw.js" || path === "/scan.js" || path === "/pwa.js" || path === "/kiosk.js";
+        if (!allowed) {
+          const record = /^\/records\/(\d+)$/.exec(path);
+          if (record) return c.redirect(`/kiosk/records/${record[1]}`);
+          return c.redirect("/kiosk");
+        }
+      }
+    }
     const path = c.req.path;
     if (path === "/staff" || path.startsWith("/staff/")) {
       if (!c.get("staffRole")) return c.text("Staff sign-in required.", 401);
     }
-    return next();
+    await next();
+    const type = c.res.headers.get("content-type") ?? "";
+    const token = type.includes("text/html") ? await setting(db, "analytics_token") : null;
+    const beacon = analyticsToken(token);
+    c.header(
+      "Content-Security-Policy",
+      beacon
+        ? "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self' https://static.cloudflareinsights.com; connect-src 'self' https://cloudflareinsights.com; frame-ancestors 'none'"
+        : "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'; frame-ancestors 'none'",
+    );
+    if (!beacon || !type.includes("text/html")) return;
+    const html = await c.res.text();
+    c.res = new Response(html.replace("</head>", `<script defer src="https://static.cloudflareinsights.com/beacon.min.js" data-cf-beacon='{"token":"${beacon}"}'></script></head>`), {
+      status: c.res.status,
+      headers: c.res.headers,
+    });
   });
 
   app.get("/", async (c) => {
-    const query = z.string().max(200).catch("").parse(c.req.query("q") ?? "");
-    const branch = c.req.query("branch") || undefined;
-    const result = await searchRecords(db, query, { branch, sort: c.req.query("sort") });
+    const advanced = ["ti", "au", "su", "isbn", "cn"].flatMap((name) => {
+      const value = (c.req.query(name) ?? "").trim();
+      return value ? [`${name}:${value}`] : [];
+    });
+    const query = z.string().max(200).catch("").parse([c.req.query("q") ?? "", ...advanced].filter((part) => part.trim()).join(" "));
+    const decade = (c.req.query("decade") ?? "").replace(/0s$/, "").slice(0, 3);
+    const result = await searchRecords(db, query, {
+      branch: c.req.query("branch") || undefined,
+      itemType: c.req.query("type") || undefined,
+      collection: c.req.query("collection") || undefined,
+      decade: /^\d{3}$/.test(decade) ? decade : undefined,
+      available: c.req.query("available") === "1",
+      lcc: c.req.query("lcc") || undefined,
+      sort: c.req.query("sort"),
+    });
     if ((result.parsed.kind === "isbn" || result.parsed.kind === "barcode") && result.hits.length === 1) {
       return c.redirect(`/records/${result.hits[0]!.id}`);
+    }
+    if (query) {
+      const event = usageEvent({ kind: result.hits.length === 0 ? "zero" : "search", label: query });
+      if (event.label) {
+        await db.run(
+          `insert into usage_days (day, kind, label, count) values (?, ?, ?, 1)
+           on conflict(day, kind, label) do update set count = count + 1`,
+          [now().toISOString().slice(0, 10), event.kind, event.label],
+        );
+      }
     }
     return c.html(<HomePage query={query} hits={result.hits} facets={result.facets} staff={c.get("staffRole") != null} />);
   });
@@ -492,8 +565,8 @@ export function createApp(db: Database, options: AppOptions = {}) {
       const position = queuePosition(queue, hold.id);
       holds.push({ id: hold.id, title: hold.title, status: hold.status, position: position ? `position ${position}` : "" });
     }
-    const patron = await db.get<{ photo_key: string | null; preferred_name: string; phone: string; email: string }>(
-      "select photo_key, preferred_name, phone, email from patrons where id = ?",
+    const patron = await db.get<{ photo_key: string | null; preferred_name: string; phone: string; email: string; phone_circ_enabled: number; extra: string }>(
+      "select photo_key, preferred_name, phone, email, phone_circ_enabled, extra from patrons where id = ?",
       [patronId],
     );
     return c.html(
@@ -505,6 +578,10 @@ export function createApp(db: Database, options: AppOptions = {}) {
         history={history}
         holds={holds}
         contact={{ preferred_name: patron?.preferred_name ?? "", phone: patron?.phone ?? "", email: patron?.email ?? "" }}
+        phoneCirc={patron?.phone_circ_enabled === 1}
+        overdue={loans.filter((loan) => loan.due_at < now().toISOString()).length}
+        openingHours={(await setting(db, "opening_hours")) ?? ""}
+        returnBranch={jsonObject(patron?.extra).return_branch ?? ""}
       />,
     );
   });
@@ -535,7 +612,22 @@ export function createApp(db: Database, options: AppOptions = {}) {
 
   app.get("/staff", async (c) => {
     const pending = await db.get<{ n: number }>("select count(*) as n from patrons where status = 'pending'");
-    return c.html(<StaffHome csrf={c.get("csrf")} pending={pending?.n ?? 0} />);
+    const failed = await db.get<{ n: number }>("select count(*) as n from notices where status = 'failed'");
+    const since = new Date(now().getTime() - 7 * 86_400_000).toISOString();
+    const revisions = await db.all<{ action: string; entity_type: string; at: string; actor: string }>(
+      "select action, entity_type, at, actor from revisions where at >= ?",
+      [since],
+    );
+    const summary = weeklySummary(revisions.map((row) => ({ action: row.action, entityType: row.entity_type, at: row.at, actor: row.actor })), since);
+    const mine = summary.find((row) => row.actor === c.get("email")) ?? summary[0];
+    return c.html(
+      <StaffHome
+        csrf={c.get("csrf")}
+        pending={pending?.n ?? 0}
+        failed={failed?.n ?? 0}
+        summary={mine ? `${mine.actor}: ${mine.added} added, ${mine.edited} edited, ${mine.deleted} deleted this week` : ""}
+      />,
+    );
   });
 
   app.get("/staff/patrons", async (c) => {
@@ -623,7 +715,20 @@ export function createApp(db: Database, options: AppOptions = {}) {
     let failure = "";
     if (query) {
       try {
-        hits = await searchLibraryOfCongress(query);
+        let source = defaultCopySource;
+        const configured = await setting(db, "copy_sources");
+        if (configured) {
+          const parsed = z.array(copySourceSchema).safeParse(JSON.parse(configured));
+          if (parsed.success && parsed.data[0]) source = parsed.data[0];
+        }
+        hits = await searchLibraryOfCongress(query, options.fetch, source);
+        if (hits.length === 0 && query.replace(/[^0-9Xx]/g, "").length >= 10) {
+          const marc = await fetchOpenLibrary(query, options.fetch);
+          if (marc) {
+            const extracted = extractRecord(marc);
+            hits = [{ title: extracted.title, author: extracted.author, isbn: extracted.isbns[0] ?? "", marc }];
+          }
+        }
       } catch (error) {
         failure = error instanceof Error ? error.message : "The lookup failed.";
       }
@@ -631,6 +736,7 @@ export function createApp(db: Database, options: AppOptions = {}) {
     return c.html(
       <Layout title="Copy a record" staff csrf={c.get("csrf")}>
         <h1>Copy a record</h1>
+        <p>An ISBN goes straight to a Library of Congress search.</p>
         <form class="search" action="/staff/copy" method="get">
           <input type="search" name="q" value={query} placeholder="ISBN or title" />
           <button type="submit">Search Library of Congress</button>
@@ -644,6 +750,7 @@ export function createApp(db: Database, options: AppOptions = {}) {
               <form method="post" action="/staff/copy">
                 {csrfField(c.get("csrf"))}
                 <input type="hidden" name="marc" value={JSON.stringify(hit.marc)} />
+                <label>Overlay record <input name="record" placeholder="id" /></label>
                 <button type="submit">Import</button>
               </form>
             </li>
@@ -691,6 +798,8 @@ export function createApp(db: Database, options: AppOptions = {}) {
           <label>Borrower id <input name="patron" required /></label>
           <label>Barcode <input name="barcode" required autofocus /></label>
           <label>Override <input type="checkbox" name="override" value="1" /></label>
+          <label>Due date for a reference override <input name="due" placeholder="YYYY-MM-DD" /></label>
+          <label>Reason <input name="reason" /></label>
           <button type="submit">Check out</button>
         </form>
       </Layout>,
@@ -704,6 +813,11 @@ export function createApp(db: Database, options: AppOptions = {}) {
       return c.html(<MessagePage title="Check out" message="No single borrower matches that name, card, or email." staff />, 400);
     }
     const barcode = z.string().min(1).parse(form.barcode);
+    const limited = await db.get<{ branch_code: string | null }>("select branch_code from staff_users where email = ?", [c.get("email")]);
+    const located = await db.get<{ current_branch: string }>("select current_branch from items where barcode = ?", [barcode]);
+    if (located && !staffMayUseBranch(limited?.branch_code ?? null, located.current_branch)) {
+      return c.html(<MessagePage title="Check out" message="This copy is at another branch." staff />, 400);
+    }
     const result = await checkoutBarcode(db, {
       patronId,
       barcode,
@@ -711,6 +825,8 @@ export function createApp(db: Database, options: AppOptions = {}) {
       actor: c.get("email"),
       now: now(),
       staffOverride: form.override === "1",
+      overrideDueAt: form.due ? `${form.due}T00:00:00.000Z` : null,
+      overrideReason: form.reason ?? "",
     });
     const tone = result.ok ? "banner" : "error";
     const message = result.ok ? `Due ${result.dueAt.slice(0, 10)}.` : result.message;
@@ -745,6 +861,10 @@ export function createApp(db: Database, options: AppOptions = {}) {
 
   app.post("/staff/checkin", async (c) => {
     const form = c.get("form");
+    const limited = await db.get<{ branch_code: string | null }>("select branch_code from staff_users where email = ?", [c.get("email")]);
+    if (!staffMayUseBranch(limited?.branch_code ?? null, form.branch ?? "")) {
+      return c.html(<MessagePage title="Check in" message="This session is limited to one branch." staff />, 400);
+    }
     const result = await checkinBarcode(db, {
       barcode: z.string().min(1).parse(form.barcode),
       branch: z.string().min(1).max(20).parse(form.branch),
@@ -803,6 +923,10 @@ export function createApp(db: Database, options: AppOptions = {}) {
       barcode: form.barcode ?? "",
       callNumber,
       itemType: form.itemType || "BOOK",
+      collection: form.collection ?? "",
+      location: form.location ?? "",
+      enumchron: form.enumchron ?? "",
+      notForLoan: Number(form.notForLoan || "0"),
       now: now().toISOString(),
       actor: c.get("email"),
     });
@@ -818,12 +942,33 @@ export function createApp(db: Database, options: AppOptions = {}) {
     return c.html(
       <Layout title={page.record.title} staff csrf={c.get("csrf")}>
         <h1>{page.record.title}</h1>
+        {c.req.query("warning") ? <p class="banner">{c.req.query("warning")}</p> : null}
         <p>{page.record.author}</p>
-        <p><a href={`/records/${page.record.id}`}>Catalogue page</a></p>
+        <p><a href={`/records/${page.record.id}`}>Catalogue page</a> · <a href={`/staff/records/${page.record.id}/history`}>History</a></p>
+        <form method="post" action={`/staff/records/${page.record.id}`}>
+          {csrfField(c.get("csrf"))}
+          <label>MARC <textarea name="marc" rows={12}>{marcToLines(JSON.parse(page.record.marc) as MarcRecord)}</textarea></label>
+          <button type="submit">Save record</button>
+        </form>
+        <form method="post" action={`/staff/records/${page.record.id}/cover`} enctype="multipart/form-data">
+          {csrfField(c.get("csrf"))}
+          <label>Cover image <input type="file" name="cover" accept="image/jpeg,image/png,image/webp,image/gif" /></label>
+          <button type="submit">Upload cover</button>
+        </form>
+        <form method="post" action={`/staff/records/${page.record.id}/delete`}>
+          {csrfField(c.get("csrf"))}
+          <button type="submit">Delete record</button>
+        </form>
         <h2>Copies</h2>
         <ul>
           {page.holdings.map((holding) => (
-            <li><span class="call">{holding.barcode}</span> {holding.callNumber} {holding.status.replaceAll("_", " ")}</li>
+            <li>
+              <span class="call">{holding.barcode}</span> {holding.callNumber} {holding.status.replaceAll("_", " ")}
+              <form method="post" action={`/staff/items/${holding.id}/delete`}>
+                {csrfField(c.get("csrf"))}
+                <button type="submit">Delete copy</button>
+              </form>
+            </li>
           ))}
         </ul>
         <h2>Add a copy</h2>
@@ -833,6 +978,10 @@ export function createApp(db: Database, options: AppOptions = {}) {
           <label>Call number <input name="callNumber" value={extracted.callNumber} /></label>
           <label>Home branch <input name="branch" required /></label>
           <label>Item type <input name="itemType" value="BOOK" /></label>
+          <label>Collection <input name="collection" /></label>
+          <label>Location <input name="location" /></label>
+          <label>Enumeration <input name="enumchron" /></label>
+          <label>Not for loan <input name="notForLoan" value="0" /></label>
           <button type="submit">Add copy</button>
         </form>
       </Layout>,
@@ -853,10 +1002,136 @@ export function createApp(db: Database, options: AppOptions = {}) {
       barcode,
       callNumber: c.get("form").callNumber ?? "",
       itemType: c.get("form").itemType || "BOOK",
+      collection: c.get("form").collection ?? "",
+      location: c.get("form").location ?? "",
+      enumchron: c.get("form").enumchron ?? "",
+      notForLoan: Number(c.get("form").notForLoan || "0"),
       now: now().toISOString(),
       actor: c.get("email"),
     });
     return c.redirect(`/staff/records/${recordId}`);
+  });
+
+  app.post("/staff/records/:id", async (c) => {
+    const id = Number(c.req.param("id"));
+    const existing = await db.get<{ marc: string }>("select marc from records where id = ?", [id]);
+    if (!existing) return c.text("Record not found.", 404);
+    const parsed = marcFromLines(c.get("form").marc ?? "");
+    if (!parsed.ok) return c.html(<MessagePage title="Record" message={parsed.error} staff />, 400);
+    const authorities = await db.all<{ id: number; heading: string; heading_norm: string }>("select id, heading, heading_norm from authorities");
+    const marc = linkExactHeadings(parsed.record, authorities.map((row) => ({ id: row.id, headingNorm: row.heading_norm })));
+    await updateRecord(db, id, marc, { now: now().toISOString(), actor: c.get("email"), source: "staff edit" });
+    const extracted = extractRecord(marc);
+    const others = await db.all<{ id: number; title: string; author: string; isbns: string }>("select id, title, author, isbns from records");
+    const warning = [
+      duplicateWarning(
+        others.map((row) => ({ id: row.id, title: row.title, author: row.author, isbns: JSON.parse(row.isbns) as string[] })),
+        { id, title: extracted.title, author: extracted.author, isbns: extracted.isbns },
+      ),
+      extracted.callNumber ? lcShapeWarning(extracted.callNumber) : "needs LC call number",
+      nearHeadingMatches(extracted.author, authorities.map((row) => ({ id: row.id, heading: row.heading, headingNorm: row.heading_norm })))
+        .map((match) => `Near match: ${match.heading}`)
+        .join(" "),
+    ].filter(Boolean).join(" ");
+    return c.redirect(warning ? `/staff/records/${id}?warning=${encodeURIComponent(warning)}` : `/staff/records/${id}`);
+  });
+
+  app.post("/staff/records/:id/delete", async (c) => {
+    const id = Number(c.req.param("id"));
+    const items = await db.get<{ n: number }>("select count(*) as n from items where record_id = ?", [id]);
+    if ((items?.n ?? 0) > 0) return c.html(<MessagePage title="Record" message="A record with copies cannot be deleted." staff />, 400);
+    const existing = await db.get<{ marc: string }>("select marc from records where id = ?", [id]);
+    await db.batch([
+      revisionStatement("records", String(id), "delete", "staff edit", c.get("email"), now().toISOString(), existing?.marc ?? "", ""),
+      { sql: "delete from holds where record_id = ?", params: [id] },
+      { sql: "delete from record_authorities where record_id = ?", params: [id] },
+      { sql: "insert into records_fts (records_fts, rowid) values ('delete', ?)", params: [id] },
+      { sql: "delete from records where id = ?", params: [id] },
+    ]);
+    await options.bucket?.delete(coverRecordKey(id)).catch(() => undefined);
+    return c.redirect("/staff");
+  });
+
+  app.post("/staff/items/:id/delete", async (c) => {
+    const id = Number(c.req.param("id"));
+    const open = await db.get<{ n: number }>("select count(*) as n from loans where item_id = ? and returned_at is null", [id]);
+    if ((open?.n ?? 0) > 0) return c.html(<MessagePage title="Copy" message="A copy on loan cannot be deleted." staff />, 400);
+    const item = await db.get<{ record_id: number; barcode: string }>("select record_id, barcode from items where id = ?", [id]);
+    if (!item) return c.text("Copy not found.", 404);
+    await db.batch([
+      revisionStatement("items", String(id), "delete", "staff edit", c.get("email"), now().toISOString(), item.barcode, ""),
+      { sql: "delete from items where id = ?", params: [id] },
+    ]);
+    return c.redirect(`/staff/records/${item.record_id}`);
+  });
+
+  app.post("/staff/records/:id/cover", async (c) => {
+    const id = Number(c.req.param("id"));
+    const file = c.get("files").cover;
+    const type = file?.type.split(";")[0]?.trim().toLowerCase() ?? "";
+    if (!file || !["image/jpeg", "image/png", "image/webp", "image/gif"].includes(type) || file.bytes.byteLength === 0 || file.bytes.byteLength > 1_000_000) {
+      return c.html(<MessagePage title="Cover" message="Choose a JPEG, PNG, WebP or GIF under 1 MB." staff />, 400);
+    }
+    if (!options.bucket) return c.text("Cover storage is not configured.", 404);
+    await options.bucket.put(coverRecordKey(id), file.bytes, { httpMetadata: { contentType: type } });
+    return c.redirect(`/staff/records/${id}`);
+  });
+
+  app.get("/covers/record/:id", async (c) => {
+    const id = Number(c.req.param("id"));
+    const record = await db.get<{ title: string; author: string; isbns: string }>("select title, author, isbns from records where id = ?", [id]);
+    if (!record) return c.text("Record not found.", 404);
+    const placeholder = () => c.body(coverPlaceholder(record.title, record.author), 200, { "content-type": "image/svg+xml; charset=utf-8" });
+    if (!options.bucket) return placeholder();
+    const uploaded = await options.bucket.get(coverRecordKey(id));
+    if (uploaded) return imageResponse(uploaded);
+    const isbn = (JSON.parse(record.isbns) as string[])[0] ?? "";
+    if (isbn) {
+      const cached = await options.bucket.get(coverIsbnKey(isbn));
+      if (cached) return imageResponse(cached);
+      if (c.req.query("fetch") === "1") {
+        const fetched = await fetchCover(isbn, options.fetch);
+        if (fetched) {
+          await options.bucket.put(coverIsbnKey(isbn), fetched.bytes, { httpMetadata: { contentType: fetched.contentType } });
+          return new Response(fetched.bytes, { headers: { "content-type": fetched.contentType, "cache-control": "public, max-age=86400" } });
+        }
+      }
+    }
+    return placeholder();
+  });
+
+  app.get("/staff/authorities", async (c) => {
+    const rows = await db.all<{ id: number; heading: string; type: string }>("select id, heading, type from authorities order by heading limit 100");
+    return c.html(
+      <Layout title="Authorities" staff csrf={c.get("csrf")}>
+        <h1>Authorities</h1>
+        <form method="post" action="/staff/authorities">
+          {csrfField(c.get("csrf"))}
+          <label>Heading <input name="heading" required /></label>
+          <label>Type
+            <select name="type">
+              <option value="personal">Personal name</option>
+              <option value="corporate">Corporate name</option>
+              <option value="subject">Subject</option>
+            </select>
+          </label>
+          <button type="submit">Add</button>
+        </form>
+        <ul>{rows.map((row) => <li>{row.heading} <span class="muted">{row.type}</span></li>)}</ul>
+      </Layout>,
+    );
+  });
+
+  app.post("/staff/authorities", async (c) => {
+    const heading = z.string().min(1).max(500).parse(c.get("form").heading);
+    const type = z.enum(["personal", "corporate", "subject"]).parse(c.get("form").type);
+    const tag = type === "subject" ? "650" : type === "corporate" ? "110" : "100";
+    const marc = { leader: "00000nz  a2200000n  4500", fields: [{ [tag]: { ind1: " ", ind2: " ", subfields: [{ a: heading }] } }] };
+    await db.run(
+      "insert into authorities (type, heading, heading_norm, marc) values (?, ?, ?, ?)",
+      [type, heading, normaliseHeading(heading), JSON.stringify(marc)],
+    );
+    return c.redirect("/staff/authorities");
   });
 
   app.get("/staff/reports/loans", async (c) => {
@@ -1095,8 +1370,26 @@ export function createApp(db: Database, options: AppOptions = {}) {
   });
 
   app.get("/staff/audit", async (c) => {
+    const actor = c.req.query("actor") ?? "";
+    const action = c.req.query("action") ?? "";
+    const from = c.req.query("from") ?? "";
+    const where = ["1 = 1"];
+    const params: string[] = [];
+    if (actor) {
+      where.push("actor_id = ?");
+      params.push(actor);
+    }
+    if (action) {
+      where.push("action = ?");
+      params.push(action);
+    }
+    if (from) {
+      where.push("at >= ?");
+      params.push(from);
+    }
     const rows = await db.all<{ at: string; actor_type: string; action: string; actor_id: string }>(
-      "select at, actor_type, action, actor_id from audit_log order by id desc limit 50",
+      `select at, actor_type, action, actor_id from audit_log where ${where.join(" and ")} order by id desc limit 50`,
+      params,
     );
     return c.html(
       <Layout title="Audit log" staff>
@@ -1238,16 +1531,23 @@ export function createApp(db: Database, options: AppOptions = {}) {
         <h1>Borrow with the app</h1>
         <p><a href="/auth">Sign in</a></p>
         <p>On iPhone or iPad, use Share, then Add to Home Screen. On Android, install the app from the browser menu.</p>
+        <script src="/pwa.js" />
       </Layout>,
     ),
   );
 
   app.get("/staff/stocktake", async (c) => {
     const since = c.req.query("since") ?? "";
+    const branch = c.req.query("branch") ?? "";
+    const reference = c.req.query("reference") === "1";
     const rows = since
       ? await db.all<{ barcode: string; call_number: string }>(
-          "select barcode, call_number from items where date_last_seen is null or date_last_seen < ? order by barcode",
-          [since],
+          `select barcode, call_number from items
+           where (date_last_seen is null or date_last_seen < ?)
+             and (? = '' or home_branch = ?)
+             and (? = 0 or not_for_loan != 0)
+           order by barcode`,
+          [since, branch, branch, reference ? 1 : 0],
         )
       : [];
     return c.html(
@@ -1260,6 +1560,8 @@ export function createApp(db: Database, options: AppOptions = {}) {
         </form>
         <form method="get" action="/staff/stocktake">
           <label>Not seen since <input name="since" value={since} placeholder="YYYY-MM-DD" /></label>
+          <label>Branch <input name="branch" value={branch} /></label>
+          <label>Reference only <input type="checkbox" name="reference" value="1" checked={reference} /></label>
           <button type="submit">List</button>
         </form>
         <ul>{rows.map((row) => <li class="call">{row.barcode} {row.call_number}</li>)}</ul>
@@ -1283,9 +1585,16 @@ export function createApp(db: Database, options: AppOptions = {}) {
         <p>Borrow with the app. People without a smartphone, or not set up for phone check-out, can borrow at the desk.</p>
         <p><a href="/app">Open the app</a></p>
         <form class="search" action="/kiosk" method="get" role="search">
-          <input type="search" name="q" value={query} placeholder="Search" />
+          <input id="kiosk-q" type="search" name="q" value={query} placeholder="Search" />
           <button type="submit">Search</button>
         </form>
+        <p class="keys">
+          {"ABCDEFGHIJKLMNOPQRSTUVWXYZ ".split("").map((key) => (
+            <button type="button" data-key={key === " " ? " " : key}>{key === " " ? "space" : key}</button>
+          ))}
+          <button type="button" data-key="back">delete</button>
+        </p>
+        <script src="/kiosk.js" />
         <ul class="hits">
           {result.hits.map((hit) => (
             <li>
@@ -1334,6 +1643,8 @@ export function createApp(db: Database, options: AppOptions = {}) {
     );
   });
 
+  registerFinish(app as unknown as Parameters<typeof registerFinish>[0], db, now, { fetch: options.fetch, secureCookies: options.secureCookies });
+
   app.onError((error, c) => {
     if (error instanceof z.ZodError) return c.text("That form was not valid.", 400);
     console.error(error);
@@ -1341,4 +1652,13 @@ export function createApp(db: Database, options: AppOptions = {}) {
   });
 
   return app;
+}
+
+function jsonObject(raw: string | undefined): { return_branch?: string } {
+  try {
+    const parsed = JSON.parse(raw || "{}") as { return_branch?: string };
+    return parsed && typeof parsed === "object" ? parsed : {};
+  } catch {
+    return {};
+  }
 }

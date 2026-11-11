@@ -33,17 +33,19 @@ export function HomePage(props: {
         <input id="q" type="search" name="q" value={props.query} placeholder="Title, author, subject, ISBN, call number" />
         <button type="submit">Search</button>
       </form>
+      <p><a href="/search">Advanced search</a></p>
       {props.message ? <p class="banner">{props.message}</p> : null}
       {props.facets.length > 0 ? (
         <p class="facets">
           {props.facets.map((facet) => (
-            <a href={facet.name === "branch" ? `/?branch=${encodeURIComponent(facet.value)}` : `/?q=${encodeURIComponent(`au:"${facet.value}"`)}`}>{facet.value} ({facet.count})</a>
+            <a href={facetHref(facet)}>{facet.value} ({facet.count})</a>
           ))}
         </p>
       ) : null}
       <ul class="hits">
         {props.hits.map((hit) => (
-          <li>
+          <li class="with-cover">
+            <img class="cover" src={`/covers/record/${hit.id}`} alt="" />
             <div>
               <a href={`/records/${hit.id}`}>{hit.title || "Untitled"}</a>
               <div class="muted">{hit.author}{hit.pubYear ? ` · ${hit.pubYear}` : ""}</div>
@@ -91,6 +93,7 @@ export function RecordPage(props: {
   return (
     <Layout title={props.record.title} head={head} staff={props.staff} csrf={props.csrf}>
       <article>
+        <img class="cover large" src={`/covers/record/${props.record.id}?fetch=1`} alt="" />
         <h1>{props.record.title || "Untitled"}</h1>
         <p>{props.record.author}</p>
         <p class="muted">
@@ -131,6 +134,11 @@ export function RecordPage(props: {
         <p>{apa7(source)}</p>
         <p>{chicago(source)}</p>
         <span class="Z3988" title={coins(source)} />
+        <p>
+          <a href={`/records/${props.record.id}/citation.ris`}>Download RIS</a>
+          {" · "}
+          <a href={`/records/${props.record.id}/citation.bib`}>Download BibTeX</a>
+        </p>
         {props.signedIn && props.csrf ? (
           <form method="post" action={`/records/${props.record.id}/holds`}>
             {csrfField(props.csrf)}
@@ -151,7 +159,7 @@ function statusLabel(holding: HoldingView): string {
   return holding.status.replaceAll("_", " ");
 }
 
-export function StaffHome(props: { csrf?: string; pending?: number }) {
+export function StaffHome(props: { csrf?: string; pending?: number; summary?: string; failed?: number }) {
   return (
     <Layout title="Staff" staff csrf={props.csrf}>
       <h1>Staff</h1>
@@ -162,6 +170,7 @@ export function StaffHome(props: { csrf?: string; pending?: number }) {
         <li><a href="/staff/patrons">Borrowers</a></li>
         <li><a href="/staff/copy">Copy a record</a></li>
         <li><a href="/staff/records/new">Add a record</a></li>
+        <li><a href="/staff/authorities">Authorities</a></li>
         <li><a href="/staff/reports/loans">Current loans</a></li>
         <li><a href="/staff/reports/overdues">Overdues</a></li>
         <li><a href="/staff/reports/holds">Holds</a></li>
@@ -174,7 +183,19 @@ export function StaffHome(props: { csrf?: string; pending?: number }) {
         <li><a href="/staff/items/away">Items away from home</a></li>
         <li><a href="/staff/items/lost">Mark lost or found</a></li>
         <li><a href="/staff/stocktake">Stocktake</a></li>
+        <li><a href="/staff/changes">Catalogue changes</a></li>
+        <li><a href="/staff/call-numbers">Needs a call number</a></li>
+        <li><a href="/staff/topics">Topics</a></li>
+        <li><a href="/staff/lists">Lists</a></li>
+        <li><a href="/staff/reports">Reports</a></li>
+        <li><a href="/staff/analytics">Analytics</a></li>
+        <li><a href="/staff/settings">Settings</a></li>
+        <li><a href="/staff/users">Staff and kiosks</a></li>
+        <li><a href="/staff/notices/template">Notice template</a></li>
+        <li><a href="/staff/koha">Koha consumers</a></li>
       </ul>
+      {props.summary ? <p>{props.summary}</p> : null}
+      {props.failed ? <p class="banner"><a href="/staff/notices">{props.failed} notice failed</a></p> : null}
       {props.csrf ? (
         <form method="post" action="/staff/backup">
           {csrfField(props.csrf)}
@@ -343,10 +364,21 @@ export function AccountPage(props: {
   history: { title: string; due_at: string; returned_at: string }[];
   holds: { id: number; title: string; status: string; position: string }[];
   contact: { preferred_name: string; phone: string; email: string };
+  phoneCirc?: boolean;
+  overdue?: number;
+  openingHours?: string;
+  returnBranch?: string;
 }) {
   return (
     <Layout title="My account" csrf={props.csrf} staff={props.staff}>
       <h1>My account</h1>
+      <p data-overdue={props.overdue ?? 0}>{props.openingHours ? `Opening hours: ${props.openingHours}` : null}</p>
+      <form class="search" action="/" method="get" role="search">
+        <label class="visually-hidden" for="account-q">Search</label>
+        <input id="account-q" type="search" name="q" />
+        <button type="submit">Search</button>
+      </form>
+      <p><a href="/account/scan">Scan a barcode</a></p>
       {props.photo ? <img class="portrait" src="/account/photo" alt="" /> : null}
       <h2>Current loans</h2>
       <ul>
@@ -386,10 +418,44 @@ export function AccountPage(props: {
         <label>Phone <input name="phone" value={props.contact.phone} /></label>
         <button type="submit">Save</button>
       </form>
-      <form method="post" action="/auth/sign-out">
+      {props.phoneCirc ? (
+        <>
+          <h2>Return</h2>
+          <form method="post" action="/app/checkin">
+            {csrfField(props.csrf)}
+            <label>Where are you returning it? <input name="branch" value={props.returnBranch ?? ""} required /></label>
+            <label>Barcode <input name="barcode" required /></label>
+            <button type="submit">Return</button>
+          </form>
+          <form method="post" action="/app/checkout">
+            {csrfField(props.csrf)}
+            <label>Check out barcode <input name="barcode" required /></label>
+            <button type="submit">Check out</button>
+          </form>
+        </>
+      ) : null}
+      <h2>Reminders</h2>
+      <form method="post" action="/account/push">
+        {csrfField(props.csrf)}
+        <label>Endpoint <input name="endpoint" placeholder="https://example.org.nz/push" /></label>
+        <label>Key <input name="p256dh" /></label>
+        <label>Auth <input name="auth" /></label>
+        <button type="submit">Turn on reminders</button>
+      </form>
+      <form method="post" action="/auth/sign-out" data-sign-out="1">
         {csrfField(props.csrf)}
         <button type="submit">Sign out</button>
       </form>
+      <script src="/pwa.js" />
     </Layout>
   );
+}
+
+function facetHref(facet: Facet): string {
+  if (facet.name === "branch") return `/?branch=${encodeURIComponent(facet.value)}`;
+  if (facet.name === "subject") return `/?q=${encodeURIComponent(`su:"${facet.value}"`)}`;
+  if (facet.name === "item_type") return `/?type=${encodeURIComponent(facet.value)}`;
+  if (facet.name === "collection") return `/?collection=${encodeURIComponent(facet.value)}`;
+  if (facet.name === "decade") return `/?decade=${encodeURIComponent(facet.value.slice(0, 3))}`;
+  return `/?q=${encodeURIComponent(`au:"${facet.value}"`)}`;
 }

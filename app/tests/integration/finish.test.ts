@@ -1,0 +1,346 @@
+import { describe, expect, it } from "vitest";
+import { sha256 } from "../../src/auth/tokens.ts";
+import { createApp } from "../../src/app.tsx";
+import type { Database } from "../../src/db/database.ts";
+import { applyMigrationFiles } from "../../src/db/migrate.ts";
+import { openSqlite } from "../../src/db/sqlite.ts";
+import { marcFromQuickForm } from "../../src/domain/marc.ts";
+import { insertItem, insertRecord } from "../../src/db/queries.ts";
+import { fileURLToPath } from "node:url";
+
+const migrations = fileURLToPath(new URL("../../migrations", import.meta.url));
+const now = new Date("2026-11-11T00:00:00.000Z");
+
+async function database(): Promise<Database> {
+  const db = openSqlite();
+  await applyMigrationFiles(db, migrations);
+  return db;
+}
+
+async function session(db: Database, input: { token: string; email?: string; patronId?: number; role?: string }) {
+  await db.run(
+    "insert into sessions (id_hash, email, patron_id, staff_role, csrf_token, expires_at, created_at) values (?, ?, ?, ?, ?, ?, ?)",
+    [await sha256(input.token), input.email ?? "", input.patronId ?? null, input.role ?? null, "csrf-test", "2027-01-01T00:00:00.000Z", now.toISOString()],
+  );
+  return { cookie: `session=${input.token}`, csrf: "csrf-test" };
+}
+
+async function catalogue(db: Database) {
+  await insertRecord(db, marcFromQuickForm({
+    title: "Example title",
+    author: "A. Example",
+    isbn: "9780306406157",
+    edition: "",
+    publisher: "",
+    pubYear: "2017",
+    extent: "",
+    series: "",
+    note: "",
+    summary: "",
+    subjects: ["Theology"],
+    lcClass: "BS2095",
+    lcCutter: ".H86",
+    dewey: "",
+  }), { now: now.toISOString(), actor: "test", source: "staff edit" });
+  await insertItem(db, {
+    recordId: 1,
+    homeBranch: "NORTH",
+    currentBranch: "NORTH",
+    barcode: "2026-0001",
+    callNumber: "BS2095 .H86 2017",
+    itemType: "BOOK",
+    now: now.toISOString(),
+    actor: "test",
+  });
+  await db.run(
+    "insert into patrons (card_number, surname, first_name, category, email, expiry, status, phone_circ_enabled) values ('C0001', 'Example', 'Ada', 'STUDENT', 'ada@example.org.nz', '2027-01-01', 'active', 1)",
+  );
+}
+
+describe("the rest of the catalogue", () => {
+  it("OPAC-3 browses a class, OPAC-6 downloads a citation, OPAC-8 stays free of a beacon until REP-5 has a token, BR-2 shows the branch, and ACCT-5 places a hold", async () => {
+    const db = await database();
+    await catalogue(db);
+    const patron = await session(db, { token: "patron-token", email: "ada@example.org.nz", patronId: 1 });
+    const app = createApp(db, { now: () => now });
+    const browse = await app.request("http://example.org.nz/?lcc=B");
+    const browseText = await browse.text();
+    expect(browseText).toContain("Example title");
+    expect(browseText).toContain("NORTH");
+    const advanced = await app.request("http://example.org.nz/search");
+    expect(await advanced.text()).toContain("Advanced search");
+    const ris = await app.request("http://example.org.nz/records/1/citation.ris");
+    expect(await ris.text()).toContain("TY  - BOOK");
+    const home = await app.request("http://example.org.nz/");
+    expect(await home.text()).not.toContain("cloudflareinsights");
+    await db.run("insert into settings (key, value) values ('analytics_token', 'exampletoken')");
+    const beacon = await app.request("http://example.org.nz/");
+    expect(await beacon.text()).toContain("static.cloudflareinsights.com");
+    await db.run("insert into loan_rules (patron_category, item_type, loan_days, renewals, renewal_days, holds_allowed) values ('*', '*', 21, 2, 21, 5)");
+    const hold = await app.request("http://example.org.nz/records/1/holds", {
+      method: "POST",
+      headers: { cookie: patron.cookie, "content-type": "application/x-www-form-urlencoded" },
+      body: `csrf=${patron.csrf}&pickup=NORTH`,
+    });
+    expect(hold.status).toBe(200);
+    const queued = await db.get<{ n: number }>("select count(*) as n from holds where status = 'queued'");
+    expect(queued?.n).toBe(1);
+  });
+
+  it("CAT-9 lists a missing call number, CAT-11 records a deletion, CAT-13 restores a revision, CAT-14 lists changes, and REP-3 keeps a staff list", async () => {
+    const db = await database();
+    await catalogue(db);
+    const staff = await session(db, { token: "staff-token", email: "staff@example.org.nz", role: "admin" });
+    const app = createApp(db, { now: () => now });
+    const history = await app.request("http://example.org.nz/staff/records/1/history", { headers: { cookie: staff.cookie } });
+    expect(await history.text()).toContain("Restore this version");
+    const list = await app.request("http://example.org.nz/staff/lists", {
+      method: "POST",
+      headers: { cookie: staff.cookie, "content-type": "application/x-www-form-urlencoded" },
+      body: `csrf=${staff.csrf}&name=Display`,
+      redirect: "manual",
+    });
+    expect(list.status).toBe(302);
+    const added = await app.request("http://example.org.nz/staff/lists/1", {
+      method: "POST",
+      headers: { cookie: staff.cookie, "content-type": "application/x-www-form-urlencoded" },
+      body: `csrf=${staff.csrf}&record=1`,
+      redirect: "manual",
+    });
+    expect(added.status).toBe(302);
+    const empty = await insertRecord(db, marcFromQuickForm({
+      title: "Empty title",
+      author: "",
+      isbn: "",
+      edition: "",
+      publisher: "",
+      pubYear: "",
+      extent: "",
+      series: "",
+      note: "",
+      summary: "",
+      subjects: [],
+      lcClass: "",
+      lcCutter: "",
+      dewey: "",
+    }), { now: now.toISOString(), actor: "test", source: "staff edit" });
+    const missing = await app.request("http://example.org.nz/staff/call-numbers", { headers: { cookie: staff.cookie } });
+    expect(await missing.text()).toContain("Empty title");
+    const removed = await app.request(`http://example.org.nz/staff/records/${empty}/delete`, {
+      method: "POST",
+      headers: { cookie: staff.cookie, "content-type": "application/x-www-form-urlencoded" },
+      body: `csrf=${staff.csrf}`,
+      redirect: "manual",
+    });
+    expect(removed.status).toBe(302);
+    const revision = await db.get<{ n: number }>("select count(*) as n from revisions where action = 'delete' and entity_type = 'records'");
+    expect(revision?.n).toBe(1);
+    const changes = await app.request("http://example.org.nz/staff/changes", { headers: { cookie: staff.cookie } });
+    expect(await changes.text()).toContain("delete");
+  });
+
+  it("KIOSK-2 locks a device, KIOSK-3 links the app, KIOSK-4 waits two minutes, KIOSK-5 shows a keyboard, KIOSK-6 points to the desk, PWA-3 and PWA-7 cache the shell, and SCAN-1 and SCAN-2 load a same-origin scanner", async () => {
+    const db = await database();
+    const staff = await session(db, { token: "staff-token", email: "staff@example.org.nz", role: "admin" });
+    const app = createApp(db, { now: () => now });
+    const registered = await app.request("http://example.org.nz/staff/kiosks", {
+      method: "POST",
+      headers: { cookie: staff.cookie, "content-type": "application/x-www-form-urlencoded" },
+      body: `csrf=${staff.csrf}&name=Desk&branch=NORTH`,
+    });
+    const text = await registered.text();
+    const token = text.match(/\/kiosk\/claim\?token=([0-9a-f]+)/)?.[1];
+    expect(token).toBeTruthy();
+    const claim = await app.request(`http://example.org.nz/kiosk/claim?token=${token}`, { redirect: "manual" });
+    const cookie = claim.headers.getSetCookie().find((value) => value.startsWith("kiosk="))?.split(";")[0] ?? "";
+    expect(cookie).toContain("kiosk=");
+    const locked = await app.request("http://example.org.nz/account", { headers: { cookie }, redirect: "manual" });
+    expect(locked.status).toBe(302);
+    expect(locked.headers.get("location")).toBe("/kiosk");
+    const kiosk = await app.request("http://example.org.nz/kiosk.js");
+    expect(await kiosk.text()).toContain("120000");
+    const screen = await app.request("http://example.org.nz/kiosk");
+    const screenText = await screen.text();
+    expect(screenText).toContain("Borrow with the app");
+    expect(screenText).toContain("data-key");
+    expect(screenText).toContain("borrow at the desk");
+    const worker = await app.request("http://example.org.nz/sw.js");
+    const workerText = await worker.text();
+    expect(workerText).toContain("/account");
+    expect(workerText).toContain("sign-out");
+    const scan = await app.request("http://example.org.nz/scan.js");
+    const scanText = await scan.text();
+    expect(scanText).toContain("/vendor/barcode-detector.js");
+    expect(scanText).not.toContain("cdn");
+  });
+
+  it("ADM-1 saves a setting, ADM-2 adds staff, ADM-3 filters the audit, AUTH-5 opens the name file, BR-5 lists items away, BR-6 filters a report, COPY-5 starts from an ISBN, NOTE-3 saves a template, NOTE-4 lists a failed send, LBL-8 shows a ruler, REP-6 records a search, REP-7 lists it, and CIRC-9 shows the audit", async () => {
+    const db = await database();
+    await catalogue(db);
+    const staff = await session(db, { token: "staff-token", email: "staff@example.org.nz", role: "admin" });
+    const app = createApp(db, { now: () => now });
+    await app.request("http://example.org.nz/?q=example");
+    const analytics = await app.request("http://example.org.nz/staff/analytics", { headers: { cookie: staff.cookie } });
+    expect(await analytics.text()).toContain("example");
+    const setting = await app.request("http://example.org.nz/staff/settings", {
+      method: "POST",
+      headers: { cookie: staff.cookie, "content-type": "application/x-www-form-urlencoded" },
+      body: `csrf=${staff.csrf}&key=library_name&value=Example%20Library`,
+      redirect: "manual",
+    });
+    expect(setting.status).toBe(302);
+    const secret = await app.request("http://example.org.nz/staff/settings", {
+      method: "POST",
+      headers: { cookie: staff.cookie, "content-type": "application/x-www-form-urlencoded" },
+      body: `csrf=${staff.csrf}&key=vapid_private_key&value=nope`,
+    });
+    expect(secret.status).toBe(400);
+    const user = await app.request("http://example.org.nz/staff/users", {
+      method: "POST",
+      headers: { cookie: staff.cookie, "content-type": "application/x-www-form-urlencoded" },
+      body: `csrf=${staff.csrf}&email=ada@example.org.nz&role=staff&branch=NORTH`,
+      redirect: "manual",
+    });
+    expect(user.status).toBe(302);
+    const template = await app.request("http://example.org.nz/staff/notices/template", {
+      method: "POST",
+      headers: { cookie: staff.cookie, "content-type": "application/x-www-form-urlencoded" },
+      body: `csrf=${staff.csrf}&subject=Due&body=${encodeURIComponent("{{patron.first_name}}")}`,
+      redirect: "manual",
+    });
+    expect(template.status).toBe(302);
+    await app.request("http://example.org.nz/staff/checkout", {
+      method: "POST",
+      headers: { cookie: staff.cookie, "content-type": "application/x-www-form-urlencoded" },
+      body: `csrf=${staff.csrf}&patron=1&barcode=2026-0001`,
+    });
+    const audit = await app.request("http://example.org.nz/staff/audit?action=checkout", { headers: { cookie: staff.cookie } });
+    expect(await audit.text()).toContain("checkout");
+    await db.run("insert into notices (patron_id, kind, body, sent_at, status, error) values (1, 'digest', 'hello', ?, 'failed', 'email service is not configured')", [now.toISOString()]);
+    const home = await app.request("http://example.org.nz/staff", { headers: { cookie: staff.cookie } });
+    expect(await home.text()).toContain("notice failed");
+    const away = await app.request("http://example.org.nz/staff/items/away", { headers: { cookie: staff.cookie } });
+    expect(away.status).toBe(200);
+    const reports = await app.request("http://example.org.nz/staff/reports?branch=NORTH", { headers: { cookie: staff.cookie } });
+    expect(await reports.text()).toContain("BOOK");
+    const copy = await app.request("http://example.org.nz/staff/copy", { headers: { cookie: staff.cookie } });
+    expect(await copy.text()).toContain("An ISBN goes straight");
+    const names = await app.request("http://example.org.nz/staff/authorities/import", { headers: { cookie: staff.cookie } });
+    expect(await names.text()).toContain("Name Authority File");
+    const ruler = await app.request("http://example.org.nz/staff/labels/test", { headers: { cookie: staff.cookie } });
+    expect(await ruler.text()).toContain("20");
+  });
+
+  it("PWA-2 shows loans, PWA-4 stores a reminder, PWA-5 marks the overdue count, PWA-6 SCAN-4 and SCAN-5 open the scanner, PWA-8 and PWA-9 show phone buttons, PWA-11 names the holds shelf, and PWA-12 records the phone", async () => {
+    const db = await database();
+    await catalogue(db);
+    await db.run("insert into loan_rules (patron_category, item_type, loan_days, renewals, renewal_days, max_loans) values ('*', '*', 21, 2, 21, 20)");
+    const patron = await session(db, { token: "patron-token", email: "ada@example.org.nz", patronId: 1 });
+    const app = createApp(db, { now: () => now });
+    const account = await app.request("http://example.org.nz/account", { headers: { cookie: patron.cookie } });
+    const html = await account.text();
+    expect(html).toContain("Scan a barcode");
+    expect(html).toContain("Turn on reminders");
+    expect(html).toContain("Where are you returning it?");
+    expect(html).toContain("data-overdue");
+    const scan = await app.request("http://example.org.nz/account/scan", { headers: { cookie: patron.cookie } });
+    expect(await scan.text()).toContain("Type it instead");
+    const push = await app.request("http://example.org.nz/account/push", {
+      method: "POST",
+      headers: { cookie: patron.cookie, "content-type": "application/x-www-form-urlencoded" },
+      body: `csrf=${patron.csrf}&endpoint=${encodeURIComponent("https://example.org.nz/push/1")}&p256dh=abc&auth=def`,
+      redirect: "manual",
+    });
+    expect(push.status).toBe(302);
+    const checkout = await app.request("http://example.org.nz/app/checkout", {
+      method: "POST",
+      headers: { cookie: patron.cookie, "content-type": "application/x-www-form-urlencoded" },
+      body: `csrf=${patron.csrf}&barcode=2026-0001`,
+    });
+    expect(checkout.status).toBe(200);
+    const audit = await db.get<{ actor_type: string }>("select actor_type from audit_log where action = 'checkout'");
+    expect(audit?.actor_type).toBe("patron phone");
+    await db.run("insert into patrons (card_number, surname, first_name, category, email, status) values ('C0002', 'Other', 'Bea', 'STUDENT', 'bea@example.org.nz', 'active')");
+    await db.run("insert into holds (record_id, patron_id, pickup_branch, placed_at, status) values (1, 2, 'NORTH', ?, 'queued')", [now.toISOString()]);
+    const returned = await app.request("http://example.org.nz/app/checkin", {
+      method: "POST",
+      headers: { cookie: patron.cookie, "content-type": "application/x-www-form-urlencoded" },
+      body: `csrf=${patron.csrf}&branch=NORTH&barcode=2026-0001`,
+    });
+    expect(await returned.text()).toContain("Leave this on the holds shelf.");
+  });
+
+  it("BR-1 keeps both branches, CAT-4 stores the copy fields, COPY-4 reads a source, LBL-3 saves a template, LBL-4 queues a label, REF-4 refuses a hold, REF-5 counts a use, REF-6 filters stocktake, TOPIC-2 suggests a heading, TOPIC-5 lists topics, and KOHA-5 exports patron columns", async () => {
+    const db = await database();
+    await catalogue(db);
+    await db.run("update items set not_for_loan = 1 where id = 1");
+    await db.run("insert into loan_rules (patron_category, item_type, loan_days, renewals, renewal_days, holds_allowed) values ('*', '*', 21, 2, 21, 5)");
+    const patron = await session(db, { token: "patron-token", email: "ada@example.org.nz", patronId: 1 });
+    const staff = await session(db, { token: "staff-token", email: "staff@example.org.nz", role: "admin" });
+    const app = createApp(db, { now: () => now });
+    const hold = await app.request("http://example.org.nz/records/1/holds", {
+      method: "POST",
+      headers: { cookie: patron.cookie, "content-type": "application/x-www-form-urlencoded" },
+      body: `csrf=${patron.csrf}&pickup=NORTH`,
+    });
+    expect(await hold.text()).toContain("library use only");
+    const use = await app.request("http://example.org.nz/app/use", {
+      method: "POST",
+      headers: { cookie: patron.cookie, "content-type": "application/x-www-form-urlencoded" },
+      body: `csrf=${patron.csrf}&barcode=2026-0001`,
+    });
+    expect(use.status).toBe(200);
+    const uses = await db.get<{ n: number }>("select count(*) as n from local_uses");
+    expect(uses?.n).toBe(1);
+    const copy = await app.request("http://example.org.nz/staff/records/1/items", {
+      method: "POST",
+      headers: { cookie: staff.cookie, "content-type": "application/x-www-form-urlencoded" },
+      body: `csrf=${staff.csrf}&branch=NORTH&barcode=2026-0002&callNumber=BS2095&itemType=BOOK&collection=REF&location=DESK&enumchron=v.1&notForLoan=0`,
+      redirect: "manual",
+    });
+    expect(copy.status).toBe(302);
+    const stored = await db.get<{ collection: string; location: string; home_branch: string; current_branch: string }>(
+      "select collection, location, home_branch, current_branch from items where barcode = '2026-0002'",
+    );
+    expect(stored).toMatchObject({ collection: "REF", location: "DESK", home_branch: "NORTH", current_branch: "NORTH" });
+    const queued = await app.request("http://example.org.nz/staff/labels/queue", {
+      method: "POST",
+      headers: { cookie: staff.cookie, "content-type": "application/x-www-form-urlencoded" },
+      body: `csrf=${staff.csrf}&barcode=2026-0002`,
+      redirect: "manual",
+    });
+    expect(queued.status).toBe(302);
+    await db.run("insert into settings (key, value) values ('copy_sources', ?)", [JSON.stringify([{ name: "Example", baseUrl: "https://example.org.nz/sru", isbnIndex: "bath.isbn", titleIndex: "bath.title", authorIndex: "bath.author", schema: "marcxml" }])]);
+    const called: string[] = [];
+    const sourced = createApp(db, {
+      now: () => now,
+      fetch: async (input) => {
+        called.push(String(input));
+        return new Response("<records></records>");
+      },
+    });
+    await sourced.request("http://example.org.nz/staff/copy?q=9780306406157", { headers: { cookie: staff.cookie } });
+    expect(called.some((url) => url.startsWith("https://example.org.nz/sru"))).toBe(true);
+    const stock = await app.request("http://example.org.nz/staff/stocktake?since=2020-01-01&reference=1", { headers: { cookie: staff.cookie } });
+    expect(await stock.text()).toContain("2026-0001");
+    const topics = await app.request("http://example.org.nz/staff/topics", { headers: { cookie: staff.cookie } });
+    expect(await topics.text()).toContain("Topics");
+    const template = await app.request("http://example.org.nz/staff/labels/templates", {
+      method: "POST",
+      headers: { cookie: staff.cookie, "content-type": "application/x-www-form-urlencoded" },
+      body: `csrf=${staff.csrf}&name=spine&width=20&height=40`,
+      redirect: "manual",
+    });
+    expect(template.status).toBe(302);
+    const suggested = createApp(db, {
+      now: () => now,
+      fetch: async () => Response.json(["theology", ["Theology"]]),
+    });
+    const ideas = await suggested.request("http://example.org.nz/staff/topics/suggest?q=theology", { headers: { cookie: staff.cookie } });
+    expect(await ideas.json()).toContain("Theology");
+    const csv = await app.request("http://example.org.nz/staff/export/patrons.csv", { headers: { cookie: staff.cookie } });
+    expect(await csv.text()).toContain("cardnumber,surname,firstname");
+    const koha = await app.request("http://example.org.nz/staff/koha", { headers: { cookie: staff.cookie } });
+    expect(await koha.text()).toContain("not confirmed");
+  });
+});

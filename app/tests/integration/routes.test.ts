@@ -7,7 +7,7 @@ import { createApp } from "../../src/app.tsx";
 import type { Database } from "../../src/db/database.ts";
 import { applyMigrationFiles } from "../../src/db/migrate.ts";
 import { openSqlite } from "../../src/db/sqlite.ts";
-import { marcFromQuickForm } from "../../src/domain/marc.ts";
+import { marcFromQuickForm, marcToLines } from "../../src/domain/marc.ts";
 import { insertItem, insertRecord } from "../../src/db/queries.ts";
 import type { ObjectBucket } from "../../src/storage.ts";
 
@@ -503,6 +503,85 @@ describe("catalogue and lending", () => {
     expect(await elsewhere.text()).not.toContain("Example title");
     const kiosk = await app.request("http://example.org.nz/kiosk");
     expect(await kiosk.text()).toContain("borrow at the desk");
+  });
+
+  it("CAT-2 edits MARC, CAT-7 refuses to delete a record with a copy, AUTH-1 stores a heading, and OPAC-7 serves a stored cover", async () => {
+    const db = await database();
+    await catalogue(db);
+    const staff = await session(db, { token: "staff-token", email: "staff@example.org.nz", role: "admin" });
+    const stored = new Map<string, { body: Uint8Array; type: string }>();
+    const bucket: ObjectBucket = {
+      async put(key, value, options) {
+        const bytes = typeof value === "string" ? new TextEncoder().encode(value) : new Uint8Array(value);
+        stored.set(key, { body: bytes, type: options?.httpMetadata?.contentType ?? "" });
+      },
+      async get(key) {
+        const hit = stored.get(key);
+        if (!hit) return null;
+        return {
+          arrayBuffer: async () => hit.body.buffer.slice(hit.body.byteOffset, hit.body.byteOffset + hit.body.byteLength) as ArrayBuffer,
+          httpMetadata: { contentType: hit.type },
+        };
+      },
+      async delete(key) {
+        stored.delete(key);
+      },
+    };
+    let fetches = 0;
+    const app = createApp(db, {
+      now: () => now,
+      bucket,
+      fetch: async (input) => {
+        fetches += 1;
+        const url = String(input);
+        if (url.includes("googleapis.com")) {
+          return Response.json({ items: [{ volumeInfo: { imageLinks: { thumbnail: "https://books.google.com/books/content?id=example" } } }] });
+        }
+        return new Response(Uint8Array.of(1, 2, 3), { headers: { "content-type": "image/jpeg" } });
+      },
+    });
+    const plain = await app.request("http://example.org.nz/covers/record/1");
+    expect(plain.headers.get("content-type")).toContain("image/svg+xml");
+    expect(await plain.text()).toContain("Example title");
+    expect(fetches).toBe(0);
+    const fetched = await app.request("http://example.org.nz/covers/record/1?fetch=1");
+    expect(fetched.headers.get("content-type")).toBe("image/jpeg");
+    expect(fetches).toBe(2);
+    const cached = await app.request("http://example.org.nz/covers/record/1");
+    expect(cached.headers.get("content-type")).toBe("image/jpeg");
+    expect(fetches).toBe(2);
+    const blocked = await app.request("http://example.org.nz/staff/records/1/delete", {
+      method: "POST",
+      headers: { cookie: staff.cookie, "content-type": "application/x-www-form-urlencoded" },
+      body: `csrf=${staff.csrf}`,
+    });
+    expect(await blocked.text()).toContain("cannot be deleted");
+    const authority = await app.request("http://example.org.nz/staff/authorities", {
+      method: "POST",
+      headers: { cookie: staff.cookie, "content-type": "application/x-www-form-urlencoded" },
+      body: `csrf=${staff.csrf}&heading=A.%20Example&type=personal`,
+      redirect: "manual",
+    });
+    expect(authority.status).toBe(302);
+    const storedMarc = await db.get<{ marc: string }>("select marc from records where id = 1");
+    const lines = marcToLines(JSON.parse(storedMarc?.marc ?? "{}")).replace("Example title", "Renamed title");
+    const saved = await app.request("http://example.org.nz/staff/records/1", {
+      method: "POST",
+      headers: { cookie: staff.cookie, "content-type": "application/x-www-form-urlencoded" },
+      body: `csrf=${staff.csrf}&marc=${encodeURIComponent(lines)}`,
+      redirect: "manual",
+    });
+    expect(saved.status).toBe(302);
+    const title = await db.get<{ title: string }>("select title from records where id = 1");
+    expect(title?.title).toBe("Renamed title");
+    const link = await db.get<{ n: number }>("select count(*) as n from record_authorities where record_id = 1");
+    expect(link?.n).toBe(1);
+    const invalid = await app.request("http://example.org.nz/staff/records/1", {
+      method: "POST",
+      headers: { cookie: staff.cookie, "content-type": "application/x-www-form-urlencoded" },
+      body: `csrf=${staff.csrf}&marc=${encodeURIComponent("100 1  $a Nobody")}`,
+    });
+    expect(await invalid.text()).toContain("245");
   });
 
   it("BRAND-1 renders the default library name", async () => {

@@ -7,7 +7,7 @@ import { loanIdsToAnonymise, registrationIsApproved } from "../../src/domain/pat
 import { isbn10To13, isbn13To10, isIsbn } from "../../src/domain/isbn.ts";
 import { labelRow, ownershipTemplate, resolveTemplate, toZpl } from "../../src/domain/labels.ts";
 import { nextItemBarcode } from "../../src/domain/items.ts";
-import { extractRecord, marcFromQuickForm, normaliseHeading, overlayMarc } from "../../src/domain/marc.ts";
+import { extractRecord, linkExactHeadings, marcFromLines, marcFromQuickForm, normaliseHeading, overlayMarc } from "../../src/domain/marc.ts";
 import { noticeForLoan, renderNotice } from "../../src/domain/notices.ts";
 import { parseQuery } from "../../src/domain/search-query.ts";
 import { normaliseForSearch } from "../../src/domain/text.ts";
@@ -184,6 +184,15 @@ describe("notices, labels, brand", () => {
     expect(JSON.stringify(merged)).toContain("Local note");
     expect(nextItemBarcode(["2026-0001", "A02416"], 2026)).toBe("2026-0002");
     expect(nextItemBarcode(["A02416"], 2026)).toBe("2026-0001");
+  });
+
+  it("CAT-2 requires a 245 title and AUTH-3 links one matching heading", () => {
+    expect(marcFromLines("100 1  $a Nobody").ok).toBe(false);
+    const parsed = marcFromLines("245 10 $a Example title\n100 1  $a A. Example");
+    expect(parsed.ok).toBe(true);
+    if (!parsed.ok) return;
+    const linked = linkExactHeadings(parsed.record, [{ id: 4, headingNorm: normaliseHeading("A. Example") }]);
+    expect(JSON.stringify(linked)).toContain('"9":"4"');
   });
 
   it("CAT-1 quick form writes a 245 and a 050", () => {

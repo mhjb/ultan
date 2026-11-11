@@ -110,7 +110,11 @@ button, .button {
 
 .portrait.large { width: 6rem; height: 6rem; margin: 0.5rem 0 1rem; }
 
-.hits li.with-photo { grid-template-columns: auto 1fr auto; align-items: center; }
+.hits li.with-photo, .hits li.with-cover { grid-template-columns: auto 1fr auto; align-items: center; }
+
+.cover { width: 3rem; height: 4.5rem; object-fit: cover; background: #f4efe6; }
+
+.cover.large { width: 6rem; height: 9rem; }
 
 .muted { color: var(--muted); }
 

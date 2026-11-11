@@ -15,7 +15,7 @@ export type Facet = { name: string; value: string; count: number };
 export async function searchRecords(
   db: Database,
   rawQuery: string,
-  filters: { branch?: string; available?: boolean; itemType?: string; sort?: string },
+  filters: { branch?: string; available?: boolean; itemType?: string; collection?: string; decade?: string; lcc?: string; sort?: string },
 ): Promise<{ hits: SearchHit[]; parsed: ReturnType<typeof parseQuery>; facets: Facet[] }> {
   const parsed = parseQuery(rawQuery);
   if (parsed.kind === "isbn" || parsed.kind === "barcode") {
@@ -48,6 +48,18 @@ export async function searchRecords(
   if (filters.itemType) {
     where.push("exists (select 1 from items i where i.record_id = r.id and i.item_type = ?)");
     params.push(filters.itemType);
+  }
+  if (filters.collection) {
+    where.push("exists (select 1 from items i where i.record_id = r.id and i.collection = ?)");
+    params.push(filters.collection);
+  }
+  if (filters.decade && /^\d{3}$/.test(filters.decade)) {
+    where.push("substr(r.pub_year, 1, 3) = ?");
+    params.push(filters.decade);
+  }
+  if (filters.lcc && /^[A-Za-z]$/.test(filters.lcc)) {
+    where.push("r.lc_class like ?");
+    params.push(`${filters.lcc.toUpperCase()}%`);
   }
   if (filters.available) {
     where.push(`exists (
@@ -92,9 +104,42 @@ async function facetsFor(db: Database, from: string, where: string[], params: (s
      group by i.current_branch order by count desc limit 8`,
     params,
   );
+  const subjectClause = where.length ? `where ${where.join(" and ")}` : "";
+  const subjects = await db.all<{ value: string; count: number }>(
+    `select j.value as value, count(distinct r.id) as count
+     from ${from}, json_each(r.subjects) j
+     ${subjectClause}
+     group by j.value order by count desc limit 8`,
+    params,
+  );
+  const types = await db.all<{ value: string; count: number }>(
+    `select i.item_type as value, count(distinct r.id) as count
+     from ${from} join items i on i.record_id = r.id
+     ${branchClause}
+     group by i.item_type order by count desc limit 8`,
+    params,
+  );
+  const collections = await db.all<{ value: string; count: number }>(
+    `select i.collection as value, count(distinct r.id) as count
+     from ${from} join items i on i.record_id = r.id
+     ${branchClause}${branchClause ? " and" : "where"} i.collection != ''
+     group by i.collection order by count desc limit 8`,
+    params,
+  );
+  const decades = await db.all<{ value: string; count: number }>(
+    `select substr(r.pub_year, 1, 3) || '0s' as value, count(*) as count
+     from ${from}
+     ${branchClause}${branchClause ? " and" : "where"} length(r.pub_year) >= 4
+     group by value order by value desc limit 8`,
+    params,
+  );
   return [
     ...rows.map((row) => ({ name: "author", value: row.value, count: row.count })),
     ...branches.map((row) => ({ name: "branch", value: row.value, count: row.count })),
+    ...subjects.map((row) => ({ name: "subject", value: row.value, count: row.count })),
+    ...types.map((row) => ({ name: "item_type", value: row.value, count: row.count })),
+    ...collections.map((row) => ({ name: "collection", value: row.value, count: row.count })),
+    ...decades.map((row) => ({ name: "decade", value: row.value, count: row.count })),
   ];
 }
 

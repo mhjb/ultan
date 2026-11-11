@@ -288,6 +288,34 @@ export const loginTokens = sqliteTable("login_tokens", {
   usedAt: text("used_at"),
 });
 
+export const usageDays = sqliteTable(
+  "usage_days",
+  {
+    day: text("day").notNull(),
+    kind: text("kind").notNull(),
+    label: text("label").notNull(),
+    count: integer("count").notNull().default(0),
+  },
+  (table) => [primaryKey({ columns: [table.day, table.kind, table.label] })],
+);
+
+export const localUses = sqliteTable("local_uses", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  itemId: integer("item_id").notNull().references(() => items.id),
+  at: text("at").notNull(),
+  actorType: text("actor_type").notNull(),
+});
+
+export const topicSuggestions = sqliteTable("topic_suggestions", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  recordId: integer("record_id").notNull().references(() => records.id),
+  heading: text("heading").notNull(),
+  source: text("source").notNull(),
+  confidence: text("confidence").notNull().default(""),
+  status: text("status").notNull().default("pending"),
+  createdAt: text("created_at").notNull(),
+});
+
 export const pushSubscriptions = sqliteTable("push_subscriptions", {
   id: integer("id").primaryKey({ autoIncrement: true }),
   patronId: integer("patron_id").notNull().references(() => patrons.id),
