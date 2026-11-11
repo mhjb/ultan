@@ -3,19 +3,60 @@ import { fileURLToPath } from "node:url";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { nextCardNumber } from "../../src/domain/patrons.ts";
+import { googleNameFill, googlePictureUrl, nextCardNumber } from "../../src/domain/patrons.ts";
 import { reconcile } from "../../src/domain/reconcile.ts";
 import type { KohaExport, LoadedLibrary } from "../../src/domain/reconcile.ts";
 import { applyMigrationFiles } from "../../src/db/migrate.ts";
 import { openSqlite } from "../../src/db/sqlite.ts";
 import { dumpDatabase, ftsPresent, restoreDatabase } from "../../src/jobs/backup.ts";
 import { hitsFromMarcXml } from "../../src/services/sru.ts";
+import { fetchGooglePicture } from "../../src/services/patron-photo.ts";
 import { transformDirectory } from "../../scripts/migrate.ts";
 
 describe("PAT-5 card numbers", () => {
   it("continues the sequence for the configured prefix", () => {
     expect(nextCardNumber(["C0001", "C0009", "X3"], "C")).toBe("C0010");
     expect(nextCardNumber([], "C")).toBe("C0001");
+  });
+});
+
+describe("ACCT-2 Google name and picture", () => {
+  it("fills a blank name and leaves a staff-entered name", () => {
+    expect(googleNameFill(
+      { surname: "", first_name: "" },
+      { givenName: "Ada", familyName: "Example", name: "Ada Example" },
+    )).toEqual({ surname: "Example", first_name: "Ada" });
+    expect(googleNameFill(
+      { surname: "Kept", first_name: "Name" },
+      { givenName: "Ada", familyName: "Example", name: "Ada Example" },
+    )).toEqual({ surname: "Kept", first_name: "Name" });
+    expect(googleNameFill(
+      { surname: "", first_name: "" },
+      { givenName: "", familyName: "", name: "Ada" },
+    )).toEqual({ surname: "Ada", first_name: "" });
+  });
+
+  it("accepts a Google image host and refuses any other address", () => {
+    expect(googlePictureUrl("https://lh3.googleusercontent.com/a/example")).toBe("https://lh3.googleusercontent.com/a/example");
+    expect(googlePictureUrl("http://lh3.googleusercontent.com/a/example")).toBeNull();
+    expect(googlePictureUrl("https://example.org.nz/a/example")).toBeNull();
+    expect(googlePictureUrl("https://lh3.googleusercontent.com.example.org.nz/a")).toBeNull();
+  });
+
+  it("stores a small image and ignores a redirect away from Google", async () => {
+    const bytes = Uint8Array.of(1, 2, 3, 4);
+    const photo = await fetchGooglePicture("https://lh3.googleusercontent.com/a/example", async () =>
+      new Response(bytes, { headers: { "content-type": "image/png" } }),
+    );
+    expect(photo?.contentType).toBe("image/png");
+    expect(photo?.bytes).toEqual(bytes);
+    let calls = 0;
+    const refused = await fetchGooglePicture("https://lh3.googleusercontent.com/a/example", async () => {
+      calls += 1;
+      return new Response(null, { status: 302, headers: { location: "https://example.org.nz/secret" } });
+    });
+    expect(refused).toBeNull();
+    expect(calls).toBe(1);
   });
 });
 

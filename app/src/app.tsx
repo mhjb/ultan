@@ -3,7 +3,7 @@ import { getCookie, setCookie } from "hono/cookie";
 import { z } from "zod";
 import { exchangeGoogleCode, type GoogleProfile } from "./auth/google.ts";
 import { buildGoogleAuthorizeUrl, newToken, pkceChallenge, safeEqual, sha256 } from "./auth/tokens.ts";
-import { nextCardNumber } from "./domain/patrons.ts";
+import { googleNameFill, nextCardNumber, patronPhotoKey } from "./domain/patrons.ts";
 import { marcFromQuickForm } from "./domain/marc.ts";
 import type { Database } from "./db/database.ts";
 import { identity, insertItem, insertRecord } from "./db/queries.ts";
@@ -12,7 +12,9 @@ import { checkinBarcode, checkoutBarcode, placeHold, renewLoan } from "./service
 import { recordPage, searchRecords } from "./services/search.ts";
 import { csrfField, Layout } from "./web/layout.tsx";
 import { dumpDatabase } from "./jobs/backup.ts";
+import { fetchGooglePicture } from "./services/patron-photo.ts";
 import { searchLibraryOfCongress } from "./services/sru.ts";
+import type { ObjectBucket } from "./storage.ts";
 import { HomePage, MessagePage, PatronEditPage, PatronListPage, RecordPage, StaffHome, type PatronFields } from "./web/pages.tsx";
 
 export type AppOptions = {
@@ -20,9 +22,10 @@ export type AppOptions = {
   googleClientId?: string;
   googleClientSecret?: string;
   googleExchange?: (input: { code: string; verifier: string; redirectUri: string }) => Promise<GoogleProfile | null>;
+  fetch?: typeof fetch;
   bootstrapAdminEmail?: string;
   secureCookies?: boolean;
-  bucket?: { put(key: string, value: string): Promise<unknown> };
+  bucket?: ObjectBucket;
 };
 
 type SessionRow = {
@@ -36,7 +39,13 @@ type SessionRow = {
   oauth_verifier: string | null;
 };
 
-async function linkGoogleProfile(db: Database, profile: GoogleProfile, sessionHash: string, now: Date): Promise<string | null> {
+async function linkGoogleProfile(
+  db: Database,
+  profile: GoogleProfile,
+  sessionHash: string,
+  now: Date,
+  storage: { bucket?: ObjectBucket; fetch?: typeof fetch },
+): Promise<string | null> {
   const existing = await db.get<{ patron_id: number }>(
     "select patron_id from patron_identities where provider = 'google' and subject = ?",
     [profile.sub],
@@ -58,8 +67,50 @@ async function linkGoogleProfile(db: Database, profile: GoogleProfile, sessionHa
     sql: "update sessions set email = ?, patron_id = ?, staff_role = ?, expires_at = ? where id_hash = ?",
     params: [profile.email, patronId, staff?.role ?? null, expires.toISOString(), sessionHash],
   });
+  if (patronId != null) {
+    const current = await db.get<{ surname: string; first_name: string; anonymised_at: string | null }>(
+      "select surname, first_name, anonymised_at from patrons where id = ?",
+      [patronId],
+    );
+    if (current && current.anonymised_at == null) {
+      const names = googleNameFill(current, profile);
+      if (names.surname !== current.surname || names.first_name !== current.first_name) {
+        statements.push({
+          sql: "update patrons set surname = ?, first_name = ? where id = ? and anonymised_at is null",
+          params: [names.surname, names.first_name, patronId],
+        });
+      }
+    }
+  }
   await db.batch(statements);
+  if (patronId != null && storage.bucket && profile.picture) {
+    await storeGooglePhoto(db, storage.bucket, patronId, profile.picture, storage.fetch);
+  }
   return staff ? "/staff" : "/account";
+}
+
+async function storeGooglePhoto(db: Database, bucket: ObjectBucket, patronId: number, picture: string, fetchImpl?: typeof fetch): Promise<void> {
+  try {
+    const photo = await fetchGooglePicture(picture, fetchImpl);
+    if (!photo) return;
+    const key = patronPhotoKey(patronId);
+    await bucket.put(key, photo.bytes, { httpMetadata: { contentType: photo.contentType } });
+    await db.run("update patrons set photo_key = ? where id = ? and anonymised_at is null", [key, patronId]);
+  } catch {
+    // Sign-in still stands when the photo cannot be stored.
+  }
+}
+
+const PHOTO_TYPES = new Set(["image/jpeg", "image/png", "image/webp", "image/gif"]);
+
+async function photoResponse(bucket: ObjectBucket | undefined, key: string | null | undefined): Promise<Response> {
+  if (!bucket || !key) return new Response("No profile image.", { status: 404 });
+  const object = await bucket.get(key);
+  const contentType = object?.httpMetadata?.contentType ?? "";
+  if (!object || !PHOTO_TYPES.has(contentType)) return new Response("No profile image.", { status: 404 });
+  return new Response(await object.arrayBuffer(), {
+    headers: { "content-type": contentType, "cache-control": "private, max-age=3600", "x-content-type-options": "nosniff" },
+  });
 }
 
 type Vars = {
@@ -87,6 +138,7 @@ function emptyPatron(category: string): PatronFields & { anonymised_at: string |
     restricted_until: "",
     phone_circ_enabled: 0,
     anonymised_at: null,
+    photo_key: null,
   };
 }
 
@@ -113,10 +165,10 @@ async function patronCategories(db: Database) {
 }
 
 async function loadPatron(db: Database, id: number) {
-  return db.get<PatronFields & { id: number; card_number: string; anonymised_at: string | null }>(
+  return db.get<PatronFields & { id: number; card_number: string; anonymised_at: string | null; photo_key: string | null }>(
     `select id, card_number, surname, first_name, preferred_name, category, email, phone,
             coalesce(expiry, '') as expiry, staff_note, restriction_note, coalesce(restricted_until, '') as restricted_until,
-            phone_circ_enabled, anonymised_at
+            phone_circ_enabled, anonymised_at, photo_key
      from patrons where id = ?`,
     [id],
   );
@@ -359,7 +411,7 @@ export function createApp(db: Database, options: AppOptions = {}) {
     const profile = exchange ? await exchange({ code, verifier: pending.oauth_verifier, redirectUri }) : null;
     await db.run("update sessions set oauth_state = null, oauth_verifier = null where id_hash = ?", [c.get("sessionHash")]);
     if (!profile) return c.text("Google did not confirm that sign-in. Start again from the sign-in page.", 400);
-    const signedIn = await linkGoogleProfile(db, profile, c.get("sessionHash"), now());
+    const signedIn = await linkGoogleProfile(db, profile, c.get("sessionHash"), now(), { bucket: options.bucket, fetch: options.fetch });
     if (!signedIn) return c.html(<MessagePage title="Sign in" message="Please ask at the desk." />);
     return c.redirect(signedIn);
   });
@@ -373,9 +425,11 @@ export function createApp(db: Database, options: AppOptions = {}) {
        where l.patron_id = ? and l.returned_at is null order by l.due_at`,
       [patronId],
     );
+    const patron = await db.get<{ photo_key: string | null }>("select photo_key from patrons where id = ?", [patronId]);
     return c.html(
       <Layout title="My loans" csrf={c.get("csrf")} staff={c.get("staffRole") != null}>
         <h1>My loans</h1>
+        {patron?.photo_key ? <img class="portrait" src="/account/photo" alt="" /> : null}
         <ul>
           {loans.map((loan) => (
             <li>
@@ -408,6 +462,13 @@ export function createApp(db: Database, options: AppOptions = {}) {
     return c.html(<MessagePage title="Check out" message={`Due ${result.dueAt.slice(0, 10)}.`} />);
   });
 
+  app.get("/account/photo", async (c) => {
+    const patronId = c.get("patronId");
+    if (patronId == null) return c.text("Sign in required.", 401);
+    const patron = await db.get<{ photo_key: string | null }>("select photo_key from patrons where id = ? and anonymised_at is null", [patronId]);
+    return photoResponse(options.bucket, patron?.photo_key);
+  });
+
   app.get("/staff", (c) => c.html(<StaffHome csrf={c.get("csrf")} />));
 
   app.get("/staff/patrons", async (c) => {
@@ -417,12 +478,12 @@ export function createApp(db: Database, options: AppOptions = {}) {
       if (exact) return c.redirect(`/staff/patrons/${exact.id}`);
     }
     const like = `%${query.toLowerCase()}%`;
-    const patrons = await db.all<{ id: number; card_number: string; surname: string; first_name: string; email: string; category: string }>(
+    const patrons = await db.all<{ id: number; card_number: string; surname: string; first_name: string; email: string; category: string; photo_key: string | null }>(
       query
-        ? `select id, card_number, surname, first_name, email, category from patrons
+        ? `select id, card_number, surname, first_name, email, category, photo_key from patrons
            where anonymised_at is null and (lower(surname) like ? or lower(first_name) like ? or lower(preferred_name) like ? or lower(email) like ? or card_number = ?)
            order by surname, first_name limit 50`
-        : "select id, card_number, surname, first_name, email, category from patrons where anonymised_at is null order by surname, first_name limit 50",
+        : "select id, card_number, surname, first_name, email, category, photo_key from patrons where anonymised_at is null order by surname, first_name limit 50",
       query ? [like, like, like, like, query] : [],
     );
     return c.html(<PatronListPage query={query} patrons={patrons} />);
@@ -444,6 +505,15 @@ export function createApp(db: Database, options: AppOptions = {}) {
       [card, fields.surname, fields.first_name, fields.preferred_name, fields.category, fields.email, fields.phone, fields.expiry || null, fields.staff_note, fields.restriction_note, fields.restricted_until || null, fields.phone_circ_enabled],
     );
     return c.redirect(`/staff/patrons/${result.lastId}`);
+  });
+
+  app.get("/staff/patrons/:id/photo", async (c) => {
+    const patron = await db.get<{ photo_key: string | null }>(
+      "select photo_key from patrons where id = ? and anonymised_at is null",
+      [Number(c.req.param("id"))],
+    );
+    if (patron?.photo_key !== patronPhotoKey(Number(c.req.param("id")))) return c.text("No profile image.", 404);
+    return photoResponse(options.bucket, patron.photo_key);
   });
 
   app.get("/staff/patrons/:id", async (c) => {
@@ -471,9 +541,10 @@ export function createApp(db: Database, options: AppOptions = {}) {
     const open = await db.get<{ n: number }>("select count(*) as n from loans where patron_id = ? and returned_at is null", [id]);
     if ((open?.n ?? 0) > 0) return c.html(<MessagePage title="Borrower" message="This borrower still has items out." staff />, 400);
     await db.batch([
-      { sql: "update patrons set surname = '', first_name = '', preferred_name = '', email = '', phone = '', staff_note = '', restriction_note = '', anonymised_at = ?, status = 'anonymised' where id = ?", params: [now().toISOString(), id] },
+      { sql: "update patrons set surname = '', first_name = '', preferred_name = '', email = '', phone = '', staff_note = '', restriction_note = '', photo_key = null, anonymised_at = ?, status = 'anonymised' where id = ?", params: [now().toISOString(), id] },
       { sql: "delete from patron_identities where patron_id = ?", params: [id] },
     ]);
+    await options.bucket?.delete(patronPhotoKey(id)).catch(() => undefined);
     return c.redirect("/staff/patrons");
   });
 

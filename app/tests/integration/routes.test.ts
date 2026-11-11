@@ -9,6 +9,7 @@ import { applyMigrationFiles } from "../../src/db/migrate.ts";
 import { openSqlite } from "../../src/db/sqlite.ts";
 import { marcFromQuickForm } from "../../src/domain/marc.ts";
 import { insertItem, insertRecord } from "../../src/db/queries.ts";
+import type { ObjectBucket } from "../../src/storage.ts";
 
 const migrations = fileURLToPath(new URL("../../migrations", import.meta.url));
 const now = new Date("2026-11-11T00:00:00.000Z");
@@ -138,7 +139,14 @@ describe("catalogue and lending", () => {
     const app = createApp(db, {
       now: () => now,
       googleClientId: "client-example",
-      googleExchange: async () => ({ sub: "google-subject", email: "ada@example.org.nz", name: "Ada Example" }),
+      googleExchange: async () => ({
+        sub: "google-subject",
+        email: "ada@example.org.nz",
+        name: "Changed Person",
+        givenName: "Changed",
+        familyName: "Person",
+        picture: "",
+      }),
     });
     const start = await app.request("http://example.org.nz/auth/google", { redirect: "manual" });
     expect(start.status).toBe(302);
@@ -157,6 +165,8 @@ describe("catalogue and lending", () => {
     expect(callback.headers.get("location")).toBe("/account");
     const linked = await db.get<{ email: string }>("select email from patron_identities where subject = 'google-subject'");
     expect(linked?.email).toBe("ada@example.org.nz");
+    const names = await db.get<{ surname: string; first_name: string }>("select surname, first_name from patrons where id = 1");
+    expect(names).toEqual({ surname: "Example", first_name: "Ada" });
   });
 
   it("ACCT-2 sends an unmatched Google account to the desk", async () => {
@@ -165,7 +175,14 @@ describe("catalogue and lending", () => {
     const app = createApp(db, {
       now: () => now,
       googleClientId: "client-example",
-      googleExchange: async () => ({ sub: "other-subject", email: "nobody@example.org.nz", name: "Nobody" }),
+      googleExchange: async () => ({
+        sub: "other-subject",
+        email: "nobody@example.org.nz",
+        name: "Nobody",
+        givenName: "Nobody",
+        familyName: "",
+        picture: "",
+      }),
     });
     const start = await app.request("http://example.org.nz/auth/google", { redirect: "manual" });
     const state = new URL(start.headers.get("location") ?? "").searchParams.get("state");
@@ -177,6 +194,78 @@ describe("catalogue and lending", () => {
     expect(await callback.text()).toContain("Please ask at the desk.");
     const linked = await db.get<{ n: number }>("select count(*) as n from patron_identities");
     expect(linked?.n).toBe(0);
+  });
+
+  it("ACCT-2 fills a blank name from Google and stores the profile image", async () => {
+    const db = await database();
+    await catalogue(db);
+    await db.run(
+      "insert into patrons (card_number, surname, first_name, category, email, expiry, status) values ('C0002', '', '', 'COMMUNITY', 'bea@example.org.nz', '2027-01-01', 'active')",
+    );
+    const stored = new Map<string, { body: Uint8Array; type: string }>();
+    const bucket: ObjectBucket = {
+      async put(key, value, options) {
+        const bytes = typeof value === "string" ? new TextEncoder().encode(value) : new Uint8Array(value);
+        stored.set(key, { body: bytes, type: options?.httpMetadata?.contentType ?? "" });
+      },
+      async get(key) {
+        const hit = stored.get(key);
+        if (!hit) return null;
+        return {
+          arrayBuffer: async () => hit.body.buffer.slice(hit.body.byteOffset, hit.body.byteOffset + hit.body.byteLength) as ArrayBuffer,
+          httpMetadata: { contentType: hit.type },
+        };
+      },
+      async delete(key) {
+        stored.delete(key);
+      },
+    };
+    const bytes = Uint8Array.of(9, 8, 7);
+    const app = createApp(db, {
+      now: () => now,
+      googleClientId: "client-example",
+      bucket,
+      fetch: async () => new Response(bytes, { headers: { "content-type": "image/png" } }),
+      googleExchange: async () => ({
+        sub: "bea-subject",
+        email: "bea@example.org.nz",
+        name: "Bea Reader",
+        givenName: "Bea",
+        familyName: "Reader",
+        picture: "https://lh3.googleusercontent.com/a/example",
+      }),
+    });
+    const start = await app.request("http://example.org.nz/auth/google", { redirect: "manual" });
+    const state = new URL(start.headers.get("location") ?? "").searchParams.get("state");
+    const cookie = (start.headers.get("set-cookie") ?? "").split(";")[0] ?? "";
+    const callback = await app.request(`http://example.org.nz/auth/google/callback?code=one-time&state=${state}`, {
+      headers: { cookie },
+      redirect: "manual",
+    });
+    expect(callback.status).toBe(302);
+    const row = await db.get<{ surname: string; first_name: string; photo_key: string | null }>(
+      "select surname, first_name, photo_key from patrons where email = 'bea@example.org.nz'",
+    );
+    expect(row).toEqual({ surname: "Reader", first_name: "Bea", photo_key: "patrons/2/photo" });
+    expect(stored.get("patrons/2/photo")?.type).toBe("image/png");
+    const staff = await session(db, { token: "staff-token", email: "staff@example.org.nz", role: "admin" });
+    const page = await app.request("http://example.org.nz/staff/patrons/2", { headers: { cookie: staff.cookie } });
+    expect(await page.text()).toContain('src="/staff/patrons/2/photo"');
+    const image = await app.request("http://example.org.nz/staff/patrons/2/photo", { headers: { cookie: staff.cookie } });
+    expect(image.headers.get("content-type")).toBe("image/png");
+    expect(new Uint8Array(await image.arrayBuffer())).toEqual(bytes);
+    const hidden = await app.request("http://example.org.nz/staff/patrons/2/photo");
+    expect(hidden.status).toBe(401);
+    const anonymised = await app.request("http://example.org.nz/staff/patrons/2/anonymise", {
+      method: "POST",
+      headers: { cookie: staff.cookie, "content-type": "application/x-www-form-urlencoded" },
+      body: `csrf=${staff.csrf}`,
+      redirect: "manual",
+    });
+    expect(anonymised.status).toBe(302);
+    const cleared = await db.get<{ photo_key: string | null }>("select photo_key from patrons where id = 2");
+    expect(cleared?.photo_key).toBeNull();
+    expect(stored.has("patrons/2/photo")).toBe(false);
   });
 
   it("PAT-3 finds a borrower by card or email and PAT-1 stores the editable fields", async () => {

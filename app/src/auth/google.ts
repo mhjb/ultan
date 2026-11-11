@@ -4,6 +4,9 @@ export type GoogleProfile = {
   sub: string;
   email: string;
   name: string;
+  givenName: string;
+  familyName: string;
+  picture: string;
 };
 
 const claimsSchema = z.object({
@@ -13,7 +16,10 @@ const claimsSchema = z.object({
   sub: z.string().min(1),
   email: z.string().email(),
   email_verified: z.union([z.boolean(), z.literal("true"), z.literal("false")]),
-  name: z.string().optional(),
+  name: z.string().max(200).optional(),
+  given_name: z.string().max(200).optional(),
+  family_name: z.string().max(200).optional(),
+  picture: z.string().max(2000).optional(),
 });
 
 const CLOCK_SKEW_MS = 60_000;
@@ -27,7 +33,18 @@ export function acceptGoogleClaims(claims: unknown, clientId: string, now: Date)
   const verified = claim.email_verified === true || claim.email_verified === "true";
   if (!issuerOk || !audience.includes(clientId) || !verified) return null;
   if (claim.exp * 1000 + CLOCK_SKEW_MS <= now.getTime()) return null;
-  return { sub: claim.sub, email: claim.email.toLowerCase(), name: claim.name ?? "" };
+  return {
+    sub: claim.sub,
+    email: claim.email.toLowerCase(),
+    name: tidyName(claim.name),
+    givenName: tidyName(claim.given_name),
+    familyName: tidyName(claim.family_name),
+    picture: claim.picture ?? "",
+  };
+}
+
+function tidyName(value: string | undefined): string {
+  return (value ?? "").replace(/\s+/g, " ").trim();
 }
 
 type RsaJwk = {

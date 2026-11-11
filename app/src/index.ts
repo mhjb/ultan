@@ -4,13 +4,14 @@ import { openD1 } from "./db/d1.ts";
 import { setting } from "./db/queries.ts";
 import { shouldRunDailyJob } from "./domain/clock.ts";
 import { runNotices } from "./jobs/notices.ts";
+import type { ObjectBucket } from "./storage.ts";
 
 export interface Env {
   DB: D1Like;
   BOOTSTRAP_ADMIN_EMAIL?: string;
   GOOGLE_CLIENT_ID?: string;
   GOOGLE_CLIENT_SECRET?: string;
-  BUCKET?: { put(key: string, value: string): Promise<unknown> };
+  BUCKET?: ObjectBucket;
 }
 
 const worker = {

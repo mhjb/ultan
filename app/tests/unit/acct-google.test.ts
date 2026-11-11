@@ -23,11 +23,23 @@ describe("ACCT-1 Google identity token", () => {
       sub: "google-subject",
       email: "ada@example.org.nz",
       name: "Ada Example",
+      givenName: "",
+      familyName: "",
+      picture: "",
     });
     expect(acceptGoogleClaims(claims({ email_verified: false }), clientId, now)).toBeNull();
     expect(acceptGoogleClaims(claims({ aud: "other" }), clientId, now)).toBeNull();
     expect(acceptGoogleClaims(claims({ iss: "https://example.org.nz" }), clientId, now)).toBeNull();
     expect(acceptGoogleClaims(claims({ exp: Math.floor(now.getTime() / 1000) - 120 }), clientId, now)).toBeNull();
+    expect(acceptGoogleClaims(claims({
+      given_name: "Ada",
+      family_name: "Example",
+      picture: "https://lh3.googleusercontent.com/a/example",
+    }), clientId, now)).toMatchObject({
+      givenName: "Ada",
+      familyName: "Example",
+      picture: "https://lh3.googleusercontent.com/a/example",
+    });
   });
 
   it("verifies an RS256 signature against the published key", async () => {

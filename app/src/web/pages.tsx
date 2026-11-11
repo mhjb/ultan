@@ -186,6 +186,7 @@ export type PatronFields = {
   restriction_note: string;
   restricted_until: string;
   phone_circ_enabled: number;
+  photo_key?: string | null;
 };
 
 export type PatronLoanRow = {
@@ -216,7 +217,7 @@ function patronFields(patron: PatronFields, categories: { code: string; label: s
 
 export function PatronListPage(props: {
   query: string;
-  patrons: { id: number; card_number: string; surname: string; first_name: string; email: string; category: string }[];
+  patrons: { id: number; card_number: string; surname: string; first_name: string; email: string; category: string; photo_key?: string | null }[];
 }) {
   return (
     <Layout title="Borrowers" staff>
@@ -228,7 +229,8 @@ export function PatronListPage(props: {
       <p><a href="/staff/patrons/new">Add a borrower</a></p>
       <ul class="hits">
         {props.patrons.map((patron) => (
-          <li>
+          <li class={patron.photo_key ? "with-photo" : undefined}>
+            {patron.photo_key ? <img class="portrait" src={`/staff/patrons/${patron.id}/photo`} alt="" /> : null}
             <a href={`/staff/patrons/${patron.id}`}>{[patron.surname, patron.first_name].filter(Boolean).join(", ") || patron.email || "Borrower"}</a>
             <span class="call">{patron.card_number}</span>
           </li>
@@ -249,6 +251,7 @@ export function PatronEditPage(props: {
   return (
     <Layout title="Borrower" staff csrf={props.csrf}>
       <h1>{props.patron.card_number ? <span class="call">{props.patron.card_number}</span> : "New borrower"}</h1>
+      {props.patron.photo_key && props.patron.id != null ? <img class="portrait large" src={`/staff/patrons/${props.patron.id}/photo`} alt="" /> : null}
       <form class="stack" method="post" action={action}>
         {patronFields(props.patron, props.categories, props.csrf)}
         <button type="submit">Save</button>
