@@ -153,6 +153,9 @@ export function decideCheckout(input: CheckoutInput): CheckoutDecision {
     }
     return block("NOT_FOR_LOAN");
   }
+  if (input.patron.status === "pending") {
+    return { outcome: "block", code: "EXPIRED", message: "This registration is waiting for staff approval." };
+  }
   if (input.patron.status !== "active") return block("EXPIRED");
   if (input.patron.expiry && input.patron.expiry < today) return block("EXPIRED");
   if (isRestricted(input.patron, today)) return block("DEBARRED");

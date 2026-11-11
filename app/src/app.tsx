@@ -3,19 +3,23 @@ import { getCookie, setCookie } from "hono/cookie";
 import { z } from "zod";
 import { exchangeGoogleCode, type GoogleProfile } from "./auth/google.ts";
 import { buildGoogleAuthorizeUrl, newToken, pkceChallenge, safeEqual, sha256 } from "./auth/tokens.ts";
-import { googleNameFill, nextCardNumber, patronPhotoKey } from "./domain/patrons.ts";
+import { spineLines } from "./domain/call-number.ts";
+import { queuePosition } from "./domain/holds.ts";
+import { ownershipTemplate, resolveTemplate, spineTemplate, toLabelHtml, toZpl } from "./domain/labels.ts";
 import { marcFromQuickForm } from "./domain/marc.ts";
+import { googleNameFill, loanIdsToAnonymise, nextCardNumber, patronPhotoKey, registrationIsApproved } from "./domain/patrons.ts";
 import type { Database } from "./db/database.ts";
-import { identity, insertItem, insertRecord } from "./db/queries.ts";
+import { identity, insertItem, insertRecord, setting } from "./db/queries.ts";
 import { withLibraryIdentity } from "./lib/brand.ts";
-import { checkinBarcode, checkoutBarcode, placeHold, renewLoan } from "./services/circulation.ts";
+import { cancelHold, checkinBarcode, checkoutBarcode, placeHold, recordHoldQueue, renewLoan, setItemLost } from "./services/circulation.ts";
 import { recordPage, searchRecords } from "./services/search.ts";
 import { csrfField, Layout } from "./web/layout.tsx";
 import { dumpDatabase } from "./jobs/backup.ts";
+import { previewNotices } from "./jobs/notices.ts";
 import { fetchGooglePicture } from "./services/patron-photo.ts";
 import { searchLibraryOfCongress } from "./services/sru.ts";
 import type { ObjectBucket } from "./storage.ts";
-import { HomePage, MessagePage, PatronEditPage, PatronListPage, RecordPage, StaffHome, type PatronFields } from "./web/pages.tsx";
+import { AccountPage, HomePage, MessagePage, PatronEditPage, PatronListPage, RecordPage, RegisterPage, StaffHome, type PatronFields } from "./web/pages.tsx";
 
 export type AppOptions = {
   now?: () => Date;
@@ -45,7 +49,7 @@ async function linkGoogleProfile(
   sessionHash: string,
   now: Date,
   storage: { bucket?: ObjectBucket; fetch?: typeof fetch },
-): Promise<string | null> {
+): Promise<string | null> { // "register" | "desk" | path
   const existing = await db.get<{ patron_id: number }>(
     "select patron_id from patron_identities where provider = 'google' and subject = ?",
     [profile.sub],
@@ -53,7 +57,7 @@ async function linkGoogleProfile(
   const patrons = await db.all<{ id: number }>("select id from patrons where lower(email) = ?", [profile.email]);
   const staff = await db.get<{ role: string }>("select role from staff_users where email = ? and active = 1", [profile.email]);
   const patronId = existing?.patron_id ?? (patrons.length === 1 ? patrons[0]!.id : null);
-  if (patronId == null && !staff) return null;
+  if (patronId == null && !staff) return patrons.length === 0 ? "register" : "desk";
   const hours = staff ? 12 : 24 * 30;
   const expires = new Date(now.getTime() + hours * 60 * 60 * 1000);
   const statements = [];
@@ -99,6 +103,27 @@ async function storeGooglePhoto(db: Database, bucket: ObjectBucket, patronId: nu
   } catch {
     // Sign-in still stands when the photo cannot be stored.
   }
+}
+
+async function resolvePatron(db: Database, raw: string): Promise<number | null> {
+  const query = raw.trim();
+  if (!query) return null;
+  if (/^\d+$/.test(query)) {
+    const byId = await db.get<{ id: number }>("select id from patrons where id = ? and anonymised_at is null", [Number(query)]);
+    if (byId) return byId.id;
+  }
+  const byCard = await db.get<{ id: number }>("select id from patrons where card_number = ? and anonymised_at is null", [query]);
+  if (byCard) return byCard.id;
+  const lowered = query.toLowerCase();
+  const byEmail = await db.all<{ id: number }>("select id from patrons where lower(email) = ? and anonymised_at is null", [lowered]);
+  if (byEmail.length === 1) return byEmail[0]!.id;
+  const byName = await db.all<{ id: number }>(
+    `select id from patrons where anonymised_at is null and (
+       lower(surname) = ? or lower(first_name) = ? or lower(first_name || ' ' || surname) = ? or lower(surname || ', ' || first_name) = ?
+     ) limit 2`,
+    [lowered, lowered, lowered, lowered],
+  );
+  return byName.length === 1 ? byName[0]!.id : null;
 }
 
 const PHOTO_TYPES = new Set(["image/jpeg", "image/png", "image/webp", "image/gif"]);
@@ -168,7 +193,7 @@ async function loadPatron(db: Database, id: number) {
   return db.get<PatronFields & { id: number; card_number: string; anonymised_at: string | null; photo_key: string | null }>(
     `select id, card_number, surname, first_name, preferred_name, category, email, phone,
             coalesce(expiry, '') as expiry, staff_note, restriction_note, coalesce(restricted_until, '') as restricted_until,
-            phone_circ_enabled, anonymised_at, photo_key
+            phone_circ_enabled, anonymised_at, photo_key, status
      from patrons where id = ?`,
     [id],
   );
@@ -412,7 +437,18 @@ export function createApp(db: Database, options: AppOptions = {}) {
     await db.run("update sessions set oauth_state = null, oauth_verifier = null where id_hash = ?", [c.get("sessionHash")]);
     if (!profile) return c.text("Google did not confirm that sign-in. Start again from the sign-in page.", 400);
     const signedIn = await linkGoogleProfile(db, profile, c.get("sessionHash"), now(), { bucket: options.bucket, fetch: options.fetch });
-    if (!signedIn) return c.html(<MessagePage title="Sign in" message="Please ask at the desk." />);
+    if (signedIn === "register") {
+      await db.run("update sessions set email = ? where id_hash = ?", [profile.email, c.get("sessionHash")]);
+      const params = new URLSearchParams({ email: profile.email, given: profile.givenName, family: profile.familyName });
+      return c.html(
+        <MessagePage
+          title="Sign in"
+          message="Please ask at the desk."
+          action={{ href: `/register?${params.toString()}`, label: "Register instead" }}
+        />,
+      );
+    }
+    if (signedIn === "desk" || !signedIn) return c.html(<MessagePage title="Sign in" message="Please ask at the desk." />);
     return c.redirect(signedIn);
   });
 
@@ -425,23 +461,38 @@ export function createApp(db: Database, options: AppOptions = {}) {
        where l.patron_id = ? and l.returned_at is null order by l.due_at`,
       [patronId],
     );
-    const patron = await db.get<{ photo_key: string | null }>("select photo_key from patrons where id = ?", [patronId]);
+    const history = await db.all<{ title: string; due_at: string; returned_at: string }>(
+      `select r.title, l.due_at, l.returned_at as returned_at
+       from loans l join items i on i.id = l.item_id join records r on r.id = i.record_id
+       where l.patron_id = ? and l.returned_at is not null order by l.returned_at desc limit 50`,
+      [patronId],
+    );
+    const holdRows = await db.all<{ id: number; title: string; status: string; record_id: number }>(
+      `select h.id, r.title, h.status, h.record_id
+       from holds h join records r on r.id = h.record_id
+       where h.patron_id = ? and h.status in ('queued', 'waiting') order by h.placed_at`,
+      [patronId],
+    );
+    const holds = [];
+    for (const hold of holdRows) {
+      const queue = await recordHoldQueue(db, hold.record_id);
+      const position = queuePosition(queue, hold.id);
+      holds.push({ id: hold.id, title: hold.title, status: hold.status, position: position ? `position ${position}` : "" });
+    }
+    const patron = await db.get<{ photo_key: string | null; preferred_name: string; phone: string; email: string }>(
+      "select photo_key, preferred_name, phone, email from patrons where id = ?",
+      [patronId],
+    );
     return c.html(
-      <Layout title="My loans" csrf={c.get("csrf")} staff={c.get("staffRole") != null}>
-        <h1>My loans</h1>
-        {patron?.photo_key ? <img class="portrait" src="/account/photo" alt="" /> : null}
-        <ul>
-          {loans.map((loan) => (
-            <li>
-              {loan.title} <span class="call">{loan.barcode}</span> due {loan.due_at.slice(0, 10)}
-              <form method="post" action={`/account/loans/${loan.id}/renew`}>
-                {csrfField(c.get("csrf"))}
-                <button type="submit">Renew</button>
-              </form>
-            </li>
-          ))}
-        </ul>
-      </Layout>,
+      <AccountPage
+        csrf={c.get("csrf")}
+        staff={c.get("staffRole") != null}
+        photo={Boolean(patron?.photo_key)}
+        loans={loans}
+        history={history}
+        holds={holds}
+        contact={{ preferred_name: patron?.preferred_name ?? "", phone: patron?.phone ?? "", email: patron?.email ?? "" }}
+      />,
     );
   });
 
@@ -469,10 +520,14 @@ export function createApp(db: Database, options: AppOptions = {}) {
     return photoResponse(options.bucket, patron?.photo_key);
   });
 
-  app.get("/staff", (c) => c.html(<StaffHome csrf={c.get("csrf")} />));
+  app.get("/staff", async (c) => {
+    const pending = await db.get<{ n: number }>("select count(*) as n from patrons where status = 'pending'");
+    return c.html(<StaffHome csrf={c.get("csrf")} pending={pending?.n ?? 0} />);
+  });
 
   app.get("/staff/patrons", async (c) => {
     const query = (c.req.query("q") ?? "").trim();
+    const status = c.req.query("status") === "pending" ? "pending" : "";
     if (query) {
       const exact = await db.get<{ id: number }>("select id from patrons where card_number = ? and anonymised_at is null", [query]);
       if (exact) return c.redirect(`/staff/patrons/${exact.id}`);
@@ -483,7 +538,8 @@ export function createApp(db: Database, options: AppOptions = {}) {
         ? `select id, card_number, surname, first_name, email, category, photo_key from patrons
            where anonymised_at is null and (lower(surname) like ? or lower(first_name) like ? or lower(preferred_name) like ? or lower(email) like ? or card_number = ?)
            order by surname, first_name limit 50`
-        : "select id, card_number, surname, first_name, email, category, photo_key from patrons where anonymised_at is null order by surname, first_name limit 50",
+        : `select id, card_number, surname, first_name, email, category, photo_key from patrons
+           where anonymised_at is null ${status ? "and status = 'pending'" : ""} order by surname, first_name limit 50`,
       query ? [like, like, like, like, query] : [],
     );
     return c.html(<PatronListPage query={query} patrons={patrons} />);
@@ -605,7 +661,10 @@ export function createApp(db: Database, options: AppOptions = {}) {
 
   app.post("/staff/checkout", async (c) => {
     const form = c.get("form");
-    const patronId = z.coerce.number().parse(form.patron);
+    const patronId = await resolvePatron(db, form.patron ?? "");
+    if (patronId == null) {
+      return c.html(<MessagePage title="Check out" message="No single borrower matches that name, card, or email." staff />, 400);
+    }
     const barcode = z.string().min(1).parse(form.barcode);
     const result = await checkoutBarcode(db, {
       patronId,
@@ -758,6 +817,333 @@ export function createApp(db: Database, options: AppOptions = {}) {
     return c.redirect("/staff/items/away");
   });
 
+  app.get("/manifest.webmanifest", async (c) => {
+    const library = await identity(db);
+    return c.json({
+      id: "/",
+      name: library.name,
+      short_name: library.shortName,
+      start_url: "/account",
+      display: "standalone",
+      background_color: "#f7f1e8",
+      theme_color: "#f7f1e8",
+    });
+  });
+
+  app.get("/register", async (c) => {
+    if (c.get("patronId") != null) return c.redirect("/account");
+    const categories = await patronCategories(db);
+    return c.html(
+      <RegisterPage
+        csrf={c.get("csrf")}
+        email={c.req.query("email") ?? c.get("email")}
+        surname={c.req.query("family") ?? ""}
+        firstName={c.req.query("given") ?? ""}
+        categories={categories}
+        lockedEmail={c.get("email") !== ""}
+      />,
+    );
+  });
+
+  app.post("/register", async (c) => {
+    if (c.get("patronId") != null) return c.redirect("/account");
+    const form = c.get("form");
+    if (form.agree !== "1") return c.html(<MessagePage title="Register" message="Please agree to the library terms." />, 400);
+    const email = z.string().email().parse(form.email).toLowerCase();
+    if (c.get("email") && c.get("email") !== email) return c.text("That form was not valid.", 400);
+    const surname = z.string().min(1).max(200).parse(form.surname);
+    const firstName = z.string().max(200).parse(form.first_name ?? "");
+    const phone = z.string().min(1).max(40).parse(form.phone);
+    const category = z.string().min(1).max(20).parse(form.category);
+    const known = await db.get<{ code: string }>("select code from lookups where kind = 'patron_category' and code = ?", [category]);
+    if (!known) return c.text("That form was not valid.", 400);
+    const domains = ((await setting(db, "auto_approve_domains")) ?? "").split(",").filter(Boolean);
+    const status = registrationIsApproved(email, domains) ? "active" : "pending";
+    const cards = await db.all<{ card_number: string }>("select card_number from patrons");
+    const prefix = (await setting(db, "card_prefix")) ?? "C";
+    const card = nextCardNumber(cards.map((row) => row.card_number), prefix);
+    const result = await db.run(
+      `insert into patrons (card_number, surname, first_name, category, email, phone, status)
+       values (?, ?, ?, ?, ?, ?, ?)`,
+      [card, surname, firstName, category, email, phone, status],
+    );
+    const hours = 24 * 30;
+    const expires = new Date(now().getTime() + hours * 60 * 60 * 1000);
+    await db.run(
+      "update sessions set email = ?, patron_id = ?, expires_at = ? where id_hash = ?",
+      [email, result.lastId, expires.toISOString(), c.get("sessionHash")],
+    );
+    const message = status === "active"
+      ? "You can borrow."
+      : "Staff will approve this registration before you can borrow.";
+    return c.html(<MessagePage title="Register" message={message} />);
+  });
+
+  app.post("/auth/sign-out", async (c) => {
+    const email = c.get("email");
+    if (email) await db.run("delete from sessions where email = ?", [email]);
+    await db.run("delete from sessions where id_hash = ?", [c.get("sessionHash")]);
+    setCookie(c, COOKIE, "", { httpOnly: true, sameSite: "Lax", path: "/", maxAge: 0, secure: options.secureCookies ?? false });
+    return c.redirect("/");
+  });
+
+  app.post("/account", async (c) => {
+    const patronId = c.get("patronId");
+    if (patronId == null) return c.redirect("/auth");
+    const preferred = z.string().max(200).parse(c.get("form").preferred_name ?? "");
+    const phone = z.string().max(40).parse(c.get("form").phone ?? "");
+    await db.run("update patrons set preferred_name = ?, phone = ? where id = ? and anonymised_at is null", [preferred, phone, patronId]);
+    return c.redirect("/account");
+  });
+
+  app.post("/account/holds/:id/cancel", async (c) => {
+    const patronId = c.get("patronId");
+    if (patronId == null) return c.redirect("/auth");
+    await cancelHold(db, { holdId: Number(c.req.param("id")), patronId, actor: c.get("email"), now: now() });
+    return c.redirect("/account");
+  });
+
+  app.post("/staff/patrons/:id/approve", async (c) => {
+    await db.run("update patrons set status = 'active' where id = ? and status = 'pending'", [Number(c.req.param("id"))]);
+    return c.redirect(`/staff/patrons/${c.req.param("id")}`);
+  });
+
+  app.post("/staff/patrons/:id/unlink", async (c) => {
+    await db.run("delete from patron_identities where patron_id = ? and provider = 'google'", [Number(c.req.param("id"))]);
+    return c.redirect(`/staff/patrons/${c.req.param("id")}`);
+  });
+
+  app.post("/staff/retention", async (c) => {
+    const yearsRaw = await setting(db, "retention_years");
+    const years = yearsRaw == null || yearsRaw === "" ? null : Number(yearsRaw);
+    const loans = await db.all<{ id: number; returned_at: string | null }>(
+      "select id, returned_at from loans where patron_id is not null and returned_at is not null limit 200",
+    );
+    const ids = loanIdsToAnonymise(loans.map((loan) => ({ id: loan.id, returnedAt: loan.returned_at })), now(), years);
+    if (ids.length > 0) {
+      await db.batch(ids.map((id) => ({ sql: "update loans set patron_id = null where id = ?", params: [id] })));
+    }
+    return c.html(<MessagePage title="History" message={years == null ? "Borrowing history is kept." : `Cleared ${ids.length} old loans.`} staff />);
+  });
+
+  app.get("/staff/calendar", async (c) => {
+    const days = await db.all<{ date: string; reason: string }>("select date, reason from closed_days order by date");
+    return c.html(
+      <Layout title="Closed days" staff csrf={c.get("csrf")}>
+        <h1>Closed days</h1>
+        <form method="post" action="/staff/calendar">
+          {csrfField(c.get("csrf"))}
+          <label>Date <input name="date" required placeholder="YYYY-MM-DD" /></label>
+          <label>Reason <input name="reason" /></label>
+          <button type="submit">Add</button>
+        </form>
+        <ul>{days.map((day) => <li>{day.date} {day.reason}</li>)}</ul>
+      </Layout>,
+    );
+  });
+
+  app.post("/staff/calendar", async (c) => {
+    const date = z.string().regex(/^\d{4}-\d{2}-\d{2}$/).parse(c.get("form").date);
+    const reason = z.string().max(200).parse(c.get("form").reason ?? "");
+    await db.run("insert into closed_days (date, reason) values (?, ?) on conflict(date) do update set reason = excluded.reason", [date, reason]);
+    return c.redirect("/staff/calendar");
+  });
+
+  app.get("/staff/rules", async (c) => {
+    const rules = await db.all<{ id: number; patron_category: string; item_type: string; loan_days: number; renewals: number; max_loans: number | null }>(
+      "select id, patron_category, item_type, loan_days, renewals, max_loans from loan_rules order by id",
+    );
+    return c.html(
+      <Layout title="Loan rules" staff csrf={c.get("csrf")}>
+        <h1>Loan rules</h1>
+        <ul>
+          {rules.map((rule) => (
+            <li>
+              {rule.patron_category} / {rule.item_type}: {rule.loan_days} days, {rule.renewals} renewals
+              <form method="post" action={`/staff/rules/${rule.id}`}>
+                {csrfField(c.get("csrf"))}
+                <label>Loan days <input name="loan_days" value={String(rule.loan_days)} /></label>
+                <button type="submit">Save</button>
+              </form>
+            </li>
+          ))}
+        </ul>
+      </Layout>,
+    );
+  });
+
+  app.post("/staff/rules/:id", async (c) => {
+    const days = z.coerce.number().int().min(0).max(365).parse(c.get("form").loan_days);
+    await db.run("update loan_rules set loan_days = ? where id = ?", [days, Number(c.req.param("id"))]);
+    return c.redirect("/staff/rules");
+  });
+
+  app.get("/staff/branches", async (c) => {
+    const branches = await db.all<{ code: string; name: string; address: string }>("select code, name, address from branches order by code");
+    return c.html(
+      <Layout title="Branches" staff csrf={c.get("csrf")}>
+        <h1>Branches</h1>
+        <form method="post" action="/staff/branches">
+          {csrfField(c.get("csrf"))}
+          <label>Code <input name="code" required maxlength={20} /></label>
+          <label>Name <input name="name" required /></label>
+          <label>Address <input name="address" /></label>
+          <button type="submit">Add</button>
+        </form>
+        <ul>{branches.map((branch) => <li>{branch.code} {branch.name}</li>)}</ul>
+      </Layout>,
+    );
+  });
+
+  app.post("/staff/branches", async (c) => {
+    const code = z.string().min(1).max(20).parse(c.get("form").code);
+    const name = z.string().min(1).max(200).parse(c.get("form").name);
+    const address = z.string().max(500).parse(c.get("form").address ?? "");
+    await db.run(
+      "insert into branches (code, name, address) values (?, ?, ?) on conflict(code) do update set name = excluded.name, address = excluded.address",
+      [code, name, address],
+    );
+    return c.redirect("/staff/branches");
+  });
+
+  app.get("/staff/audit", async (c) => {
+    const rows = await db.all<{ at: string; actor_type: string; action: string; actor_id: string }>(
+      "select at, actor_type, action, actor_id from audit_log order by id desc limit 50",
+    );
+    return c.html(
+      <Layout title="Audit log" staff>
+        <h1>Audit log</h1>
+        <ul>{rows.map((row) => <li>{row.at.slice(0, 16)} {row.actor_type} {row.action} {row.actor_id}</li>)}</ul>
+      </Layout>,
+    );
+  });
+
+  app.get("/staff/reports/overdues", async (c) => {
+    const rows = await db.all<{ barcode: string; due_at: string }>(
+      "select i.barcode, l.due_at from loans l join items i on i.id = l.item_id where l.returned_at is null and l.due_at < ? order by l.due_at",
+      [now().toISOString()],
+    );
+    if (c.req.query("format") === "csv") {
+      return c.text(["barcode,due_at", ...rows.map((row) => `${row.barcode},${row.due_at}`)].join("\n"), 200, { "content-type": "text/csv; charset=utf-8" });
+    }
+    return c.html(
+      <Layout title="Overdues" staff>
+        <h1>Overdues</h1>
+        <p><a href="/staff/reports/overdues?format=csv">Download CSV</a></p>
+        <ul>{rows.map((row) => <li class="call">{row.barcode} due {row.due_at.slice(0, 10)}</li>)}</ul>
+      </Layout>,
+    );
+  });
+
+  app.get("/staff/reports/holds", async (c) => {
+    const rows = await db.all<{ title: string; status: string }>(
+      `select r.title, h.status from holds h join records r on r.id = h.record_id
+       where h.status in ('queued', 'waiting') order by h.placed_at`,
+    );
+    return c.html(
+      <Layout title="Holds" staff>
+        <h1>Holds</h1>
+        <ul>{rows.map((row) => <li>{row.title} {row.status}</li>)}</ul>
+      </Layout>,
+    );
+  });
+
+  app.get("/staff/notices", async (c) => {
+    const messages = await previewNotices(db, now());
+    return c.html(
+      <Layout title="Notices" staff>
+        <h1>Notice preview</h1>
+        <p>These are the notices the daily run would send. Mail is not sent from this page.</p>
+        <ul>{messages.map((message) => <li>{message.subject}: {message.text}</li>)}</ul>
+        {messages.length === 0 ? <p>Nothing to send.</p> : null}
+      </Layout>,
+    );
+  });
+
+  app.get("/staff/labels", async (c) => {
+    const barcode = c.req.query("barcode") ?? "";
+    const item = barcode
+      ? await db.get<{ barcode: string; call_number: string; home_branch: string; title: string }>(
+          `select i.barcode, i.call_number, i.home_branch, r.title
+           from items i join records r on r.id = i.record_id where i.barcode = ?`,
+          [barcode],
+        )
+      : undefined;
+    const library = await identity(db);
+    const address = (await setting(db, "library_address")) ?? "";
+    const data = item
+      ? {
+          libraryShortName: library.shortName,
+          address,
+          barcode: item.barcode,
+          callNumber: item.call_number,
+          spineLines: spineLines(item.call_number, item.home_branch),
+          branchCode: item.home_branch,
+          title: item.title,
+        }
+      : null;
+    const html = data
+      ? `${toLabelHtml(resolveTemplate(spineTemplate(), data))}${toLabelHtml(resolveTemplate(ownershipTemplate(), data))}`
+      : "";
+    return c.html(
+      <Layout title="Labels" staff>
+        <h1>Labels</h1>
+        <form method="get" action="/staff/labels">
+          <label>Barcode <input name="barcode" value={barcode} /></label>
+          <button type="submit">Preview</button>
+        </form>
+        {html ? <div class="labels" dangerouslySetInnerHTML={{ __html: html }} /> : null}
+        {item ? <p><a href={`/staff/labels.zpl?barcode=${encodeURIComponent(item.barcode)}`}>Download .zpl</a></p> : null}
+      </Layout>,
+    );
+  });
+
+  app.get("/staff/labels.zpl", async (c) => {
+    const barcode = z.string().min(1).parse(c.req.query("barcode"));
+    const item = await db.get<{ barcode: string; call_number: string; home_branch: string; title: string }>(
+      `select i.barcode, i.call_number, i.home_branch, r.title
+       from items i join records r on r.id = i.record_id where i.barcode = ?`,
+      [barcode],
+    );
+    if (!item) return c.text("That barcode is not in the catalogue.", 404);
+    const library = await identity(db);
+    const data = {
+      libraryShortName: library.shortName,
+      address: (await setting(db, "library_address")) ?? "",
+      barcode: item.barcode,
+      callNumber: item.call_number,
+      spineLines: spineLines(item.call_number, item.home_branch),
+      branchCode: item.home_branch,
+      title: item.title,
+    };
+    const zpl = `${toZpl(resolveTemplate(ownershipTemplate(), data))}\n${toZpl(resolveTemplate(spineTemplate(), data))}`;
+    return c.text(zpl, 200, { "content-type": "text/plain; charset=utf-8" });
+  });
+
+  app.get("/staff/items/lost", (c) =>
+    c.html(
+      <Layout title="Lost" staff csrf={c.get("csrf")}>
+        <h1>Mark lost or found</h1>
+        <form method="post" action="/staff/items/lost">
+          {csrfField(c.get("csrf"))}
+          <label>Barcode <input name="barcode" required /></label>
+          <label>Lost <input type="checkbox" name="lost" value="1" checked /></label>
+          <button type="submit">Save</button>
+        </form>
+      </Layout>,
+    ),
+  );
+
+  app.post("/staff/items/lost", async (c) => {
+    const result = await setItemLost(db, {
+      barcode: z.string().min(1).parse(c.get("form").barcode),
+      lost: c.get("form").lost === "1",
+      actor: c.get("email"),
+      now: now(),
+    });
+    return c.html(<MessagePage title="Lost" message={result.ok ? "Saved." : result.message} staff />, result.ok ? 200 : 400);
+  });
+
   app.get("/kiosk", async (c) => {
     const query = c.req.query("q") ?? "";
     const result = query ? await searchRecords(db, query, {}) : { hits: [], facets: [] };
@@ -775,6 +1161,42 @@ export function createApp(db: Database, options: AppOptions = {}) {
             </li>
           ))}
         </ul>
+      </Layout>,
+    );
+  });
+
+  app.post("/staff/holds", async (c) => {
+    const patronId = await resolvePatron(db, c.get("form").patron ?? "");
+    if (patronId == null) return c.html(<MessagePage title="Hold" message="No single borrower matches." staff />, 400);
+    const result = await placeHold(db, {
+      recordId: z.coerce.number().parse(c.get("form").record),
+      patronId,
+      pickupBranch: z.string().min(1).max(20).parse(c.get("form").pickup),
+      actor: c.get("email"),
+      now: now(),
+    });
+    return c.html(<MessagePage title="Hold" message={result.ok ? `Queue position ${result.position}.` : result.message} staff />, result.ok ? 200 : 400);
+  });
+
+  app.get("/kiosk/records/:id", async (c) => {
+    const page = await recordPage(db, Number(c.req.param("id")));
+    if (!page) return c.text("Record not found.", 404);
+    return c.html(
+      <Layout title={page.record.title} kiosk>
+        <h1>{page.record.title}</h1>
+        <p>{page.record.author}</p>
+        <table>
+          <tbody>
+            {page.holdings.map((holding) => (
+              <tr>
+                <td class="call">{holding.callNumber}</td>
+                <td>{holding.location}</td>
+                <td>{holding.status === "not_for_loan" ? "Reference — library use only" : holding.status.replaceAll("_", " ")}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+        <p><a href="/kiosk">Back to search</a></p>
       </Layout>,
     );
   });

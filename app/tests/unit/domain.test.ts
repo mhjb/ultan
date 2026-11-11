@@ -3,6 +3,7 @@ import { lcShapeWarning, lcSortKey, spineLines } from "../../src/domain/call-num
 import { apa7 } from "../../src/domain/citations.ts";
 import { calendarDate, dueInstant, shouldRunDailyJob } from "../../src/domain/clock.ts";
 import { decideCheckout, decideRenewal, itemStatus, type CheckoutInput } from "../../src/domain/circulation.ts";
+import { loanIdsToAnonymise, registrationIsApproved } from "../../src/domain/patrons.ts";
 import { isbn10To13, isbn13To10, isIsbn } from "../../src/domain/isbn.ts";
 import { labelRow, ownershipTemplate, resolveTemplate, toZpl } from "../../src/domain/labels.ts";
 import { extractRecord, marcFromQuickForm, normaliseHeading } from "../../src/domain/marc.ts";
@@ -68,10 +69,20 @@ describe("search and classification", () => {
 });
 
 describe("circulation rules", () => {
+  it("ACCT-3 approves a listed email domain and PAT-4 keeps history until a retention period is set", () => {
+    expect(registrationIsApproved("ada@example.org.nz", ["example.org.nz"])).toBe(true);
+    expect(registrationIsApproved("ada@example.org.nz", [])).toBe(false);
+    const loans = [{ id: 1, returnedAt: "2020-01-01T00:00:00.000Z" }, { id: 2, returnedAt: null }];
+    expect(loanIdsToAnonymise(loans, new Date("2026-11-11T00:00:00.000Z"), null)).toEqual([]);
+    expect(loanIdsToAnonymise(loans, new Date("2026-11-11T00:00:00.000Z"), 5)).toEqual([1]);
+  });
+
   it("CIRC-2 blocks checkout when the patron is expired", () => {
     const decision = decideCheckout(checkout({ patron: { id: 1, expiry: "2020-01-01", restrictionNote: "", restrictedUntil: null, status: "active" } }));
     expect(decision.outcome).toBe("block");
     if (decision.outcome === "block") expect(decision.code).toBe("EXPIRED");
+    const pending = decideCheckout(checkout({ patron: { id: 1, expiry: "2027-01-01", restrictionNote: "", restrictedUntil: null, status: "pending" } }));
+    expect(pending).toMatchObject({ outcome: "block", message: "This registration is waiting for staff approval." });
   });
 
   it("CIRC-2 blocks a reference item unless staff override a due date", () => {

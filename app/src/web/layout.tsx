@@ -18,6 +18,7 @@ export function Layout(props: {
         <meta name="viewport" content="width=device-width, initial-scale=1" />
         <title>{props.title ? `${props.title} — ${shortName}` : name}</title>
         <link rel="stylesheet" href="/site.css" />
+        <link rel="manifest" href="/manifest.webmanifest" />
         {props.head}
         {props.staff ? <script src="/vendor/htmx.min.js"></script> : null}
       </head>

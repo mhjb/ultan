@@ -351,6 +351,42 @@ export async function recordHoldQueue(db: Database, recordId: number): Promise<H
   );
 }
 
+export async function cancelHold(
+  db: Database,
+  input: { holdId: number; patronId: number; actor: string; now: Date },
+): Promise<boolean> {
+  const hold = await db.get<{ id: number }>(
+    "select id from holds where id = ? and patron_id = ? and status in ('queued', 'waiting')",
+    [input.holdId, input.patronId],
+  );
+  if (!hold) return false;
+  await db.batch([
+    { sql: "update holds set status = 'cancelled' where id = ?", params: [hold.id] },
+    audit(input.now, "patron", input.actor, "hold-cancel", null, input.patronId, { holdId: hold.id }),
+  ]);
+  return true;
+}
+
+export async function setItemLost(
+  db: Database,
+  input: { barcode: string; lost: boolean; actor: string; now: Date },
+): Promise<{ ok: true } | { ok: false; message: string }> {
+  const item = await db.get<{ id: number }>("select id from items where barcode = ?", [input.barcode]);
+  if (!item) return { ok: false, message: "That barcode is not in the catalogue." };
+  const statements: Statement[] = [
+    { sql: "update items set lost = ? where id = ?", params: [input.lost ? 1 : 0, item.id] },
+  ];
+  if (input.lost) {
+    statements.push({
+      sql: "update loans set returned_at = ? where item_id = ? and returned_at is null",
+      params: [input.now.toISOString(), item.id],
+    });
+  }
+  statements.push(audit(input.now, "staff", input.actor, input.lost ? "lost" : "found", item.id, null, {}));
+  await db.batch(statements);
+  return { ok: true };
+}
+
 export { isReference, itemStatus, nextQueuedHold };
 
 function audit(

@@ -55,3 +55,20 @@ export function googlePictureUrl(value: string): string | null {
 export function patronPhotoKey(patronId: number): string {
   return `patrons/${patronId}/photo`;
 }
+
+/** An empty domain list approves nobody. Matching is the part after @, case-insensitive. */
+export function registrationIsApproved(email: string, domains: readonly string[]): boolean {
+  const domain = email.toLowerCase().split("@")[1] ?? "";
+  return domains.some((entry) => entry.trim().toLowerCase() === domain);
+}
+
+/** Null years means keep history forever. Open loans are never cleared. */
+export function loanIdsToAnonymise(
+  loans: { id: number; returnedAt: string | null }[],
+  now: Date,
+  years: number | null,
+): number[] {
+  if (years == null || !Number.isFinite(years) || years < 0) return [];
+  const cutoff = now.getTime() - years * 365.25 * 24 * 60 * 60 * 1000;
+  return loans.filter((loan) => loan.returnedAt != null && Date.parse(loan.returnedAt) < cutoff).map((loan) => loan.id);
+}

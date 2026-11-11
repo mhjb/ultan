@@ -151,10 +151,11 @@ function statusLabel(holding: HoldingView): string {
   return holding.status.replaceAll("_", " ");
 }
 
-export function StaffHome(props: { csrf?: string }) {
+export function StaffHome(props: { csrf?: string; pending?: number }) {
   return (
     <Layout title="Staff" staff csrf={props.csrf}>
       <h1>Staff</h1>
+      {props.pending ? <p class="banner"><a href="/staff/patrons?status=pending">{props.pending} registration waiting</a></p> : null}
       <ul>
         <li><a href="/staff/checkout">Check out</a></li>
         <li><a href="/staff/checkin">Check in</a></li>
@@ -162,7 +163,16 @@ export function StaffHome(props: { csrf?: string }) {
         <li><a href="/staff/copy">Copy a record</a></li>
         <li><a href="/staff/records/new">Add a record</a></li>
         <li><a href="/staff/reports/loans">Current loans</a></li>
+        <li><a href="/staff/reports/overdues">Overdues</a></li>
+        <li><a href="/staff/reports/holds">Holds</a></li>
+        <li><a href="/staff/notices">Notice preview</a></li>
+        <li><a href="/staff/calendar">Closed days</a></li>
+        <li><a href="/staff/rules">Loan rules</a></li>
+        <li><a href="/staff/branches">Branches</a></li>
+        <li><a href="/staff/labels">Labels</a></li>
+        <li><a href="/staff/audit">Audit log</a></li>
         <li><a href="/staff/items/away">Items away from home</a></li>
+        <li><a href="/staff/items/lost">Mark lost or found</a></li>
       </ul>
       {props.csrf ? (
         <form method="post" action="/staff/backup">
@@ -187,6 +197,7 @@ export type PatronFields = {
   restricted_until: string;
   phone_circ_enabled: number;
   photo_key?: string | null;
+  status?: string;
 };
 
 export type PatronLoanRow = {
@@ -266,6 +277,18 @@ export function PatronEditPage(props: {
           </ul>
         </>
       ) : null}
+      {props.patron.id != null && props.patron.status === "pending" ? (
+        <form method="post" action={`/staff/patrons/${props.patron.id}/approve`}>
+          {csrfField(props.csrf)}
+          <button type="submit">Approve</button>
+        </form>
+      ) : null}
+      {props.patron.id != null ? (
+        <form method="post" action={`/staff/patrons/${props.patron.id}/unlink`}>
+          {csrfField(props.csrf)}
+          <button type="submit">Unlink Google</button>
+        </form>
+      ) : null}
       {props.canAnonymise && props.patron.id != null ? (
         <form method="post" action={`/staff/patrons/${props.patron.id}/anonymise`}>
           {csrfField(props.csrf)}
@@ -276,11 +299,96 @@ export function PatronEditPage(props: {
   );
 }
 
-export function MessagePage(props: { title: string; message: string; staff?: boolean }) {
+export function MessagePage(props: { title: string; message: string; staff?: boolean; action?: { href: string; label: string } }) {
   return (
     <Layout title={props.title} staff={props.staff}>
       <h1>{props.title}</h1>
       <p class="banner">{props.message}</p>
+      {props.action ? <p><a href={props.action.href}>{props.action.label}</a></p> : null}
+    </Layout>
+  );
+}
+
+export function RegisterPage(props: {
+  csrf: string;
+  email: string;
+  surname: string;
+  firstName: string;
+  categories: { code: string; label: string }[];
+  lockedEmail: boolean;
+}) {
+  return (
+    <Layout title="Register" csrf={props.csrf}>
+      <h1>Register</h1>
+      <form class="stack" method="post" action="/register">
+        {csrfField(props.csrf)}
+        <label>Surname <input name="surname" value={props.surname} required /></label>
+        <label>First name <input name="first_name" value={props.firstName} /></label>
+        <label>Email <input type="email" name="email" value={props.email} required readonly={props.lockedEmail} /></label>
+        <label>Phone <input name="phone" required /></label>
+        <label>Category <select name="category">{props.categories.map((category) => <option value={category.code}>{category.label}</option>)}</select></label>
+        <label>I agree to the library terms <input type="checkbox" name="agree" value="1" required /></label>
+        <button type="submit">Register</button>
+      </form>
+    </Layout>
+  );
+}
+
+export function AccountPage(props: {
+  csrf: string;
+  staff: boolean;
+  photo: boolean;
+  loans: { id: number; title: string; due_at: string; barcode: string }[];
+  history: { title: string; due_at: string; returned_at: string }[];
+  holds: { id: number; title: string; status: string; position: string }[];
+  contact: { preferred_name: string; phone: string; email: string };
+}) {
+  return (
+    <Layout title="My account" csrf={props.csrf} staff={props.staff}>
+      <h1>My account</h1>
+      {props.photo ? <img class="portrait" src="/account/photo" alt="" /> : null}
+      <h2>Current loans</h2>
+      <ul>
+        {props.loans.map((loan) => (
+          <li>
+            {loan.title} <span class="call">{loan.barcode}</span> due {loan.due_at.slice(0, 10)}
+            <form method="post" action={`/account/loans/${loan.id}/renew`}>
+              {csrfField(props.csrf)}
+              <button type="submit">Renew</button>
+            </form>
+          </li>
+        ))}
+      </ul>
+      <h2>Holds</h2>
+      <ul>
+        {props.holds.map((hold) => (
+          <li>
+            {hold.title} {hold.status} {hold.position}
+            <form method="post" action={`/account/holds/${hold.id}/cancel`}>
+              {csrfField(props.csrf)}
+              <button type="submit">Cancel</button>
+            </form>
+          </li>
+        ))}
+      </ul>
+      <h2>Borrowing history</h2>
+      <ul>
+        {props.history.map((loan) => (
+          <li>{loan.title} returned {loan.returned_at.slice(0, 10)}</li>
+        ))}
+      </ul>
+      <h2>Contact details</h2>
+      <form class="stack" method="post" action="/account">
+        {csrfField(props.csrf)}
+        <label>Email <input value={props.contact.email} readonly /></label>
+        <label>Preferred name <input name="preferred_name" value={props.contact.preferred_name} /></label>
+        <label>Phone <input name="phone" value={props.contact.phone} /></label>
+        <button type="submit">Save</button>
+      </form>
+      <form method="post" action="/auth/sign-out">
+        {csrfField(props.csrf)}
+        <button type="submit">Sign out</button>
+      </form>
     </Layout>
   );
 }

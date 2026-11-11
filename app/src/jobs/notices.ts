@@ -9,6 +9,46 @@ export async function runNotices(
   now: Date,
   send: (message: { to: string; subject: string; text: string }) => Promise<SendResult>,
 ): Promise<{ sent: number; failed: number }> {
+  const byPatron = await noticeGroups(db, now);
+  let sent = 0;
+  let failed = 0;
+  for (const [patronId, group] of byPatron) {
+    const template = await db.get<{ subject: string; body: string }>(
+      "select subject, body from notice_templates where kind = 'digest'",
+    );
+    const body = renderNotice(template?.body ?? "{{patron.first_name}}\n{{#items}}{{item.title}}\n{{/items}}", {
+      first_name: group.firstName,
+    }, group.items.map((item) => ({ title: item.title })));
+    const result = await send({ to: group.email, subject: template?.subject ?? "Library notice", text: body });
+    await db.run(
+      "insert into notices (patron_id, kind, body, sent_at, status, error) values (?, 'digest', ?, ?, ?, ?)",
+      [patronId, body, now.toISOString(), result.ok ? "sent" : "failed", result.error ?? ""],
+    );
+    if (result.ok) sent += 1;
+    else failed += 1;
+  }
+  return { sent, failed };
+}
+
+export async function previewNotices(db: Database, now: Date): Promise<{ to: string; subject: string; text: string }[]> {
+  const byPatron = await noticeGroups(db, now);
+  const messages = [];
+  for (const group of byPatron.values()) {
+    const template = await db.get<{ subject: string; body: string }>(
+      "select subject, body from notice_templates where kind = 'digest'",
+    );
+    messages.push({
+      to: group.email,
+      subject: template?.subject ?? "Library notice",
+      text: renderNotice(template?.body ?? "{{patron.first_name}}\n{{#items}}{{item.title}}\n{{/items}}", {
+        first_name: group.firstName,
+      }, group.items.map((item) => ({ title: item.title }))),
+    });
+  }
+  return messages;
+}
+
+async function noticeGroups(db: Database, now: Date) {
   const zone = (await setting(db, "timezone")) ?? "UTC";
   const dueSoonDays = Number((await setting(db, "due_soon_days")) ?? "3");
   const overdueDays = JSON.parse((await setting(db, "overdue_days")) ?? "[1,14,28]") as number[];
@@ -34,22 +74,5 @@ export async function runNotices(
     group.items.push({ title: loan.title, kind });
     byPatron.set(loan.patron_id, group);
   }
-  let sent = 0;
-  let failed = 0;
-  for (const [patronId, group] of byPatron) {
-    const template = await db.get<{ subject: string; body: string }>(
-      "select subject, body from notice_templates where kind = 'digest'",
-    );
-    const body = renderNotice(template?.body ?? "{{patron.first_name}}\n{{#items}}{{item.title}}\n{{/items}}", {
-      first_name: group.firstName,
-    }, group.items.map((item) => ({ title: item.title })));
-    const result = await send({ to: group.email, subject: template?.subject ?? "Library notice", text: body });
-    await db.run(
-      "insert into notices (patron_id, kind, body, sent_at, status, error) values (?, 'digest', ?, ?, ?, ?)",
-      [patronId, body, now.toISOString(), result.ok ? "sent" : "failed", result.error ?? ""],
-    );
-    if (result.ok) sent += 1;
-    else failed += 1;
-  }
-  return { sent, failed };
+  return byPatron;
 }

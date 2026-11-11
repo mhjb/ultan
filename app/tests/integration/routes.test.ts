@@ -319,6 +319,136 @@ describe("catalogue and lending", () => {
     expect(row?.anonymised_at).toBeTruthy();
   });
 
+  it("ACCT-3 registers a pending borrower, ACCT-4 shows history, and ACCT-6 signs out", async () => {
+    const db = await database();
+    await catalogue(db);
+    await db.run(
+      "insert into loans (item_id, patron_id, checked_out_at, due_at, returned_at, channel) values (1, 1, '2026-01-01T00:00:00.000Z', '2026-02-01T00:00:00.000Z', '2026-01-20T00:00:00.000Z', 'desk')",
+    );
+    const ada = await session(db, { token: "ada-token", email: "ada@example.org.nz", patronId: 1 });
+    const app = createApp(db, { now: () => now });
+    const account = await app.request("http://example.org.nz/account", { headers: { cookie: ada.cookie } });
+    expect(await account.text()).toContain("returned 2026-01-20");
+    const guest = await session(db, { token: "guest-token" });
+    const registered = await app.request("http://example.org.nz/register", {
+      method: "POST",
+      headers: { cookie: guest.cookie, "content-type": "application/x-www-form-urlencoded" },
+      body: `csrf=${guest.csrf}&surname=Reader&first_name=Bea&email=bea@example.org.nz&phone=555&category=COMMUNITY&agree=1`,
+    });
+    expect(await registered.text()).toContain("Staff will approve");
+    const pending = await db.get<{ status: string }>("select status from patrons where email = 'bea@example.org.nz'");
+    expect(pending?.status).toBe("pending");
+    const signedOut = await app.request("http://example.org.nz/auth/sign-out", {
+      method: "POST",
+      headers: { cookie: guest.cookie, "content-type": "application/x-www-form-urlencoded" },
+      body: `csrf=${guest.csrf}`,
+      redirect: "manual",
+    });
+    expect(signedOut.status).toBe(302);
+    expect(signedOut.headers.get("set-cookie")).toContain("session=");
+  });
+
+  it("ACCT-7 unlinks Google, CIRC-4 fills a hold, CIRC-8 stores a closed day, and CIRC-10 clears a lost loan", async () => {
+    const db = await database();
+    await catalogue(db);
+    await db.run(
+      "insert into patron_identities (patron_id, provider, subject, email, created_at) values (1, 'google', 'subject', 'ada@example.org.nz', ?)",
+      [now.toISOString()],
+    );
+    await db.run(
+      "insert into holds (record_id, patron_id, pickup_branch, placed_at, status, priority) values (1, 1, 'NORTH', ?, 'queued', 0)",
+      [now.toISOString()],
+    );
+    const staff = await session(db, { token: "staff-token", email: "staff@example.org.nz", role: "admin" });
+    const app = createApp(db, { now: () => now });
+    const unlinked = await app.request("http://example.org.nz/staff/patrons/1/unlink", {
+      method: "POST",
+      headers: { cookie: staff.cookie, "content-type": "application/x-www-form-urlencoded" },
+      body: `csrf=${staff.csrf}`,
+      redirect: "manual",
+    });
+    expect(unlinked.status).toBe(302);
+    const identities = await db.get<{ n: number }>("select count(*) as n from patron_identities");
+    expect(identities?.n).toBe(0);
+    const checkedIn = await app.request("http://example.org.nz/staff/checkin", {
+      method: "POST",
+      headers: { cookie: staff.cookie, "content-type": "application/x-www-form-urlencoded" },
+      body: `csrf=${staff.csrf}&branch=NORTH&barcode=2026-0001`,
+    });
+    expect(await checkedIn.text()).toContain("holds shelf");
+    const closed = await app.request("http://example.org.nz/staff/calendar", {
+      method: "POST",
+      headers: { cookie: staff.cookie, "content-type": "application/x-www-form-urlencoded" },
+      body: `csrf=${staff.csrf}&date=2026-12-25&reason=Holiday`,
+      redirect: "manual",
+    });
+    expect(closed.status).toBe(302);
+    const day = await db.get<{ reason: string }>("select reason from closed_days where date = '2026-12-25'");
+    expect(day?.reason).toBe("Holiday");
+    await app.request("http://example.org.nz/staff/checkout", {
+      method: "POST",
+      headers: { cookie: staff.cookie, "content-type": "application/x-www-form-urlencoded" },
+      body: `csrf=${staff.csrf}&patron=ada@example.org.nz&barcode=2026-0001`,
+    });
+    const lost = await app.request("http://example.org.nz/staff/items/lost", {
+      method: "POST",
+      headers: { cookie: staff.cookie, "content-type": "application/x-www-form-urlencoded" },
+      body: `csrf=${staff.csrf}&barcode=2026-0001&lost=1`,
+    });
+    expect(await lost.text()).toContain("Saved");
+    const loan = await db.get<{ returned_at: string | null }>("select returned_at from loans where item_id = 1 order by id desc limit 1");
+    expect(loan?.returned_at).toBeTruthy();
+  });
+
+  it("LBL-6 writes ZPL, REP-1 lists an overdue, NOTE-5 previews a notice, PWA-1 serves a manifest, KIOSK-1 shows a copy, BR-7 adds a branch, CIRC-7 saves a loan rule, and CIRC-6 places a hold", async () => {
+    const db = await database();
+    await catalogue(db);
+    await db.run(
+      "insert into loans (item_id, patron_id, checked_out_at, due_at, channel) values (1, 1, '2026-10-01T00:00:00.000Z', '2026-11-01T00:00:00.000Z', 'desk')",
+    );
+    const staff = await session(db, { token: "staff-token", email: "staff@example.org.nz", role: "admin" });
+    const app = createApp(db, { now: () => now });
+    const zpl = await app.request("http://example.org.nz/staff/labels.zpl?barcode=2026-0001", { headers: { cookie: staff.cookie } });
+    const zplText = await zpl.text();
+    expect(zplText).toContain("^XA");
+    expect(zplText).toContain("2026-0001");
+    const overdues = await app.request("http://example.org.nz/staff/reports/overdues?format=csv", { headers: { cookie: staff.cookie } });
+    expect(await overdues.text()).toContain("2026-0001");
+    await db.run("update loans set due_at = '2026-11-14T00:00:00.000Z' where item_id = 1");
+    const notices = await app.request("http://example.org.nz/staff/notices", { headers: { cookie: staff.cookie } });
+    expect(await notices.text()).toContain("Example title");
+    const manifest = await app.request("http://example.org.nz/manifest.webmanifest");
+    expect(await manifest.json()).toMatchObject({ name: "Library", display: "standalone" });
+    const kiosk = await app.request("http://example.org.nz/kiosk/records/1");
+    const kioskText = await kiosk.text();
+    expect(kioskText).toContain("BS2095 .H86 2017");
+    expect(kioskText).not.toContain("Place a hold");
+    const branch = await app.request("http://example.org.nz/staff/branches", {
+      method: "POST",
+      headers: { cookie: staff.cookie, "content-type": "application/x-www-form-urlencoded" },
+      body: `csrf=${staff.csrf}&code=WEST&name=West&address=1 Example Street`,
+      redirect: "manual",
+    });
+    expect(branch.status).toBe(302);
+    const rule = await app.request("http://example.org.nz/staff/rules/1", {
+      method: "POST",
+      headers: { cookie: staff.cookie, "content-type": "application/x-www-form-urlencoded" },
+      body: `csrf=${staff.csrf}&loan_days=21`,
+      redirect: "manual",
+    });
+    expect(rule.status).toBe(302);
+    const days = await db.get<{ loan_days: number }>("select loan_days from loan_rules where id = 1");
+    expect(days?.loan_days).toBe(21);
+    const hold = await app.request("http://example.org.nz/staff/holds", {
+      method: "POST",
+      headers: { cookie: staff.cookie, "content-type": "application/x-www-form-urlencoded" },
+      body: `csrf=${staff.csrf}&patron=ada@example.org.nz&record=1&pickup=WEST`,
+    });
+    expect(await hold.text()).toContain("Queue position");
+    const audit = await app.request("http://example.org.nz/staff/audit", { headers: { cookie: staff.cookie } });
+    expect(await audit.text()).toContain("hold");
+  });
+
   it("BRAND-1 renders the default library name", async () => {
     const db = await database();
     const app = createApp(db, { now: () => now });
