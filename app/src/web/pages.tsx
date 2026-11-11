@@ -37,7 +37,7 @@ export function HomePage(props: {
       {props.facets.length > 0 ? (
         <p class="facets">
           {props.facets.map((facet) => (
-            <a href={`/?q=${encodeURIComponent(`au:"${facet.value}"`)}`}>{facet.value} ({facet.count})</a>
+            <a href={facet.name === "branch" ? `/?branch=${encodeURIComponent(facet.value)}` : `/?q=${encodeURIComponent(`au:"${facet.value}"`)}`}>{facet.value} ({facet.count})</a>
           ))}
         </p>
       ) : null}
@@ -173,6 +173,7 @@ export function StaffHome(props: { csrf?: string; pending?: number }) {
         <li><a href="/staff/audit">Audit log</a></li>
         <li><a href="/staff/items/away">Items away from home</a></li>
         <li><a href="/staff/items/lost">Mark lost or found</a></li>
+        <li><a href="/staff/stocktake">Stocktake</a></li>
       </ul>
       {props.csrf ? (
         <form method="post" action="/staff/backup">

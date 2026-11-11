@@ -6,7 +6,8 @@ import { decideCheckout, decideRenewal, itemStatus, type CheckoutInput } from ".
 import { loanIdsToAnonymise, registrationIsApproved } from "../../src/domain/patrons.ts";
 import { isbn10To13, isbn13To10, isIsbn } from "../../src/domain/isbn.ts";
 import { labelRow, ownershipTemplate, resolveTemplate, toZpl } from "../../src/domain/labels.ts";
-import { extractRecord, marcFromQuickForm, normaliseHeading } from "../../src/domain/marc.ts";
+import { nextItemBarcode } from "../../src/domain/items.ts";
+import { extractRecord, marcFromQuickForm, normaliseHeading, overlayMarc } from "../../src/domain/marc.ts";
 import { noticeForLoan, renderNotice } from "../../src/domain/notices.ts";
 import { parseQuery } from "../../src/domain/search-query.ts";
 import { normaliseForSearch } from "../../src/domain/text.ts";
@@ -168,6 +169,21 @@ describe("notices, labels, brand", () => {
 
   it("OPAC-6 builds an APA citation", () => {
     expect(apa7({ authors: ["Example, A."], year: "2017", title: "Example title", edition: "", publisher: "Example Press" })).toContain("Example Press");
+  });
+
+  it("COPY-2 keeps a local note when a record is overlaid and CAT-5 continues the yearly barcode", () => {
+    const local = marcFromQuickForm({
+      title: "Old", author: "", isbn: "", edition: "", publisher: "", pubYear: "", extent: "", series: "", note: "", summary: "", subjects: [], lcClass: "", lcCutter: "", dewey: "",
+    });
+    local.fields.push({ "590": { ind1: " ", ind2: " ", subfields: [{ a: "Local note" }] } });
+    const incoming = marcFromQuickForm({
+      title: "Imported title", author: "A. Example", isbn: "", edition: "", publisher: "", pubYear: "", extent: "", series: "", note: "", summary: "", subjects: [], lcClass: "BS", lcCutter: ".H86", dewey: "",
+    });
+    const merged = overlayMarc(local, incoming);
+    expect(extractRecord(merged).title).toBe("Imported title");
+    expect(JSON.stringify(merged)).toContain("Local note");
+    expect(nextItemBarcode(["2026-0001", "A02416"], 2026)).toBe("2026-0002");
+    expect(nextItemBarcode(["A02416"], 2026)).toBe("2026-0001");
   });
 
   it("CAT-1 quick form writes a 245 and a 050", () => {

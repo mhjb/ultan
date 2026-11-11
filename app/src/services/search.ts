@@ -84,7 +84,18 @@ async function facetsFor(db: Database, from: string, where: string[], params: (s
     `select r.author as value, count(*) as count from ${from} ${clause} group by r.author order by count desc limit 12`,
     params,
   );
-  return rows.map((row) => ({ name: "author", value: row.value, count: row.count }));
+  const branchClause = where.length ? `where ${where.join(" and ")}` : "";
+  const branches = await db.all<{ value: string; count: number }>(
+    `select i.current_branch as value, count(distinct r.id) as count
+     from ${from} join items i on i.record_id = r.id
+     ${branchClause}
+     group by i.current_branch order by count desc limit 8`,
+    params,
+  );
+  return [
+    ...rows.map((row) => ({ name: "author", value: row.value, count: row.count })),
+    ...branches.map((row) => ({ name: "branch", value: row.value, count: row.count })),
+  ];
 }
 
 export type HoldingView = {

@@ -62,6 +62,34 @@ export async function insertRecord(
   return result.lastId;
 }
 
+export async function updateRecord(
+  db: Database,
+  id: number,
+  marc: MarcRecord,
+  options: { now: string; actor: string; source: string },
+): Promise<void> {
+  const existing = await db.get<{ marc: string; koha_biblionumber: number | null; created_at: string }>(
+    "select marc, koha_biblionumber, created_at from records where id = ?",
+    [id],
+  );
+  if (!existing) return;
+  const extracted = extractRecord(marc);
+  const params = recordParams(marc, extracted, existing.koha_biblionumber, existing.created_at, options.now);
+  await db.run(
+    `update records set
+      marc = ?, title = ?, title_sort = ?, author = ?, author_sort = ?, publisher = ?, pub_year = ?, edition = ?,
+      isbns = ?, lccn = ?, lc_class = ?, dewey = ?, subjects = ?, series = ?, notes = ?, search_text = ?,
+      koha_biblionumber = ?, created_at = ?, updated_at = ?
+     where id = ?`,
+    [...params, id],
+  );
+  await db.batch([
+    ...ftsStatements(id, extracted, true),
+    revisionStatement("records", String(id), "edit", options.source, options.actor, options.now, existing.marc, JSON.stringify(marc)),
+  ]);
+  await linkAuthorities(db, id, marc);
+}
+
 function recordParams(
   marc: MarcRecord,
   extracted: ReturnType<typeof extractRecord>,

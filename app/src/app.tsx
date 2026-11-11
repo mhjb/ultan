@@ -4,12 +4,13 @@ import { z } from "zod";
 import { exchangeGoogleCode, type GoogleProfile } from "./auth/google.ts";
 import { buildGoogleAuthorizeUrl, newToken, pkceChallenge, safeEqual, sha256 } from "./auth/tokens.ts";
 import { spineLines } from "./domain/call-number.ts";
+import { nextItemBarcode } from "./domain/items.ts";
 import { queuePosition } from "./domain/holds.ts";
 import { ownershipTemplate, resolveTemplate, spineTemplate, toLabelHtml, toZpl } from "./domain/labels.ts";
-import { marcFromQuickForm } from "./domain/marc.ts";
+import { extractRecord, marcFromQuickForm, overlayMarc, type MarcRecord } from "./domain/marc.ts";
 import { googleNameFill, loanIdsToAnonymise, nextCardNumber, patronPhotoKey, registrationIsApproved } from "./domain/patrons.ts";
 import type { Database } from "./db/database.ts";
-import { identity, insertItem, insertRecord, setting } from "./db/queries.ts";
+import { identity, insertItem, insertRecord, setting, updateRecord } from "./db/queries.ts";
 import { withLibraryIdentity } from "./lib/brand.ts";
 import { cancelHold, checkinBarcode, checkoutBarcode, placeHold, recordHoldQueue, renewLoan, setItemLost } from "./services/circulation.ts";
 import { recordPage, searchRecords } from "./services/search.ts";
@@ -148,6 +149,18 @@ type Vars = {
 };
 
 const COOKIE = "session";
+
+function parseMarc(raw: string): MarcRecord | null {
+  try {
+    const value: unknown = JSON.parse(raw);
+    if (!value || typeof value !== "object") return null;
+    const record = value as MarcRecord;
+    if (typeof record.leader !== "string" || !Array.isArray(record.fields)) return null;
+    return record;
+  } catch {
+    return null;
+  }
+}
 
 function emptyPatron(category: string): PatronFields & { anonymised_at: string | null } {
   return {
@@ -624,10 +637,35 @@ export function createApp(db: Database, options: AppOptions = {}) {
         </form>
         {failure ? <p class="banner">{failure}</p> : null}
         <ul class="hits">
-          {hits.map((hit) => <li><span>{hit.title}</span><span class="muted">{hit.author}</span></li>)}
+          {hits.map((hit) => (
+            <li>
+              <span>{hit.title}</span>
+              <span class="muted">{hit.author}</span>
+              <form method="post" action="/staff/copy">
+                {csrfField(c.get("csrf"))}
+                <input type="hidden" name="marc" value={JSON.stringify(hit.marc)} />
+                <button type="submit">Import</button>
+              </form>
+            </li>
+          ))}
         </ul>
       </Layout>,
     );
+  });
+
+  app.post("/staff/copy", async (c) => {
+    const marc = parseMarc(c.get("form").marc ?? "");
+    if (!marc) return c.text("That form was not valid.", 400);
+    const recordId = Number(c.get("form").record || "0");
+    if (recordId > 0) {
+      const existing = await db.get<{ marc: string }>("select marc from records where id = ?", [recordId]);
+      if (!existing) return c.text("Record not found.", 404);
+      const local = JSON.parse(existing.marc) as MarcRecord;
+      await updateRecord(db, recordId, overlayMarc(local, marc), { now: now().toISOString(), actor: c.get("email"), source: "copy cataloguing" });
+      return c.redirect(`/staff/records/${recordId}`);
+    }
+    const id = await insertRecord(db, marc, { now: now().toISOString(), actor: c.get("email"), source: "copy cataloguing" });
+    return c.redirect(`/staff/records/${id}`);
   });
 
   app.post("/staff/backup", async (c) => {
@@ -768,7 +806,57 @@ export function createApp(db: Database, options: AppOptions = {}) {
       now: now().toISOString(),
       actor: c.get("email"),
     });
-    return c.redirect(`/records/${recordId}`);
+    return c.redirect(`/staff/records/${recordId}`);
+  });
+
+  app.get("/staff/records/:id", async (c) => {
+    const page = await recordPage(db, Number(c.req.param("id")));
+    if (!page) return c.text("Record not found.", 404);
+    const extracted = extractRecord(JSON.parse(page.record.marc) as MarcRecord);
+    const barcodes = await db.all<{ barcode: string }>("select barcode from items");
+    const nextBarcode = nextItemBarcode(barcodes.map((row) => row.barcode), now().getUTCFullYear());
+    return c.html(
+      <Layout title={page.record.title} staff csrf={c.get("csrf")}>
+        <h1>{page.record.title}</h1>
+        <p>{page.record.author}</p>
+        <p><a href={`/records/${page.record.id}`}>Catalogue page</a></p>
+        <h2>Copies</h2>
+        <ul>
+          {page.holdings.map((holding) => (
+            <li><span class="call">{holding.barcode}</span> {holding.callNumber} {holding.status.replaceAll("_", " ")}</li>
+          ))}
+        </ul>
+        <h2>Add a copy</h2>
+        <form class="stack" method="post" action={`/staff/records/${page.record.id}/items`}>
+          {csrfField(c.get("csrf"))}
+          <label>Barcode <input name="barcode" value={nextBarcode} /></label>
+          <label>Call number <input name="callNumber" value={extracted.callNumber} /></label>
+          <label>Home branch <input name="branch" required /></label>
+          <label>Item type <input name="itemType" value="BOOK" /></label>
+          <button type="submit">Add copy</button>
+        </form>
+      </Layout>,
+    );
+  });
+
+  app.post("/staff/records/:id/items", async (c) => {
+    const recordId = Number(c.req.param("id"));
+    const record = await db.get<{ id: number }>("select id from records where id = ?", [recordId]);
+    if (!record) return c.text("Record not found.", 404);
+    const barcodes = await db.all<{ barcode: string }>("select barcode from items");
+    const typed = (c.get("form").barcode ?? "").trim();
+    const barcode = typed || nextItemBarcode(barcodes.map((row) => row.barcode), now().getUTCFullYear());
+    await insertItem(db, {
+      recordId,
+      homeBranch: z.string().min(1).max(20).parse(c.get("form").branch),
+      currentBranch: z.string().min(1).max(20).parse(c.get("form").branch),
+      barcode,
+      callNumber: c.get("form").callNumber ?? "",
+      itemType: c.get("form").itemType || "BOOK",
+      now: now().toISOString(),
+      actor: c.get("email"),
+    });
+    return c.redirect(`/staff/records/${recordId}`);
   });
 
   app.get("/staff/reports/loans", async (c) => {
@@ -1144,11 +1232,56 @@ export function createApp(db: Database, options: AppOptions = {}) {
     return c.html(<MessagePage title="Lost" message={result.ok ? "Saved." : result.message} staff />, result.ok ? 200 : 400);
   });
 
+  app.get("/app", (c) =>
+    c.html(
+      <Layout title="App" csrf={c.get("csrf")}>
+        <h1>Borrow with the app</h1>
+        <p><a href="/auth">Sign in</a></p>
+        <p>On iPhone or iPad, use Share, then Add to Home Screen. On Android, install the app from the browser menu.</p>
+      </Layout>,
+    ),
+  );
+
+  app.get("/staff/stocktake", async (c) => {
+    const since = c.req.query("since") ?? "";
+    const rows = since
+      ? await db.all<{ barcode: string; call_number: string }>(
+          "select barcode, call_number from items where date_last_seen is null or date_last_seen < ? order by barcode",
+          [since],
+        )
+      : [];
+    return c.html(
+      <Layout title="Stocktake" staff csrf={c.get("csrf")}>
+        <h1>Stocktake</h1>
+        <form method="post" action="/staff/stocktake">
+          {csrfField(c.get("csrf"))}
+          <label>Barcode <input name="barcode" required autofocus /></label>
+          <button type="submit">Seen</button>
+        </form>
+        <form method="get" action="/staff/stocktake">
+          <label>Not seen since <input name="since" value={since} placeholder="YYYY-MM-DD" /></label>
+          <button type="submit">List</button>
+        </form>
+        <ul>{rows.map((row) => <li class="call">{row.barcode} {row.call_number}</li>)}</ul>
+      </Layout>,
+    );
+  });
+
+  app.post("/staff/stocktake", async (c) => {
+    const barcode = z.string().min(1).parse(c.get("form").barcode);
+    const item = await db.get<{ id: number }>("select id from items where barcode = ?", [barcode]);
+    if (!item) return c.html(<MessagePage title="Stocktake" message="That barcode is not in the catalogue." staff />, 400);
+    await db.run("update items set date_last_seen = ? where id = ?", [now().toISOString(), item.id]);
+    return c.redirect("/staff/stocktake");
+  });
+
   app.get("/kiosk", async (c) => {
     const query = c.req.query("q") ?? "";
     const result = query ? await searchRecords(db, query, {}) : { hits: [], facets: [] };
     return c.html(
       <Layout title="Catalogue" kiosk>
+        <p>Borrow with the app. People without a smartphone, or not set up for phone check-out, can borrow at the desk.</p>
+        <p><a href="/app">Open the app</a></p>
         <form class="search" action="/kiosk" method="get" role="search">
           <input type="search" name="q" value={query} placeholder="Search" />
           <button type="submit">Search</button>

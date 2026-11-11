@@ -211,6 +211,15 @@ export function marcFromQuickForm(form: QuickForm): MarcRecord {
   return { leader: EMPTY_LEADER, fields };
 }
 
+const LOCAL_TAG = /^(590|9\d\d)$/;
+
+/** COPY-2: an imported record replaces the bibliography and keeps local 590 and 9XX fields. */
+export function overlayMarc(local: MarcRecord, incoming: MarcRecord): MarcRecord {
+  const kept = local.fields.filter((field) => LOCAL_TAG.test(tagOf(field)));
+  const imported = incoming.fields.filter((field) => !LOCAL_TAG.test(tagOf(field)));
+  return { leader: incoming.leader || local.leader, fields: [...imported, ...kept] };
+}
+
 export function headingText(field: MarcField): string {
   return subfields(field)
     .filter((entry) => {

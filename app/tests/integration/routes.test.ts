@@ -449,6 +449,62 @@ describe("catalogue and lending", () => {
     expect(await audit.text()).toContain("hold");
   });
 
+  it("COPY-2 imports a record, CAT-5 assigns the next barcode, REP-2 lists what was not seen, and OPAC-2 filters by branch", async () => {
+    const db = await database();
+    await catalogue(db);
+    const staff = await session(db, { token: "staff-token", email: "staff@example.org.nz", role: "admin" });
+    const app = createApp(db, { now: () => now });
+    const marc = marcFromQuickForm({
+      title: "Imported title",
+      author: "A. Example",
+      isbn: "",
+      edition: "",
+      publisher: "",
+      pubYear: "2017",
+      extent: "",
+      series: "",
+      note: "",
+      summary: "",
+      subjects: [],
+      lcClass: "BS2095",
+      lcCutter: ".H86",
+      dewey: "",
+    });
+    const imported = await app.request("http://example.org.nz/staff/copy", {
+      method: "POST",
+      headers: { cookie: staff.cookie, "content-type": "application/x-www-form-urlencoded" },
+      body: `csrf=${staff.csrf}&marc=${encodeURIComponent(JSON.stringify(marc))}`,
+      redirect: "manual",
+    });
+    expect(imported.headers.get("location")).toBe("/staff/records/2");
+    const copy = await app.request("http://example.org.nz/staff/records/2/items", {
+      method: "POST",
+      headers: { cookie: staff.cookie, "content-type": "application/x-www-form-urlencoded" },
+      body: `csrf=${staff.csrf}&barcode=&callNumber=BS2095 .H86&branch=NORTH&itemType=BOOK`,
+      redirect: "manual",
+    });
+    expect(copy.status).toBe(302);
+    const barcode = await db.get<{ barcode: string }>("select barcode from items where record_id = 2");
+    expect(barcode?.barcode).toBe("2026-0002");
+    const seen = await app.request("http://example.org.nz/staff/stocktake", {
+      method: "POST",
+      headers: { cookie: staff.cookie, "content-type": "application/x-www-form-urlencoded" },
+      body: `csrf=${staff.csrf}&barcode=2026-0001`,
+      redirect: "manual",
+    });
+    expect(seen.status).toBe(302);
+    const missing = await app.request("http://example.org.nz/staff/stocktake?since=2026-11-11", { headers: { cookie: staff.cookie } });
+    const missingText = await missing.text();
+    expect(missingText).toContain("2026-0002");
+    expect(missingText).not.toContain("2026-0001");
+    const north = await app.request("http://example.org.nz/?branch=NORTH");
+    expect(await north.text()).toContain("Example title");
+    const elsewhere = await app.request("http://example.org.nz/?branch=WEST");
+    expect(await elsewhere.text()).not.toContain("Example title");
+    const kiosk = await app.request("http://example.org.nz/kiosk");
+    expect(await kiosk.text()).toContain("borrow at the desk");
+  });
+
   it("BRAND-1 renders the default library name", async () => {
     const db = await database();
     const app = createApp(db, { now: () => now });
