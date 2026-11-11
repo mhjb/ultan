@@ -132,6 +132,53 @@ describe("catalogue and lending", () => {
     expect(readFileSync(join(publicDir, "site.css"), "utf8")).toContain("IBM Plex Sans");
   });
 
+  it("ACCT-1 starts Google sign-in and ACCT-2 links the one matching patron", async () => {
+    const db = await database();
+    await catalogue(db);
+    const app = createApp(db, {
+      now: () => now,
+      googleClientId: "client-example",
+      googleExchange: async () => ({ sub: "google-subject", email: "ada@example.org.nz", name: "Ada Example" }),
+    });
+    const start = await app.request("http://example.org.nz/auth/google", { redirect: "manual" });
+    expect(start.status).toBe(302);
+    const location = new URL(start.headers.get("location") ?? "");
+    expect(location.origin).toBe("https://accounts.google.com");
+    expect(location.searchParams.get("client_id")).toBe("client-example");
+    expect(location.searchParams.get("scope")).toBe("openid email profile");
+    expect(location.searchParams.get("code_challenge_method")).toBe("S256");
+    expect(location.searchParams.get("redirect_uri")).toBe("http://example.org.nz/auth/google/callback");
+    const cookie = (start.headers.get("set-cookie") ?? "").split(";")[0] ?? "";
+    const callback = await app.request(
+      `http://example.org.nz/auth/google/callback?code=one-time&state=${location.searchParams.get("state")}`,
+      { headers: { cookie }, redirect: "manual" },
+    );
+    expect(callback.status).toBe(302);
+    expect(callback.headers.get("location")).toBe("/account");
+    const linked = await db.get<{ email: string }>("select email from patron_identities where subject = 'google-subject'");
+    expect(linked?.email).toBe("ada@example.org.nz");
+  });
+
+  it("ACCT-2 sends an unmatched Google account to the desk", async () => {
+    const db = await database();
+    await catalogue(db);
+    const app = createApp(db, {
+      now: () => now,
+      googleClientId: "client-example",
+      googleExchange: async () => ({ sub: "other-subject", email: "nobody@example.org.nz", name: "Nobody" }),
+    });
+    const start = await app.request("http://example.org.nz/auth/google", { redirect: "manual" });
+    const state = new URL(start.headers.get("location") ?? "").searchParams.get("state");
+    const cookie = (start.headers.get("set-cookie") ?? "").split(";")[0] ?? "";
+    const callback = await app.request(`http://example.org.nz/auth/google/callback?code=one-time&state=${state}`, {
+      headers: { cookie },
+    });
+    expect(callback.status).toBe(200);
+    expect(await callback.text()).toContain("Please ask at the desk.");
+    const linked = await db.get<{ n: number }>("select count(*) as n from patron_identities");
+    expect(linked?.n).toBe(0);
+  });
+
   it("BRAND-1 renders the default library name", async () => {
     const db = await database();
     const app = createApp(db, { now: () => now });

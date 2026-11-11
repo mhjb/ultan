@@ -276,6 +276,8 @@ export const sessions = sqliteTable("sessions", {
   csrfToken: text("csrf_token").notNull(),
   expiresAt: text("expires_at").notNull(),
   createdAt: text("created_at").notNull(),
+  oauthState: text("oauth_state"),
+  oauthVerifier: text("oauth_verifier"),
 });
 
 export const loginTokens = sqliteTable("login_tokens", {

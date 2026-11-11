@@ -9,6 +9,7 @@ export interface Env {
   DB: D1Like;
   BOOTSTRAP_ADMIN_EMAIL?: string;
   GOOGLE_CLIENT_ID?: string;
+  GOOGLE_CLIENT_SECRET?: string;
 }
 
 const worker = {
@@ -16,6 +17,7 @@ const worker = {
     const app = createApp(openD1(env.DB), {
       bootstrapAdminEmail: env.BOOTSTRAP_ADMIN_EMAIL,
       googleClientId: env.GOOGLE_CLIENT_ID,
+      googleClientSecret: env.GOOGLE_CLIENT_SECRET,
       secureCookies: new URL(request.url).protocol === "https:",
     });
     return app.fetch(request);

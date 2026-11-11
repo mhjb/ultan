@@ -14,6 +14,7 @@ export async function createNodeApp() {
   return createApp(db, {
     bootstrapAdminEmail: process.env.BOOTSTRAP_ADMIN_EMAIL,
     googleClientId: process.env.GOOGLE_CLIENT_ID,
+    googleClientSecret: process.env.GOOGLE_CLIENT_SECRET,
   });
 }
 

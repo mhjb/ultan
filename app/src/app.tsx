@@ -1,7 +1,8 @@
 import { Hono } from "hono";
 import { getCookie, setCookie } from "hono/cookie";
 import { z } from "zod";
-import { newToken, safeEqual, sha256 } from "./auth/tokens.ts";
+import { exchangeGoogleCode, type GoogleProfile } from "./auth/google.ts";
+import { buildGoogleAuthorizeUrl, newToken, pkceChallenge, safeEqual, sha256 } from "./auth/tokens.ts";
 import { marcFromQuickForm } from "./domain/marc.ts";
 import type { Database } from "./db/database.ts";
 import { identity, insertItem, insertRecord } from "./db/queries.ts";
@@ -14,6 +15,8 @@ import { HomePage, MessagePage, RecordPage, StaffHome } from "./web/pages.tsx";
 export type AppOptions = {
   now?: () => Date;
   googleClientId?: string;
+  googleClientSecret?: string;
+  googleExchange?: (input: { code: string; verifier: string; redirectUri: string }) => Promise<GoogleProfile | null>;
   bootstrapAdminEmail?: string;
   secureCookies?: boolean;
 };
@@ -25,7 +28,35 @@ type SessionRow = {
   staff_role: string | null;
   csrf_token: string;
   expires_at: string;
+  oauth_state: string | null;
+  oauth_verifier: string | null;
 };
+
+async function linkGoogleProfile(db: Database, profile: GoogleProfile, sessionHash: string, now: Date): Promise<string | null> {
+  const existing = await db.get<{ patron_id: number }>(
+    "select patron_id from patron_identities where provider = 'google' and subject = ?",
+    [profile.sub],
+  );
+  const patrons = await db.all<{ id: number }>("select id from patrons where lower(email) = ?", [profile.email]);
+  const staff = await db.get<{ role: string }>("select role from staff_users where email = ? and active = 1", [profile.email]);
+  const patronId = existing?.patron_id ?? (patrons.length === 1 ? patrons[0]!.id : null);
+  if (patronId == null && !staff) return null;
+  const hours = staff ? 12 : 24 * 30;
+  const expires = new Date(now.getTime() + hours * 60 * 60 * 1000);
+  const statements = [];
+  if (!existing && patronId != null) {
+    statements.push({
+      sql: "insert into patron_identities (patron_id, provider, subject, email, created_at) values (?, 'google', ?, ?, ?)",
+      params: [patronId, profile.sub, profile.email, now.toISOString()],
+    });
+  }
+  statements.push({
+    sql: "update sessions set email = ?, patron_id = ?, staff_role = ?, expires_at = ? where id_hash = ?",
+    params: [profile.email, patronId, staff?.role ?? null, expires.toISOString(), sessionHash],
+  });
+  await db.batch(statements);
+  return staff ? "/staff" : "/account";
+}
 
 type Vars = {
   csrf: string;
@@ -82,6 +113,8 @@ export function createApp(db: Database, options: AppOptions = {}) {
         staff_role: null,
         csrf_token: csrf,
         expires_at: expires.toISOString(),
+        oauth_state: null,
+        oauth_verifier: null,
       };
       setCookie(c, COOKIE, issued, { httpOnly: true, sameSite: "Lax", path: "/", secure: options.secureCookies ?? false });
     }
@@ -175,13 +208,10 @@ export function createApp(db: Database, options: AppOptions = {}) {
   });
 
   app.get("/auth", (c) => {
-    const google = options.googleClientId
-      ? "Google sign-in is configured."
-      : "Google sign-in is not configured yet. Use an emailed link.";
     return c.html(
       <Layout title="Sign in" csrf={c.get("csrf")}>
         <h1>Sign in</h1>
-        <p>{google}</p>
+        {options.googleClientId ? <p><a href="/auth/google">Sign in with Google</a></p> : <p>Google sign-in is not configured yet. Use an emailed link.</p>}
         <form method="post" action="/auth/email">
           {csrfField(c.get("csrf"))}
           <label>Email <input type="email" name="email" required /></label>
@@ -224,6 +254,51 @@ export function createApp(db: Database, options: AppOptions = {}) {
       [row.email, patron?.id ?? null, staff?.role ?? null, expires.toISOString(), c.get("sessionHash")],
     );
     return c.redirect(staff ? "/staff" : "/account");
+  });
+
+  app.get("/auth/google", async (c) => {
+    if (!options.googleClientId) return c.text("Google sign-in is not configured.", 404);
+    const state = newToken();
+    const verifier = newToken();
+    await db.run("update sessions set oauth_state = ?, oauth_verifier = ? where id_hash = ?", [
+      state,
+      verifier,
+      c.get("sessionHash"),
+    ]);
+    const redirectUri = new URL("/auth/google/callback", c.req.url).toString();
+    return c.redirect(buildGoogleAuthorizeUrl({
+      clientId: options.googleClientId,
+      redirectUri,
+      state,
+      codeChallenge: await pkceChallenge(verifier),
+    }));
+  });
+
+  app.get("/auth/google/callback", async (c) => {
+    const code = c.req.query("code") ?? "";
+    const state = c.req.query("state") ?? "";
+    const pending = await db.get<{ oauth_state: string | null; oauth_verifier: string | null }>(
+      "select oauth_state, oauth_verifier from sessions where id_hash = ?",
+      [c.get("sessionHash")],
+    );
+    if (!code || !pending?.oauth_state || !pending.oauth_verifier || !safeEqual(state, pending.oauth_state)) {
+      return c.text("That Google sign-in could not be confirmed. Start again from the sign-in page.", 400);
+    }
+    const redirectUri = new URL("/auth/google/callback", c.req.url).toString();
+    const exchange = options.googleExchange ?? (options.googleClientId && options.googleClientSecret
+      ? (input: { code: string; verifier: string; redirectUri: string }) => exchangeGoogleCode({
+          ...input,
+          clientId: options.googleClientId!,
+          clientSecret: options.googleClientSecret!,
+          now: now(),
+        })
+      : null);
+    const profile = exchange ? await exchange({ code, verifier: pending.oauth_verifier, redirectUri }) : null;
+    await db.run("update sessions set oauth_state = null, oauth_verifier = null where id_hash = ?", [c.get("sessionHash")]);
+    if (!profile) return c.text("Google did not confirm that sign-in. Start again from the sign-in page.", 400);
+    const signedIn = await linkGoogleProfile(db, profile, c.get("sessionHash"), now());
+    if (!signedIn) return c.html(<MessagePage title="Sign in" message="Please ask at the desk." />);
+    return c.redirect(signedIn);
   });
 
   app.get("/account", async (c) => {
