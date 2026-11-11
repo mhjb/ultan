@@ -10,6 +10,7 @@ export interface Env {
   BOOTSTRAP_ADMIN_EMAIL?: string;
   GOOGLE_CLIENT_ID?: string;
   GOOGLE_CLIENT_SECRET?: string;
+  BUCKET?: { put(key: string, value: string): Promise<unknown> };
 }
 
 const worker = {
@@ -18,6 +19,7 @@ const worker = {
       bootstrapAdminEmail: env.BOOTSTRAP_ADMIN_EMAIL,
       googleClientId: env.GOOGLE_CLIENT_ID,
       googleClientSecret: env.GOOGLE_CLIENT_SECRET,
+      bucket: env.BUCKET,
       secureCookies: new URL(request.url).protocol === "https:",
     });
     return app.fetch(request);

@@ -24,9 +24,10 @@ export function HomePage(props: {
   hits: SearchHit[];
   facets: Facet[];
   message?: string;
+  staff?: boolean;
 }) {
   return (
-    <Layout title="Catalogue">
+    <Layout title="Catalogue" staff={props.staff}>
       <form class="search" action="/" method="get" role="search">
         <label class="visually-hidden" for="q">Search the catalogue</label>
         <input id="q" type="search" name="q" value={props.query} placeholder="Title, author, subject, ISBN, call number" />
@@ -72,6 +73,7 @@ export function RecordPage(props: {
   };
   holdings: HoldingView[];
   csrf?: string;
+  staff?: boolean;
   signedIn?: boolean;
 }) {
   const source = citationSource(props.record);
@@ -87,7 +89,7 @@ export function RecordPage(props: {
     </>
   );
   return (
-    <Layout title={props.record.title} head={head}>
+    <Layout title={props.record.title} head={head} staff={props.staff} csrf={props.csrf}>
       <article>
         <h1>{props.record.title || "Untitled"}</h1>
         <p>{props.record.author}</p>
@@ -149,18 +151,124 @@ function statusLabel(holding: HoldingView): string {
   return holding.status.replaceAll("_", " ");
 }
 
-export function StaffHome() {
+export function StaffHome(props: { csrf?: string }) {
   return (
-    <Layout title="Staff" staff>
+    <Layout title="Staff" staff csrf={props.csrf}>
       <h1>Staff</h1>
       <ul>
         <li><a href="/staff/checkout">Check out</a></li>
         <li><a href="/staff/checkin">Check in</a></li>
         <li><a href="/staff/patrons">Borrowers</a></li>
+        <li><a href="/staff/copy">Copy a record</a></li>
         <li><a href="/staff/records/new">Add a record</a></li>
         <li><a href="/staff/reports/loans">Current loans</a></li>
         <li><a href="/staff/items/away">Items away from home</a></li>
       </ul>
+      {props.csrf ? (
+        <form method="post" action="/staff/backup">
+          {csrfField(props.csrf)}
+          <button type="submit">Save a backup</button>
+        </form>
+      ) : null}
+    </Layout>
+  );
+}
+
+export type PatronFields = {
+  surname: string;
+  first_name: string;
+  preferred_name: string;
+  category: string;
+  email: string;
+  phone: string;
+  expiry: string;
+  staff_note: string;
+  restriction_note: string;
+  restricted_until: string;
+  phone_circ_enabled: number;
+};
+
+export type PatronLoanRow = {
+  title: string;
+  barcode: string;
+  due_at: string;
+  returned_at: string | null;
+};
+
+function patronFields(patron: PatronFields, categories: { code: string; label: string }[], csrf: string) {
+  return (
+    <>
+      {csrfField(csrf)}
+      <label>Surname <input name="surname" value={patron.surname} required /></label>
+      <label>First name <input name="first_name" value={patron.first_name} /></label>
+      <label>Preferred name <input name="preferred_name" value={patron.preferred_name} /></label>
+      <label>Category <select name="category">{categories.map((category) => <option value={category.code} selected={category.code === patron.category}>{category.label}</option>)}</select></label>
+      <label>Email <input type="email" name="email" value={patron.email} /></label>
+      <label>Phone <input name="phone" value={patron.phone} /></label>
+      <label>Expiry <input name="expiry" value={patron.expiry} placeholder="YYYY-MM-DD" /></label>
+      <label>Staff note <textarea name="staff_note">{patron.staff_note}</textarea></label>
+      <label>Restriction note <input name="restriction_note" value={patron.restriction_note} /></label>
+      <label>Restricted until <input name="restricted_until" value={patron.restricted_until} placeholder="YYYY-MM-DD" /></label>
+      <label>Phone circulation <input type="checkbox" name="phone_circ_enabled" value="1" checked={patron.phone_circ_enabled === 1} /></label>
+    </>
+  );
+}
+
+export function PatronListPage(props: {
+  query: string;
+  patrons: { id: number; card_number: string; surname: string; first_name: string; email: string; category: string }[];
+}) {
+  return (
+    <Layout title="Borrowers" staff>
+      <h1>Borrowers</h1>
+      <form class="search" action="/staff/patrons" method="get" role="search">
+        <input type="search" name="q" value={props.query} placeholder="Name, card number, or email" />
+        <button type="submit">Search</button>
+      </form>
+      <p><a href="/staff/patrons/new">Add a borrower</a></p>
+      <ul class="hits">
+        {props.patrons.map((patron) => (
+          <li>
+            <a href={`/staff/patrons/${patron.id}`}>{[patron.surname, patron.first_name].filter(Boolean).join(", ") || patron.email || "Borrower"}</a>
+            <span class="call">{patron.card_number}</span>
+          </li>
+        ))}
+      </ul>
+    </Layout>
+  );
+}
+
+export function PatronEditPage(props: {
+  patron: PatronFields & { id?: number; card_number?: string };
+  categories: { code: string; label: string }[];
+  loans: PatronLoanRow[];
+  csrf: string;
+  canAnonymise: boolean;
+}) {
+  const action = props.patron.id == null ? "/staff/patrons" : `/staff/patrons/${props.patron.id}`;
+  return (
+    <Layout title="Borrower" staff csrf={props.csrf}>
+      <h1>{props.patron.card_number ? <span class="call">{props.patron.card_number}</span> : "New borrower"}</h1>
+      <form class="stack" method="post" action={action}>
+        {patronFields(props.patron, props.categories, props.csrf)}
+        <button type="submit">Save</button>
+      </form>
+      {props.loans.length > 0 ? (
+        <>
+          <h2>Loans</h2>
+          <ul>
+            {props.loans.map((loan) => (
+              <li>{loan.title} <span class="call">{loan.barcode}</span> due {loan.due_at.slice(0, 10)}{loan.returned_at ? ` returned ${loan.returned_at.slice(0, 10)}` : ""}</li>
+            ))}
+          </ul>
+        </>
+      ) : null}
+      {props.canAnonymise && props.patron.id != null ? (
+        <form method="post" action={`/staff/patrons/${props.patron.id}/anonymise`}>
+          {csrfField(props.csrf)}
+          <button type="submit">Anonymise</button>
+        </form>
+      ) : null}
     </Layout>
   );
 }

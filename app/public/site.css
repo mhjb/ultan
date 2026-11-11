@@ -71,6 +71,8 @@ a:hover { color: var(--ink); }
 
 .search { display: flex; gap: 0.5rem; margin: 1.5rem 0; }
 
+form.stack label { display: block; margin: 0.75rem 0; }
+
 .search input[type="search"], input[type="text"], input[type="email"], select, textarea {
   font: inherit;
   color: inherit;

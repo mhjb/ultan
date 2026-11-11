@@ -48,6 +48,19 @@ export function emptyMarc(): MarcRecord {
   return { leader: EMPTY_LEADER, fields: [] };
 }
 
+export function marcXmlToRecord(xml: string): MarcRecord {
+  const leader = xml.match(/<leader>([^<]*)<\/leader>/)?.[1] ?? EMPTY_LEADER;
+  const fields: MarcField[] = [];
+  for (const match of xml.matchAll(/<datafield tag="([^"]+)" ind1="([^"]*)" ind2="([^"]*)">([\s\S]*?)<\/datafield>/g)) {
+    const subfieldList: MarcSubfield[] = [];
+    for (const sub of match[4]!.matchAll(/<subfield code="([^"]+)">([^<]*)<\/subfield>/g)) {
+      subfieldList.push({ [sub[1] ?? ""]: sub[2] ?? "" });
+    }
+    fields.push({ [match[1] ?? ""]: { ind1: match[2] || " ", ind2: match[3] || " ", subfields: subfieldList } });
+  }
+  return { leader, fields };
+}
+
 export function subfields(field: MarcField): MarcSubfield[] {
   const value = Object.values(field)[0];
   if (!value || typeof value === "string") return [];

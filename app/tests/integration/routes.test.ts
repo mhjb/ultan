@@ -179,6 +179,57 @@ describe("catalogue and lending", () => {
     expect(linked?.n).toBe(0);
   });
 
+  it("PAT-3 finds a borrower by card or email and PAT-1 stores the editable fields", async () => {
+    const db = await database();
+    await catalogue(db);
+    const staff = await session(db, { token: "staff-token", email: "staff@example.org.nz", role: "admin" });
+    const app = createApp(db, { now: () => now });
+    const scanned = await app.request("http://example.org.nz/staff/patrons?q=C0001", {
+      headers: { cookie: staff.cookie },
+      redirect: "manual",
+    });
+    expect(scanned.status).toBe(302);
+    expect(scanned.headers.get("location")).toBe("/staff/patrons/1");
+    const found = await app.request("http://example.org.nz/staff/patrons?q=ada@example.org.nz", { headers: { cookie: staff.cookie } });
+    expect(await found.text()).toContain("C0001");
+    const created = await app.request("http://example.org.nz/staff/patrons", {
+      method: "POST",
+      headers: { cookie: staff.cookie, "content-type": "application/x-www-form-urlencoded" },
+      body: `csrf=${staff.csrf}&surname=Reader&first_name=Bea&category=COMMUNITY&email=bea@example.org.nz&phone=555&expiry=2027-01-01&staff_note=desk&phone_circ_enabled=1`,
+      redirect: "manual",
+    });
+    expect(created.status).toBe(302);
+    expect(created.headers.get("location")).toBe("/staff/patrons/2");
+    const detail = await app.request("http://example.org.nz/staff/patrons/2", { headers: { cookie: staff.cookie } });
+    expect(await detail.text()).toContain("C0002");
+    const account = await app.request("http://example.org.nz/account", {
+      headers: { cookie: (await session(db, { token: "ada-token", email: "ada@example.org.nz", patronId: 1 })).cookie },
+    });
+    expect(await account.text()).not.toContain("C0001");
+  });
+
+  it("PAT-4 keeps returned loans and anonymises a borrower with nothing out", async () => {
+    const db = await database();
+    await catalogue(db);
+    await db.run(
+      "insert into loans (item_id, patron_id, checked_out_at, due_at, returned_at, channel) values (1, 1, '2026-01-01T00:00:00.000Z', '2026-02-01T00:00:00.000Z', '2026-01-20T00:00:00.000Z', 'desk')",
+    );
+    const staff = await session(db, { token: "staff-token", email: "staff@example.org.nz", role: "admin" });
+    const app = createApp(db, { now: () => now });
+    const page = await app.request("http://example.org.nz/staff/patrons/1", { headers: { cookie: staff.cookie } });
+    expect(await page.text()).toContain("returned 2026-01-20");
+    const anonymised = await app.request("http://example.org.nz/staff/patrons/1/anonymise", {
+      method: "POST",
+      headers: { cookie: staff.cookie, "content-type": "application/x-www-form-urlencoded" },
+      body: `csrf=${staff.csrf}`,
+      redirect: "manual",
+    });
+    expect(anonymised.status).toBe(302);
+    const row = await db.get<{ email: string; anonymised_at: string | null }>("select email, anonymised_at from patrons where id = 1");
+    expect(row?.email).toBe("");
+    expect(row?.anonymised_at).toBeTruthy();
+  });
+
   it("BRAND-1 renders the default library name", async () => {
     const db = await database();
     const app = createApp(db, { now: () => now });
