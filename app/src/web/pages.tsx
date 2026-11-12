@@ -45,7 +45,7 @@ export function HomePage(props: {
       <ul class="hits">
         {props.hits.map((hit) => (
           <li class="with-cover">
-            <img class="cover" src={`/covers/record/${hit.id}`} alt="" />
+            <img class="cover" src={`/covers/record/${hit.id}?fetch=1`} alt="" />
             <div>
               <a href={`/records/${hit.id}`}>{hit.title || "Untitled"}</a>
               <div class="muted">{hit.author}{hit.pubYear ? ` · ${hit.pubYear}` : ""}</div>

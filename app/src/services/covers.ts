@@ -1,6 +1,20 @@
+import { z } from "zod";
+
 const IMAGE_TYPES = new Set(["image/jpeg", "image/png", "image/webp", "image/gif"]);
 const COVER_HOSTS = new Set(["books.google.com", "books.googleusercontent.com", "covers.openlibrary.org"]);
 const COVER_LIMIT = 1_000_000;
+const MAX_REDIRECTS = 2;
+
+const googleBooksSchema = z.object({
+  items: z.array(z.object({
+    volumeInfo: z.object({
+      imageLinks: z.object({
+        thumbnail: z.string().optional(),
+        smallThumbnail: z.string().optional(),
+      }).optional(),
+    }).optional(),
+  })).optional(),
+});
 
 export type CoverBytes = { bytes: Uint8Array; contentType: string };
 
@@ -38,9 +52,9 @@ export async function fetchCover(isbn: string, fetchImpl: typeof fetch = fetch):
 }
 
 function googleImage(payload: unknown): string | null {
-  if (!payload || typeof payload !== "object") return null;
-  const items = (payload as { items?: { volumeInfo?: { imageLinks?: { thumbnail?: string; smallThumbnail?: string } } }[] }).items;
-  const links = items?.[0]?.volumeInfo?.imageLinks;
+  const parsed = googleBooksSchema.safeParse(payload);
+  if (!parsed.success) return null;
+  const links = parsed.data.items?.[0]?.volumeInfo?.imageLinks;
   const raw = links?.thumbnail || links?.smallThumbnail || "";
   if (!raw) return null;
   return coverImageUrl(raw.replace(/^http:\/\//, "https://"));
@@ -53,8 +67,12 @@ export function coverImageUrl(value: string): string | null {
   } catch {
     return null;
   }
-  if (url.protocol !== "https:" || url.username || url.password || !COVER_HOSTS.has(url.hostname)) return null;
+  if (url.protocol !== "https:" || url.username || url.password || !hostAllowed(url.hostname)) return null;
   return url.toString();
+}
+
+function hostAllowed(hostname: string): boolean {
+  return COVER_HOSTS.has(hostname) || hostname === "archive.org" || hostname.endsWith(".archive.org");
 }
 
 async function readJson(fetchImpl: typeof fetch, url: string): Promise<unknown> {
@@ -79,7 +97,18 @@ async function request(fetchImpl: typeof fetch, url: string): Promise<Response |
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 5000);
   try {
-    return await fetchImpl(url, { signal: controller.signal, redirect: "manual" });
+    let current = url;
+    for (let redirect = 0; redirect <= MAX_REDIRECTS; redirect++) {
+      const response = await fetchImpl(current, { signal: controller.signal, redirect: "manual" });
+      if (response.status < 300 || response.status >= 400 || redirect === MAX_REDIRECTS) return response;
+      const location = response.headers.get("location");
+      await response.body?.cancel().catch(() => undefined);
+      if (!location) return response;
+      const next = coverImageUrl(new URL(location, current).toString());
+      if (!next) return null;
+      current = next;
+    }
+    return null;
   } catch {
     return null;
   } finally {

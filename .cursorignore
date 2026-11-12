@@ -1,0 +1,3 @@
+# Keep Cursor agents out of these
+local/history/
+*-koha-export/

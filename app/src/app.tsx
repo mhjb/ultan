@@ -1081,7 +1081,10 @@ export function createApp(db: Database, options: AppOptions = {}) {
     const id = Number(c.req.param("id"));
     const record = await db.get<{ title: string; author: string; isbns: string }>("select title, author, isbns from records where id = ?", [id]);
     if (!record) return c.text("Record not found.", 404);
-    const placeholder = () => c.body(coverPlaceholder(record.title, record.author), 200, { "content-type": "image/svg+xml; charset=utf-8" });
+    const placeholder = () => c.body(coverPlaceholder(record.title, record.author), 200, {
+      "content-type": "image/svg+xml; charset=utf-8",
+      "cache-control": "no-store",
+    });
     if (!options.bucket) return placeholder();
     const uploaded = await options.bucket.get(coverRecordKey(id));
     if (uploaded) return imageResponse(uploaded);
