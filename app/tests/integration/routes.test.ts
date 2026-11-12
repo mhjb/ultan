@@ -594,6 +594,7 @@ describe("catalogue and lending", () => {
     const app = createApp(db, { now: () => now });
     const html = await (await app.request("http://example.org.nz/")).text();
     expect(html).toContain("Library");
+    expect(html).toContain("v0.1.0");
   });
 });
 

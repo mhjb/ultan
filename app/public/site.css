@@ -93,6 +93,19 @@ a:hover { text-decoration-color: var(--ink); }
 .app .brand { font-size: 22px; line-height: 28px; }
 .app .wrap { padding-block: 16px 32px; }
 
+.site-foot {
+  border-top: 1px solid var(--concrete);
+  padding: 16px 0 24px;
+}
+.site-foot .wrap { padding: 0; }
+.site-foot .version {
+  font-family: var(--mono);
+  font-size: 12px;
+  line-height: 16px;
+  letter-spacing: 0.1em;
+  color: var(--muted);
+}
+
 .search { display: flex; gap: 8px; margin: 24px 0; }
 form.stack label { display: block; margin: 12px 0; }
 

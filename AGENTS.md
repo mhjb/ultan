@@ -25,5 +25,8 @@ TypeScript (strict) · Hono with server-side JSX · HTMX · Cloudflare Workers +
 - CSRF tokens protect every state-changing request, staff and borrower alike.
 - Koha exports stay outside this workspace. migrate and reconcile take input and output directories; reconcile prints counts and ids only.
 
+## Version
+`app/package.json` and `app/src/lib/version.ts` stay in lockstep. The footer shows `v` plus that number. Patch for each commit-sized change; minor for a new feature; major only for a breaking change.
+
 ## Done means
 `npm run check` passes (typecheck, lint, unit, integration, branding check), new behaviour has tests named after its requirement ID, and local/SPEC.md is updated if behaviour changed. The coverage script skips cleanly when local/SPEC.md is absent.

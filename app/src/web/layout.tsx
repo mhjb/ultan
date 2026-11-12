@@ -1,5 +1,6 @@
 import type { Child } from "hono/jsx";
 import { libraryName, libraryShortName } from "../lib/brand.ts";
+import { appVersionLabel } from "../lib/version.ts";
 
 export function Layout(props: {
   title: string;
@@ -37,6 +38,11 @@ export function Layout(props: {
           </div>
         </header>
         <main class={props.kiosk ? "wrap kiosk" : "wrap"}>{props.children}</main>
+        <footer class="site-foot">
+          <div class="wrap">
+            <p class="version">{appVersionLabel()}</p>
+          </div>
+        </footer>
       </body>
     </html>
   );
