@@ -1,3 +1,4 @@
+import bwipjs from "bwip-js/browser";
 import { Hono } from "hono";
 import { getCookie, setCookie } from "hono/cookie";
 import { z } from "zod";
@@ -15,7 +16,9 @@ import { identity, insertItem, insertRecord, revisionStatement, setting, updateR
 import { withLibraryIdentity } from "./lib/brand.ts";
 import { cancelHold, checkinBarcode, checkoutBarcode, placeHold, recordHoldQueue, renewLoan, setItemLost } from "./services/circulation.ts";
 import { recordPage, searchRecords } from "./services/search.ts";
+import { flashRedirect, takeFlash } from "./web/flash.ts";
 import { csrfField, Layout } from "./web/layout.tsx";
+import { staffShell } from "./web/staff-context.ts";
 import { dumpDatabase } from "./jobs/backup.ts";
 import { previewNotices } from "./jobs/notices.ts";
 import { coverIsbnKey, coverPlaceholder, coverRecordKey, fetchCover } from "./services/covers.ts";
@@ -24,7 +27,27 @@ import { registerFinish } from "./routes/finish.tsx";
 import { fetchGooglePicture } from "./services/patron-photo.ts";
 import { searchLibraryOfCongress } from "./services/sru.ts";
 import type { ObjectBucket, StoredObject } from "./storage.ts";
-import { AccountPage, HomePage, MessagePage, PatronEditPage, PatronListPage, RecordPage, RegisterPage, StaffHome, type PatronFields } from "./web/pages.tsx";
+import { branchOptions, loadCodeLabels, lookupOptions } from "./services/lookups.ts";
+import {
+  AccountPage,
+  AppHomePage,
+  AuthPage,
+  BrowsePage,
+  ConfirmPage,
+  DeskCheckinPage,
+  DeskCheckoutPage,
+  ErrorPage,
+  HomePage,
+  MessagePage,
+  PatronEditPage,
+  PatronListPage,
+  RecordPage,
+  RegisterPage,
+  StaffHome,
+  type PatronFields,
+  B_SUBCLASSES,
+  LC_CLASSES,
+} from "./web/pages.tsx";
 
 export type AppOptions = {
   now?: () => Date;
@@ -309,7 +332,14 @@ export function createApp(db: Database, options: AppOptions = {}) {
     c.set("files", files);
     const token = c.req.header("x-csrf-token") || form.csrf || "";
     if (!safeEqual(token, c.get("csrf"))) {
-      return c.text("The form token did not match. Reload the page and try again.", 403);
+      return c.html(
+        <ErrorPage
+          title="Form expired"
+          message="The form token did not match. Reload the page and try again."
+          action={{ href: c.req.path, label: "Reload" }}
+        />,
+        403,
+      );
     }
     return next();
   });
@@ -323,7 +353,20 @@ export function createApp(db: Database, options: AppOptions = {}) {
       );
       if (device && !device.revoked_at) {
         const path = c.req.path;
-        const allowed = path.startsWith("/kiosk") || path.startsWith("/covers/") || path.startsWith("/fonts/") || path === "/site.css" || path === "/manifest.webmanifest" || path === "/sw.js" || path === "/scan.js" || path === "/pwa.js" || path === "/kiosk.js";
+        const allowed =
+          path.startsWith("/kiosk") ||
+          path.startsWith("/covers/") ||
+          path.startsWith("/fonts/") ||
+          path === "/site.css" ||
+          path === "/house-tokens.css" ||
+          path === "/house-components.css" ||
+          path === "/manifest.webmanifest" ||
+          path === "/sw.js" ||
+          path === "/scan.js" ||
+          path === "/pwa.js" ||
+          path === "/kiosk.js" ||
+          path === "/a2hs.js" ||
+          path === "/app-qr.svg";
         if (!allowed) {
           const record = /^\/records\/(\d+)$/.exec(path);
           if (record) return c.redirect(`/kiosk/records/${record[1]}`);
@@ -333,7 +376,12 @@ export function createApp(db: Database, options: AppOptions = {}) {
     }
     const path = c.req.path;
     if (path === "/staff" || path.startsWith("/staff/")) {
-      if (!c.get("staffRole")) return c.text("Staff sign-in required.", 401);
+      if (!c.get("staffRole")) {
+        const raw = path.includes("/photo") || path.endsWith(".zpl") || c.req.query("format") === "csv";
+        if (raw) return c.text("Staff sign-in required.", 401);
+        const next = `${path}${c.req.url.includes("?") ? `?${c.req.url.split("?")[1]}` : ""}`;
+        return c.redirect(`/auth?next=${encodeURIComponent(next)}`);
+      }
     }
     await next();
     const type = c.res.headers.get("content-type") ?? "";
@@ -382,12 +430,74 @@ export function createApp(db: Database, options: AppOptions = {}) {
         );
       }
     }
-    return c.html(<HomePage query={query} hits={result.hits} facets={result.facets} staff={c.get("staffRole") != null} />);
+    const labels = await loadCodeLabels(db);
+    const classCounts = await db.all<{ letter: string; n: number }>(
+      `select substr(lc_class, 1, 1) as letter, count(*) as n from records where lc_class != '' group by substr(lc_class, 1, 1)`,
+    );
+    const countMap = new Map(classCounts.map((row) => [row.letter, row.n]));
+    const patron = c.get("patronId")
+      ? await db.get<{ preferred_name: string; first_name: string }>("select preferred_name, first_name from patrons where id = ?", [c.get("patronId")])
+      : null;
+    const filtering = Boolean(
+      query ||
+        c.req.query("branch") ||
+        c.req.query("type") ||
+        c.req.query("collection") ||
+        c.req.query("decade") ||
+        c.req.query("lcc") ||
+        c.req.query("available"),
+    );
+    return c.html(
+      <HomePage
+        query={query}
+        searching={filtering}
+        hits={result.hits}
+        facets={result.facets}
+        staff={c.get("staffRole") != null}
+        csrf={c.get("csrf")}
+        signedInName={patron?.preferred_name || patron?.first_name || undefined}
+        branchLabels={labels.branches}
+        collectionLabels={labels.collections}
+        itemTypeLabels={labels.itemTypes}
+        sort={c.req.query("sort") ?? "relevance"}
+        classCounts={LC_CLASSES.map((row) => ({
+          letter: row.letter,
+          name: row.name,
+          count: countMap.get(row.letter) ?? 0,
+        }))}
+      />,
+    );
+  });
+
+  app.get("/browse/:letter", async (c) => {
+    const letter = c.req.param("letter").toUpperCase();
+    const rows = letter === "B"
+      ? await Promise.all(
+          B_SUBCLASSES.map(async (row) => {
+            const count = await db.get<{ n: number }>(
+              "select count(*) as n from records where lc_class like ?",
+              [`${row.letter}%`],
+            );
+            return { ...row, count: count?.n ?? 0 };
+          }),
+        )
+      : [];
+    return c.html(<BrowsePage letter={letter} rows={rows} staff={c.get("staffRole") != null} />);
   });
 
   app.get("/records/:id", async (c) => {
     const page = await recordPage(db, Number(c.req.param("id")));
-    if (!page) return c.text("Record not found.", 404);
+    if (!page) {
+      return c.html(
+        <ErrorPage title="Not found" message="No record matched that address. Search the catalogue." action={{ href: "/", label: "Search" }} />,
+        404,
+      );
+    }
+    const labels = await loadCodeLabels(db);
+    const branches = await branchOptions(db);
+    const patron = c.get("patronId")
+      ? await db.get<{ preferred_name: string; first_name: string }>("select preferred_name, first_name from patrons where id = ?", [c.get("patronId")])
+      : null;
     return c.html(
       <RecordPage
         record={page.record}
@@ -395,6 +505,10 @@ export function createApp(db: Database, options: AppOptions = {}) {
         csrf={c.get("csrf")}
         staff={c.get("staffRole") != null}
         signedIn={c.get("patronId") != null}
+        signedInName={patron?.preferred_name || patron?.first_name || undefined}
+        branchLabels={labels.branches}
+        collectionLabels={labels.collections}
+        branches={branches}
       />,
     );
   });
@@ -403,7 +517,7 @@ export function createApp(db: Database, options: AppOptions = {}) {
     const row = await db.get<{ id: number }>("select id from records where koha_biblionumber = ?", [
       Number(c.req.param("id")),
     ]);
-    if (!row) return c.text("Record not found.", 404);
+    if (!row) return c.html(<ErrorPage title="Not found" message="No record matched that address. Search the catalogue." action={{ href: "/", label: "Search" }} />, 404);
     return c.redirect(`/records/${row.id}`);
   });
 
@@ -415,7 +529,7 @@ export function createApp(db: Database, options: AppOptions = {}) {
   app.get("/isbn/:isbn", async (c) => {
     const result = await searchRecords(db, c.req.param("isbn"), {});
     if (result.hits[0]) return c.redirect(`/records/${result.hits[0].id}`);
-    return c.text("No record for that ISBN.", 404);
+    return c.html(<ErrorPage title="Not found" message="No record for that ISBN." action={{ href: "/", label: "Search" }} />, 404);
   });
 
   app.post("/records/:id/holds", async (c) => {
@@ -430,20 +544,17 @@ export function createApp(db: Database, options: AppOptions = {}) {
       now: now(),
     });
     if (!result.ok) return c.html(<MessagePage title="Hold" message={result.message} />, 400);
-    return c.html(<MessagePage title="Hold" message={`Hold placed. Queue position ${result.position}.`} />);
+    return flashRedirect(c, `/records/${c.req.param("id")}`, `Reserved · you are ${result.position} in the queue.`);
   });
 
   app.get("/auth", (c) => {
     return c.html(
-      <Layout title="Sign in" csrf={c.get("csrf")}>
-        <h1>Sign in</h1>
-        {options.googleClientId ? <p><a href="/auth/google">Sign in with Google</a></p> : <p>Google sign-in is not configured yet. Use an emailed link.</p>}
-        <form method="post" action="/auth/email">
-          {csrfField(c.get("csrf"))}
-          <label>Email <input type="email" name="email" required /></label>
-          <button type="submit">Email me a link</button>
-        </form>
-      </Layout>,
+      <AuthPage
+        csrf={c.get("csrf")}
+        googleConfigured={Boolean(options.googleClientId)}
+        mailConfigured={false}
+        next={c.req.query("next") ?? ""}
+      />,
     );
   });
 
@@ -469,7 +580,12 @@ export function createApp(db: Database, options: AppOptions = {}) {
       "select email from login_tokens where token_hash = ? and used_at is null and expires_at > ?",
       [await sha256(c.req.param("token")), now().toISOString()],
     );
-    if (!row) return c.text("That link has expired.", 400);
+    if (!row) {
+      return c.html(
+        <ErrorPage title="Sign in" message="That link has expired." action={{ href: "/auth", label: "Sign in again" }} />,
+        400,
+      );
+    }
     await db.run("update login_tokens set used_at = ? where token_hash = ?", [now().toISOString(), await sha256(c.req.param("token"))]);
     const patron = await db.get<{ id: number }>("select id from patrons where lower(email) = ?", [row.email]);
     const staff = await db.get<{ role: string }>("select role from staff_users where email = ? and active = 1", [row.email]);
@@ -479,11 +595,18 @@ export function createApp(db: Database, options: AppOptions = {}) {
       "update sessions set email = ?, patron_id = ?, staff_role = ?, expires_at = ? where id_hash = ?",
       [row.email, patron?.id ?? null, staff?.role ?? null, expires.toISOString(), c.get("sessionHash")],
     );
+    const next = c.req.query("next");
+    if (next && next.startsWith("/")) return c.redirect(next);
     return c.redirect(staff ? "/staff" : "/account");
   });
 
   app.get("/auth/google", async (c) => {
-    if (!options.googleClientId) return c.text("Google sign-in is not configured.", 404);
+    if (!options.googleClientId) {
+      return c.html(
+        <ErrorPage title="Sign in" message="Google sign-in is not configured." action={{ href: "/auth", label: "Back" }} />,
+        404,
+      );
+    }
     const state = newToken();
     const verifier = newToken();
     await db.run("update sessions set oauth_state = ?, oauth_verifier = ? where id_hash = ?", [
@@ -508,7 +631,7 @@ export function createApp(db: Database, options: AppOptions = {}) {
       [c.get("sessionHash")],
     );
     if (!code || !pending?.oauth_state || !pending.oauth_verifier || !safeEqual(state, pending.oauth_state)) {
-      return c.text("That Google sign-in could not be confirmed. Start again from the sign-in page.", 400);
+      return c.html(<ErrorPage title="Sign in" message="That Google sign-in could not be confirmed. Start again from the sign-in page." action={{ href: "/auth", label: "Sign in" }} />, 400);
     }
     const redirectUri = new URL("/auth/google/callback", c.req.url).toString();
     const exchange = options.googleExchange ?? (options.googleClientId && options.googleClientSecret
@@ -521,7 +644,7 @@ export function createApp(db: Database, options: AppOptions = {}) {
       : null);
     const profile = exchange ? await exchange({ code, verifier: pending.oauth_verifier, redirectUri }) : null;
     await db.run("update sessions set oauth_state = null, oauth_verifier = null where id_hash = ?", [c.get("sessionHash")]);
-    if (!profile) return c.text("Google did not confirm that sign-in. Start again from the sign-in page.", 400);
+    if (!profile) return c.html(<ErrorPage title="Sign in" message="Google did not confirm that sign-in. Start again from the sign-in page." action={{ href: "/auth", label: "Sign in" }} />, 400);
     const signedIn = await linkGoogleProfile(db, profile, c.get("sessionHash"), now(), { bucket: options.bucket, fetch: options.fetch });
     if (signedIn === "register") {
       await db.run("update sessions set email = ? where id_hash = ?", [profile.email, c.get("sessionHash")]);
@@ -565,10 +688,20 @@ export function createApp(db: Database, options: AppOptions = {}) {
       const position = queuePosition(queue, hold.id);
       holds.push({ id: hold.id, title: hold.title, status: hold.status, position: position ? `position ${position}` : "" });
     }
-    const patron = await db.get<{ photo_key: string | null; preferred_name: string; phone: string; email: string; phone_circ_enabled: number; extra: string }>(
-      "select photo_key, preferred_name, phone, email, phone_circ_enabled, extra from patrons where id = ?",
+    const patron = await db.get<{
+      photo_key: string | null;
+      preferred_name: string;
+      phone: string;
+      email: string;
+      phone_circ_enabled: number;
+      extra: string;
+      card_number: string;
+      category: string;
+    }>(
+      "select photo_key, preferred_name, phone, email, phone_circ_enabled, extra, card_number, category from patrons where id = ?",
       [patronId],
     );
+    const branches = await branchOptions(db);
     return c.html(
       <AccountPage
         csrf={c.get("csrf")}
@@ -577,11 +710,20 @@ export function createApp(db: Database, options: AppOptions = {}) {
         loans={loans}
         history={history}
         holds={holds}
-        contact={{ preferred_name: patron?.preferred_name ?? "", phone: patron?.phone ?? "", email: patron?.email ?? "" }}
+        contact={{
+          preferred_name: patron?.preferred_name ?? "",
+          phone: patron?.phone ?? "",
+          email: patron?.email ?? "",
+          card_number: patron?.card_number ?? "",
+          category: patron?.category ?? "",
+        }}
         phoneCirc={patron?.phone_circ_enabled === 1}
         overdue={loans.filter((loan) => loan.due_at < now().toISOString()).length}
         openingHours={(await setting(db, "opening_hours")) ?? ""}
         returnBranch={jsonObject(patron?.extra).return_branch ?? ""}
+        branches={branches}
+        signedInName={patron?.preferred_name || undefined}
+        flash={takeFlash(c)}
       />,
     );
   });
@@ -596,11 +738,16 @@ export function createApp(db: Database, options: AppOptions = {}) {
 
   app.post("/app/checkout", async (c) => {
     const patronId = c.get("patronId");
-    if (patronId == null) return c.text("Sign in required.", 401);
+    if (patronId == null) {
+      return c.html(
+        <ErrorPage title="Sign in" message="Sign in required." action={{ href: "/auth?next=/app", label: "Sign in" }} />,
+        401,
+      );
+    }
     const barcode = z.string().min(1).parse(c.get("form").barcode);
     const result = await checkoutBarcode(db, { patronId, barcode, channel: "phone", actor: c.get("email"), now: now() });
     if (!result.ok) return c.html(<MessagePage title="Check out" message={result.message} />, 400);
-    return c.html(<MessagePage title="Check out" message={`Due ${result.dueAt.slice(0, 10)}.`} />);
+    return flashRedirect(c, "/account", `Due ${result.dueAt.slice(0, 10)}.`);
   });
 
   app.get("/account/photo", async (c) => {
@@ -613,6 +760,9 @@ export function createApp(db: Database, options: AppOptions = {}) {
   app.get("/staff", async (c) => {
     const pending = await db.get<{ n: number }>("select count(*) as n from patrons where status = 'pending'");
     const failed = await db.get<{ n: number }>("select count(*) as n from notices where status = 'failed'");
+    const onLoan = await db.get<{ n: number }>("select count(*) as n from loans where returned_at is null");
+    const overdue = await db.get<{ n: number }>("select count(*) as n from loans where returned_at is null and due_at < ?", [now().toISOString()]);
+    const holdsWaiting = await db.get<{ n: number }>("select count(*) as n from holds where status = 'waiting'");
     const since = new Date(now().getTime() - 7 * 86_400_000).toISOString();
     const revisions = await db.all<{ action: string; entity_type: string; at: string; actor: string }>(
       "select action, entity_type, at, actor from revisions where at >= ?",
@@ -620,11 +770,31 @@ export function createApp(db: Database, options: AppOptions = {}) {
     );
     const summary = weeklySummary(revisions.map((row) => ({ action: row.action, entityType: row.entity_type, at: row.at, actor: row.actor })), since);
     const mine = summary.find((row) => row.actor === c.get("email")) ?? summary[0];
+    const attention = [
+      (pending?.n ?? 0) > 0 ? { href: "/staff/patrons?status=pending", label: `${pending?.n} registration waiting` } : null,
+      (overdue?.n ?? 0) > 0 ? { href: "/staff/reports/overdues", label: `${overdue?.n} overdue` } : null,
+      (holdsWaiting?.n ?? 0) > 0 ? { href: "/staff/reports/holds", label: `${holdsWaiting?.n} hold waiting` } : null,
+      (failed?.n ?? 0) > 0 ? { href: "/staff/notices", label: `${failed?.n} notice failed` } : null,
+    ].filter(Boolean) as { href: string; label: string }[];
+    const staffBranch = await db.get<{ branch_code: string | null; name: string | null }>(
+      `select s.branch_code, b.name from staff_users s left join branches b on b.code = s.branch_code where s.email = ?`,
+      [c.get("email")],
+    );
     return c.html(
       <StaffHome
         csrf={c.get("csrf")}
-        pending={pending?.n ?? 0}
-        failed={failed?.n ?? 0}
+        path="/staff"
+        staffEmail={c.get("email")}
+        isAdmin={c.get("staffRole") === "admin"}
+        branchName={staffBranch?.name || undefined}
+        counts={{
+          onLoan: onLoan?.n ?? 0,
+          overdue: overdue?.n ?? 0,
+          holdsWaiting: holdsWaiting?.n ?? 0,
+          registrations: pending?.n ?? 0,
+          failedNotices: failed?.n ?? 0,
+        }}
+        attention={attention}
         summary={mine ? `${mine.actor}: ${mine.added} added, ${mine.edited} edited, ${mine.deleted} deleted this week` : ""}
       />,
     );
@@ -647,12 +817,56 @@ export function createApp(db: Database, options: AppOptions = {}) {
            where anonymised_at is null ${status ? "and status = 'pending'" : ""} order by surname, first_name limit 50`,
       query ? [like, like, like, like, query] : [],
     );
-    return c.html(<PatronListPage query={query} patrons={patrons} />);
+    const shell = staffShell(c, "/staff/patrons");
+    return c.html(
+      <PatronListPage
+        query={query}
+        patrons={patrons}
+        path={shell.path}
+        csrf={c.get("csrf")}
+        staffEmail={shell.staffEmail}
+      />,
+    );
+  });
+
+  app.get("/staff/patrons/suggest", async (c) => {
+    const q = (c.req.query("patron") ?? c.req.query("q") ?? "").trim();
+    if (q.length < 2) return c.html(<datalist id="patron-suggest" />);
+    const like = `%${q.toLowerCase()}%`;
+    const rows = await db.all<{ card_number: string; surname: string; first_name: string; preferred_name: string; email: string }>(
+      `select card_number, surname, first_name, preferred_name, email from patrons
+       where anonymised_at is null and (
+         lower(surname) like ? or lower(first_name) like ? or lower(preferred_name) like ?
+         or lower(email) like ? or card_number like ?
+       )
+       order by surname, first_name limit 8`,
+      [like, like, like, like, `%${q}%`],
+    );
+    return c.html(
+      <datalist id="patron-suggest">
+        {rows.map((row) => {
+          const name = row.preferred_name || [row.first_name, row.surname].filter(Boolean).join(" ") || row.email;
+          const label = `${name} · ${row.card_number}`;
+          return <option value={row.card_number}>{label}</option>;
+        })}
+      </datalist>,
+    );
   });
 
   app.get("/staff/patrons/new", async (c) => {
     const categories = await patronCategories(db);
-    return c.html(<PatronEditPage patron={emptyPatron(categories[0]?.code ?? "COMMUNITY")} categories={categories} loans={[]} csrf={c.get("csrf")} canAnonymise={false} />);
+    const shell = staffShell(c, "/staff/patrons");
+    return c.html(
+      <PatronEditPage
+        patron={emptyPatron(categories[0]?.code ?? "COMMUNITY")}
+        categories={categories}
+        loans={[]}
+        csrf={c.get("csrf")}
+        canAnonymise={false}
+        path={shell.path}
+        staffEmail={shell.staffEmail}
+      />,
+    );
   });
 
   app.post("/staff/patrons", async (c) => {
@@ -679,11 +893,27 @@ export function createApp(db: Database, options: AppOptions = {}) {
 
   app.get("/staff/patrons/:id", async (c) => {
     const patron = await loadPatron(db, Number(c.req.param("id")));
-    if (!patron) return c.text("Borrower not found.", 404);
+    if (!patron) {
+      return c.html(
+        <ErrorPage title="Borrower" message="Borrower not found." staff action={{ href: "/staff/patrons", label: "Borrowers" }} />,
+        404,
+      );
+    }
     const categories = await patronCategories(db);
     const loans = await patronLoans(db, patron.id);
     const open = loans.some((loan) => loan.returned_at == null);
-    return c.html(<PatronEditPage patron={patron} categories={categories} loans={loans} csrf={c.get("csrf")} canAnonymise={!open && patron.anonymised_at == null} />);
+    const shell = staffShell(c, "/staff/patrons");
+    return c.html(
+      <PatronEditPage
+        patron={patron}
+        categories={categories}
+        loans={loans}
+        csrf={c.get("csrf")}
+        canAnonymise={!open && patron.anonymised_at == null}
+        path={shell.path}
+        staffEmail={shell.staffEmail}
+      />,
+    );
   });
 
   app.post("/staff/patrons/:id", async (c) => {
@@ -695,6 +925,21 @@ export function createApp(db: Database, options: AppOptions = {}) {
       [fields.surname, fields.first_name, fields.preferred_name, fields.category, fields.email, fields.phone, fields.expiry || null, fields.staff_note, fields.restriction_note, fields.restricted_until || null, fields.phone_circ_enabled, id],
     );
     return c.redirect(`/staff/patrons/${id}`);
+  });
+
+  app.get("/staff/patrons/:id/anonymise/confirm", async (c) => {
+    const id = Number(c.req.param("id"));
+    return c.html(
+      <ConfirmPage
+        title="Anonymise borrower"
+        message="This removes the borrower’s name, email, phone and photo. It cannot be undone."
+        action={`/staff/patrons/${id}/anonymise`}
+        csrf={c.get("csrf")}
+        confirmLabel="Anonymise"
+        staff
+        path="/staff/patrons"
+      />,
+    );
   });
 
   app.post("/staff/patrons/:id/anonymise", async (c) => {
@@ -734,24 +979,28 @@ export function createApp(db: Database, options: AppOptions = {}) {
       }
     }
     return c.html(
-      <Layout title="Copy a record" staff csrf={c.get("csrf")}>
+      <Layout title="Copy a record" {...staffShell(c)}>
         <h1>Copy a record</h1>
         <p>An ISBN goes straight to a Library of Congress search.</p>
-        <form class="search" action="/staff/copy" method="get">
-          <input type="search" name="q" value={query} placeholder="ISBN or title" />
-          <button type="submit">Search Library of Congress</button>
+        <form class="stack" action="/staff/copy" method="get">
+          <label class="field">ISBN or title
+            <input class="medium" type="search" name="q" value={query} placeholder="ISBN or title" />
+          </label>
+          <button class="btn primary" type="submit">Search Library of Congress</button>
         </form>
-        {failure ? <p class="banner">{failure}</p> : null}
+        {failure ? <p class="banner" id="copy-error" role="alert">{failure}</p> : null}
         <ul class="hits">
           {hits.map((hit) => (
             <li>
               <span>{hit.title}</span>
               <span class="muted">{hit.author}</span>
-              <form method="post" action="/staff/copy">
+              <form class="stack" method="post" action="/staff/copy">
                 {csrfField(c.get("csrf"))}
                 <input type="hidden" name="marc" value={JSON.stringify(hit.marc)} />
-                <label>Overlay record <input name="record" placeholder="id" /></label>
-                <button type="submit">Import</button>
+                <label class="field">Overlay record
+                  <input class="short" name="record" placeholder="id" />
+                </label>
+                <button class="btn secondary" type="submit">Import</button>
               </form>
             </li>
           ))}
@@ -762,11 +1011,11 @@ export function createApp(db: Database, options: AppOptions = {}) {
 
   app.post("/staff/copy", async (c) => {
     const marc = parseMarc(c.get("form").marc ?? "");
-    if (!marc) return c.text("That form was not valid.", 400);
+    if (!marc) return c.html(<ErrorPage title="Form" message="That form was not valid." staff action={{ href: "/staff", label: "Staff home" }} />, 400);
     const recordId = Number(c.get("form").record || "0");
     if (recordId > 0) {
       const existing = await db.get<{ marc: string }>("select marc from records where id = ?", [recordId]);
-      if (!existing) return c.text("Record not found.", 404);
+      if (!existing) return c.html(<ErrorPage title="Not found" message="Record not found." staff action={{ href: "/staff", label: "Staff home" }} />, 404);
       const local = JSON.parse(existing.marc) as MarcRecord;
       await updateRecord(db, recordId, overlayMarc(local, marc), { now: now().toISOString(), actor: c.get("email"), source: "copy cataloguing" });
       return c.redirect(`/staff/records/${recordId}`);
@@ -776,7 +1025,7 @@ export function createApp(db: Database, options: AppOptions = {}) {
   });
 
   app.post("/staff/backup", async (c) => {
-    if (!options.bucket) return c.text("Backup storage is not configured.", 404);
+    if (!options.bucket) return c.html(<ErrorPage title="Backup" message="Backup storage is not configured." staff action={{ href: "/staff", label: "Staff home" }} />, 404);
     let payload: string;
     try {
       payload = await dumpDatabase(db);
@@ -786,37 +1035,71 @@ export function createApp(db: Database, options: AppOptions = {}) {
     }
     const key = `backups/${now().toISOString().replaceAll(":", "-")}.json`;
     await options.bucket.put(key, payload);
-    return c.html(<MessagePage title="Backup" message={`Saved ${key}.`} staff />);
+    return flashRedirect(c, "/staff", `Saved ${key}.`);
   });
 
-  app.get("/staff/checkout", (c) =>
-    c.html(
-      <Layout title="Check out" staff csrf={c.get("csrf")}>
-        <h1>Check out</h1>
-        <form method="post" action="/staff/checkout">
-          {csrfField(c.get("csrf"))}
-          <label>Borrower id <input name="patron" required /></label>
-          <label>Barcode <input name="barcode" required autofocus /></label>
-          <label>Override <input type="checkbox" name="override" value="1" /></label>
-          <label>Due date for a reference override <input name="due" placeholder="YYYY-MM-DD" /></label>
-          <label>Reason <input name="reason" /></label>
-          <button type="submit">Check out</button>
-        </form>
-      </Layout>,
-    ),
-  );
+  app.get("/staff/checkout", async (c) => {
+    return c.html(
+      <DeskCheckoutPage csrf={c.get("csrf")} path="/staff/checkout" staffEmail={c.get("email")} />,
+    );
+  });
 
   app.post("/staff/checkout", async (c) => {
     const form = c.get("form");
-    const patronId = await resolvePatron(db, form.patron ?? "");
-    if (patronId == null) {
-      return c.html(<MessagePage title="Check out" message="No single borrower matches that name, card, or email." staff />, 400);
+    const patronId = form.patron_id
+      ? Number(form.patron_id)
+      : await resolvePatron(db, form.patron ?? "");
+    if (patronId == null || Number.isNaN(patronId)) {
+      return c.html(
+        <DeskCheckoutPage
+          csrf={c.get("csrf")}
+          path="/staff/checkout"
+          staffEmail={c.get("email")}
+          error="No single borrower matches that name, card, or email."
+        />,
+        400,
+      );
+    }
+    const patron = await db.get<{ id: number; surname: string; first_name: string; preferred_name: string; card_number: string; category: string }>(
+      "select id, surname, first_name, preferred_name, card_number, category from patrons where id = ?",
+      [patronId],
+    );
+    const patronCard = patron
+      ? {
+          id: patron.id,
+          name: patron.preferred_name || [patron.first_name, patron.surname].filter(Boolean).join(" ") || patron.card_number,
+          card: patron.card_number,
+          category: patron.category,
+        }
+      : null;
+    if (!form.barcode) {
+      return c.html(
+        <DeskCheckoutPage
+          csrf={c.get("csrf")}
+          path="/staff/checkout"
+          staffEmail={c.get("email")}
+          patron={patronCard}
+        />,
+      );
     }
     const barcode = z.string().min(1).parse(form.barcode);
     const limited = await db.get<{ branch_code: string | null }>("select branch_code from staff_users where email = ?", [c.get("email")]);
-    const located = await db.get<{ current_branch: string }>("select current_branch from items where barcode = ?", [barcode]);
+    const located = await db.get<{ current_branch: string; title?: string }>(
+      `select i.current_branch, r.title from items i join records r on r.id = i.record_id where i.barcode = ?`,
+      [barcode],
+    );
     if (located && !staffMayUseBranch(limited?.branch_code ?? null, located.current_branch)) {
-      return c.html(<MessagePage title="Check out" message="This copy is at another branch." staff />, 400);
+      const body = (
+        <DeskCheckoutPage
+          csrf={c.get("csrf")}
+          path="/staff/checkout"
+          staffEmail={c.get("email")}
+          patron={patronCard}
+          error="This copy is at another branch."
+        />
+      );
+      if (c.req.header("HX-Request")) return c.html(<p class="error">This copy is at another branch.</p>, 400);
+      return c.html(body, 400);
     }
     const result = await checkoutBarcode(db, {
       patronId,
@@ -828,36 +1111,48 @@ export function createApp(db: Database, options: AppOptions = {}) {
       overrideDueAt: form.due ? `${form.due}T00:00:00.000Z` : null,
       overrideReason: form.reason ?? "",
     });
-    const tone = result.ok ? "banner" : "error";
-    const message = result.ok ? `Due ${result.dueAt.slice(0, 10)}.` : result.message;
+    const row = {
+      title: located?.title ?? barcode,
+      barcode,
+      dueAt: result.ok ? result.dueAt : "",
+      ok: result.ok,
+      message: result.ok ? undefined : result.message,
+    };
+    if (c.req.header("HX-Request")) {
+      return c.html(
+        <p class={result.ok ? "banner good" : "error"}>
+          {result.ok ? <>Lent <cite class="work">{row.title}</cite> · due {row.dueAt.slice(0, 10)}</> : result.message}
+        </p>,
+        result.ok ? 200 : 400,
+      );
+    }
     return c.html(
-      <Layout title="Check out" staff csrf={c.get("csrf")}>
-        <p class={tone}>{message}</p>
-        <form method="post" action="/staff/checkout">
-          {csrfField(c.get("csrf"))}
-          <input type="hidden" name="patron" value={String(patronId)} />
-          <label>Barcode <input name="barcode" required autofocus /></label>
-          <label>Override <input type="checkbox" name="override" value="1" /></label>
-          <button type="submit">Check out</button>
-        </form>
-      </Layout>,
+      <DeskCheckoutPage
+        csrf={c.get("csrf")}
+        path="/staff/checkout"
+        staffEmail={c.get("email")}
+        patron={patronCard}
+        rows={[row]}
+        error={result.ok ? undefined : result.message}
+        override={!result.ok}
+      />,
       result.ok ? 200 : 400,
     );
   });
 
-  app.get("/staff/checkin", (c) =>
-    c.html(
-      <Layout title="Check in" staff csrf={c.get("csrf")}>
-        <h1>Check in</h1>
-        <form method="post" action="/staff/checkin">
-          {csrfField(c.get("csrf"))}
-          <label>Branch <input name="branch" required /></label>
-          <label>Barcode <input name="barcode" required /></label>
-          <button type="submit">Check in</button>
-        </form>
-      </Layout>,
-    ),
-  );
+  app.get("/staff/checkin", async (c) => {
+    const branches = await branchOptions(db);
+    const remembered = getCookie(c, "checkin_branch") ?? branches[0]?.code ?? "";
+    return c.html(
+      <DeskCheckinPage
+        csrf={c.get("csrf")}
+        path="/staff/checkin"
+        staffEmail={c.get("email")}
+        branches={branches}
+        branch={remembered}
+      />,
+    );
+  });
 
   app.post("/staff/checkin", async (c) => {
     const form = c.get("form");
@@ -865,35 +1160,68 @@ export function createApp(db: Database, options: AppOptions = {}) {
     if (!staffMayUseBranch(limited?.branch_code ?? null, form.branch ?? "")) {
       return c.html(<MessagePage title="Check in" message="This session is limited to one branch." staff />, 400);
     }
+    const branch = z.string().min(1).max(20).parse(form.branch);
+    setCookie(c, "checkin_branch", branch, { path: "/", maxAge: 60 * 60 * 24 * 30, httpOnly: true });
     const result = await checkinBarcode(db, {
       barcode: z.string().min(1).parse(form.barcode),
-      branch: z.string().min(1).max(20).parse(form.branch),
+      branch,
       actor: c.get("email"),
       now: now(),
       channel: "desk",
     });
-    return c.html(<MessagePage title="Check in" message={result.ok ? result.message : result.message} staff />, result.ok ? 200 : 400);
+    const row = { barcode: form.barcode ?? "", message: result.message, ok: result.ok };
+    if (c.req.header("HX-Request")) {
+      return c.html(<p class={result.ok ? "banner good" : "error"}>{row.barcode}: {row.message}</p>, result.ok ? 200 : 400);
+    }
+    const branches = await branchOptions(db);
+    return c.html(
+      <DeskCheckinPage
+        csrf={c.get("csrf")}
+        path="/staff/checkin"
+        staffEmail={c.get("email")}
+        branches={branches}
+        branch={branch}
+        rows={[row]}
+      />,
+      result.ok ? 200 : 400,
+    );
   });
 
-  app.get("/staff/records/new", (c) =>
-    c.html(
-      <Layout title="New record" staff csrf={c.get("csrf")}>
+  app.get("/staff/records/new", async (c) => {
+    const branches = await branchOptions(db);
+    const itemTypes = await lookupOptions(db, "item_type");
+    return c.html(
+      <Layout title="New record" {...staffShell(c)}>
         <h1>New record</h1>
-        <form method="post" action="/staff/records">
+        <form class="stack" method="post" action="/staff/records">
           {csrfField(c.get("csrf"))}
-          <label>Title <input name="title" required /></label>
-          <label>Author <input name="author" /></label>
-          <label>ISBN <input name="isbn" /></label>
-          <label>LC class <input name="lcClass" /></label>
-          <label>Cutter <input name="lcCutter" /></label>
-          <label>Barcode <input name="barcode" required /></label>
-          <label>Home branch <input name="branch" required /></label>
-          <label>Item type <input name="itemType" value="BOOK" /></label>
-          <button type="submit">Save</button>
+          <label class="field">Title <span class="required-note">Required</span>
+            <input class="medium" name="title" required />
+          </label>
+          <label class="field">Author <input class="medium" name="author" /></label>
+          <label class="field">ISBN <input class="short" name="isbn" /></label>
+          <label class="field">LC class <input class="short" name="lcClass" /></label>
+          <label class="field">Cutter <input class="short" name="lcCutter" /></label>
+          <label class="field">Barcode <span class="required-note">Required</span>
+            <input class="short" name="barcode" required />
+          </label>
+          <label class="field">Home branch <span class="required-note">Required</span>
+            <select class="medium" name="branch" required>
+              {branches.map((option) => <option value={option.code}>{option.label}</option>)}
+            </select>
+          </label>
+          <label class="field">Item type
+            <select class="medium" name="itemType">
+              {(itemTypes.length ? itemTypes : [{ code: "BOOK", label: "Book" }]).map((option) => (
+                <option value={option.code} selected={option.code === "BOOK"}>{option.label}</option>
+              ))}
+            </select>
+          </label>
+          <button class="btn primary" type="submit">Save</button>
         </form>
       </Layout>,
-    ),
-  );
+    );
+  });
 
   app.post("/staff/records", async (c) => {
     const form = c.get("form");
@@ -935,63 +1263,121 @@ export function createApp(db: Database, options: AppOptions = {}) {
 
   app.get("/staff/records/:id", async (c) => {
     const page = await recordPage(db, Number(c.req.param("id")));
-    if (!page) return c.text("Record not found.", 404);
+    if (!page) {
+      return c.html(
+        <ErrorPage title="Not found" message="Record not found." staff action={{ href: "/staff", label: "Staff home" }} />,
+        404,
+      );
+    }
     const extracted = extractRecord(JSON.parse(page.record.marc) as MarcRecord);
     const barcodes = await db.all<{ barcode: string }>("select barcode from items");
     const nextBarcode = nextItemBarcode(barcodes.map((row) => row.barcode), now().getUTCFullYear());
+    const branches = await branchOptions(db);
+    const itemTypes = await lookupOptions(db, "item_type");
+    const collections = await lookupOptions(db, "collection");
     return c.html(
-      <Layout title={page.record.title} staff csrf={c.get("csrf")}>
-        <h1>{page.record.title}</h1>
+      <Layout title={page.record.title} {...staffShell(c, "/staff/records")}>
+        <h1 class="work">{page.record.title}</h1>
         {c.req.query("warning") ? <p class="banner">{c.req.query("warning")}</p> : null}
         <p>{page.record.author}</p>
         <p><a href={`/records/${page.record.id}`}>Catalogue page</a> · <a href={`/staff/records/${page.record.id}/history`}>History</a></p>
-        <form method="post" action={`/staff/records/${page.record.id}`}>
+        <form class="stack" method="post" action={`/staff/records/${page.record.id}`}>
           {csrfField(c.get("csrf"))}
-          <label>MARC <textarea name="marc" rows={12}>{marcToLines(JSON.parse(page.record.marc) as MarcRecord)}</textarea></label>
-          <button type="submit">Save record</button>
+          <label class="field">MARC
+            <textarea class="call marc-editor" name="marc" rows={16}>{marcToLines(JSON.parse(page.record.marc) as MarcRecord)}</textarea>
+          </label>
+          <div class="sticky-actions">
+            <button class="btn primary" type="submit">Save record</button>
+          </div>
         </form>
-        <form method="post" action={`/staff/records/${page.record.id}/cover`} enctype="multipart/form-data">
+        <form class="stack" method="post" action={`/staff/records/${page.record.id}/cover`} enctype="multipart/form-data">
           {csrfField(c.get("csrf"))}
-          <label>Cover image <input type="file" name="cover" accept="image/jpeg,image/png,image/webp,image/gif" /></label>
-          <button type="submit">Upload cover</button>
+          <label class="field">Cover image
+            <input type="file" name="cover" accept="image/jpeg,image/png,image/webp,image/gif" />
+          </label>
+          <button class="btn secondary" type="submit">Upload cover</button>
         </form>
-        <form method="post" action={`/staff/records/${page.record.id}/delete`}>
-          {csrfField(c.get("csrf"))}
-          <button type="submit">Delete record</button>
-        </form>
-        <h2>Copies</h2>
-        <ul>
-          {page.holdings.map((holding) => (
-            <li>
-              <span class="call">{holding.barcode}</span> {holding.callNumber} {holding.status.replaceAll("_", " ")}
-              <form method="post" action={`/staff/items/${holding.id}/delete`}>
-                {csrfField(c.get("csrf"))}
-                <button type="submit">Delete copy</button>
-              </form>
-            </li>
-          ))}
-        </ul>
-        <h2>Add a copy</h2>
+        <div class="danger-zone">
+          <a class="btn danger" href={`/staff/records/${page.record.id}/delete/confirm`}>Delete record</a>
+        </div>
+        <p class="label">Copies</p>
+        {page.holdings.length === 0 ? <p class="empty">No copies yet.</p> : (
+          <ul class="squares">
+            {page.holdings.map((holding) => (
+              <li>
+                <span class="call">{holding.barcode}</span> {holding.callNumber} {holding.status.replaceAll("_", " ")}
+                <a class="btn danger" href={`/staff/items/${holding.id}/delete/confirm`}>Delete copy</a>
+              </li>
+            ))}
+          </ul>
+        )}
+        <p class="label">Add a copy</p>
         <form class="stack" method="post" action={`/staff/records/${page.record.id}/items`}>
           {csrfField(c.get("csrf"))}
-          <label>Barcode <input name="barcode" value={nextBarcode} /></label>
-          <label>Call number <input name="callNumber" value={extracted.callNumber} /></label>
-          <label>Home branch <input name="branch" required /></label>
-          <label>Item type <input name="itemType" value="BOOK" /></label>
-          <label>Collection <input name="collection" /></label>
-          <label>Location <input name="location" /></label>
-          <label>Enumeration <input name="enumchron" /></label>
-          <label>Not for loan <input name="notForLoan" value="0" /></label>
-          <button type="submit">Add copy</button>
+          <label class="field">Barcode <input class="short" name="barcode" value={nextBarcode} /></label>
+          <label class="field">Call number <input class="short" name="callNumber" value={extracted.callNumber} /></label>
+          <label class="field">Home branch
+            <select class="medium" name="branch" required>
+              {branches.map((option) => <option value={option.code}>{option.label}</option>)}
+            </select>
+          </label>
+          <label class="field">Item type
+            <select class="medium" name="itemType">
+              {(itemTypes.length ? itemTypes : [{ code: "BOOK", label: "Book" }]).map((option) => (
+                <option value={option.code} selected={option.code === "BOOK"}>{option.label}</option>
+              ))}
+            </select>
+          </label>
+          <label class="field">Collection
+            <select class="medium" name="collection">
+              <option value="">—</option>
+              {collections.map((option) => <option value={option.code}>{option.label}</option>)}
+            </select>
+          </label>
+          <label class="field">Location <input class="short" name="location" /></label>
+          <label class="field">Enumeration <input class="short" name="enumchron" /></label>
+          <label class="field">Not for loan <input class="short" name="notForLoan" value="0" /></label>
+          <button class="btn primary" type="submit">Add copy</button>
         </form>
       </Layout>,
+    );
+  });
+
+  app.get("/staff/records/:id/delete/confirm", async (c) => {
+    const id = Number(c.req.param("id"));
+    return c.html(
+      <ConfirmPage
+        title="Delete record"
+        message="Delete this bibliographic record? Copies must be removed first."
+        action={`/staff/records/${id}/delete`}
+        csrf={c.get("csrf")}
+        confirmLabel="Delete record"
+        staff
+        path="/staff/records"
+      />,
+    );
+  });
+
+  app.get("/staff/items/:id/delete/confirm", async (c) => {
+    const id = Number(c.req.param("id"));
+    const item = await db.get<{ record_id: number; barcode: string }>("select record_id, barcode from items where id = ?", [id]);
+    return c.html(
+      <ConfirmPage
+        title="Delete copy"
+        message={`Delete copy ${item?.barcode ?? id}?`}
+        action={`/staff/items/${id}/delete`}
+        csrf={c.get("csrf")}
+        confirmLabel="Delete copy"
+        staff
+        path="/staff/records"
+      />,
     );
   });
 
   app.post("/staff/records/:id/items", async (c) => {
     const recordId = Number(c.req.param("id"));
     const record = await db.get<{ id: number }>("select id from records where id = ?", [recordId]);
-    if (!record) return c.text("Record not found.", 404);
+    if (!record) return c.html(<ErrorPage title="Not found" message="Record not found." staff action={{ href: "/staff", label: "Staff home" }} />, 404);
     const barcodes = await db.all<{ barcode: string }>("select barcode from items");
     const typed = (c.get("form").barcode ?? "").trim();
     const barcode = typed || nextItemBarcode(barcodes.map((row) => row.barcode), now().getUTCFullYear());
@@ -1015,7 +1401,7 @@ export function createApp(db: Database, options: AppOptions = {}) {
   app.post("/staff/records/:id", async (c) => {
     const id = Number(c.req.param("id"));
     const existing = await db.get<{ marc: string }>("select marc from records where id = ?", [id]);
-    if (!existing) return c.text("Record not found.", 404);
+    if (!existing) return c.html(<ErrorPage title="Not found" message="Record not found." staff action={{ href: "/staff", label: "Staff home" }} />, 404);
     const parsed = marcFromLines(c.get("form").marc ?? "");
     if (!parsed.ok) return c.html(<MessagePage title="Record" message={parsed.error} staff />, 400);
     const authorities = await db.all<{ id: number; heading: string; heading_norm: string }>("select id, heading, heading_norm from authorities");
@@ -1057,7 +1443,7 @@ export function createApp(db: Database, options: AppOptions = {}) {
     const open = await db.get<{ n: number }>("select count(*) as n from loans where item_id = ? and returned_at is null", [id]);
     if ((open?.n ?? 0) > 0) return c.html(<MessagePage title="Copy" message="A copy on loan cannot be deleted." staff />, 400);
     const item = await db.get<{ record_id: number; barcode: string }>("select record_id, barcode from items where id = ?", [id]);
-    if (!item) return c.text("Copy not found.", 404);
+    if (!item) return c.html(<ErrorPage title="Not found" message="Copy not found." staff action={{ href: "/staff", label: "Staff home" }} />, 404);
     await db.batch([
       revisionStatement("items", String(id), "delete", "staff edit", c.get("email"), now().toISOString(), item.barcode, ""),
       { sql: "delete from items where id = ?", params: [id] },
@@ -1072,7 +1458,7 @@ export function createApp(db: Database, options: AppOptions = {}) {
     if (!file || !["image/jpeg", "image/png", "image/webp", "image/gif"].includes(type) || file.bytes.byteLength === 0 || file.bytes.byteLength > 1_000_000) {
       return c.html(<MessagePage title="Cover" message="Choose a JPEG, PNG, WebP or GIF under 1 MB." staff />, 400);
     }
-    if (!options.bucket) return c.text("Cover storage is not configured.", 404);
+    if (!options.bucket) return c.html(<ErrorPage title="Cover" message="Cover storage is not configured." staff action={{ href: "/staff", label: "Staff home" }} />, 404);
     await options.bucket.put(coverRecordKey(id), file.bytes, { httpMetadata: { contentType: type } });
     return c.redirect(`/staff/records/${id}`);
   });
@@ -1106,21 +1492,25 @@ export function createApp(db: Database, options: AppOptions = {}) {
   app.get("/staff/authorities", async (c) => {
     const rows = await db.all<{ id: number; heading: string; type: string }>("select id, heading, type from authorities order by heading limit 100");
     return c.html(
-      <Layout title="Authorities" staff csrf={c.get("csrf")}>
+      <Layout title="Authorities" {...staffShell(c)}>
         <h1>Authorities</h1>
-        <form method="post" action="/staff/authorities">
+        <form class="stack" method="post" action="/staff/authorities">
           {csrfField(c.get("csrf"))}
-          <label>Heading <input name="heading" required /></label>
-          <label>Type
-            <select name="type">
+          <label class="field">Heading <span class="required-note">Required</span>
+            <input class="medium" name="heading" required />
+          </label>
+          <label class="field">Type
+            <select class="medium" name="type">
               <option value="personal">Personal name</option>
               <option value="corporate">Corporate name</option>
               <option value="subject">Subject</option>
             </select>
           </label>
-          <button type="submit">Add</button>
+          <button class="btn primary" type="submit">Add</button>
         </form>
-        <ul>{rows.map((row) => <li>{row.heading} <span class="muted">{row.type}</span></li>)}</ul>
+        {rows.length === 0 ? <p class="empty">No authorities yet.</p> : (
+          <ul class="squares">{rows.map((row) => <li>{row.heading} <span class="muted">{row.type}</span></li>)}</ul>
+        )}
       </Layout>,
     );
   });
@@ -1148,7 +1538,7 @@ export function createApp(db: Database, options: AppOptions = {}) {
       return c.text(csv, 200, { "content-type": "text/csv; charset=utf-8" });
     }
     return c.html(
-      <Layout title="Current loans" staff>
+      <Layout title="Current loans" {...staffShell(c)}>
         <h1>Current loans</h1>
         <p><a href="/staff/reports/loans?format=csv">Download CSV</a></p>
         <ul>{rows.map((row) => <li class="call">{row.barcode} due {row.due_at.slice(0, 10)}</li>)}</ul>
@@ -1161,7 +1551,7 @@ export function createApp(db: Database, options: AppOptions = {}) {
       "select id, barcode, home_branch, current_branch from items where home_branch != current_branch order by barcode",
     );
     return c.html(
-      <Layout title="Away from home" staff csrf={c.get("csrf")}>
+      <Layout title="Away from home" {...staffShell(c)}>
         <h1>Items away from home</h1>
         <ul>
           {rows.map((row) => (
@@ -1181,6 +1571,22 @@ export function createApp(db: Database, options: AppOptions = {}) {
   app.post("/staff/items/:id/home", async (c) => {
     await db.run("update items set current_branch = home_branch where id = ?", [Number(c.req.param("id"))]);
     return c.redirect("/staff/items/away");
+  });
+
+  app.get("/app-qr.svg", async (c) => {
+    const target = new URL("/app", c.req.url).toString();
+    const svg = bwipjs.toSVG({
+      bcid: "qrcode",
+      text: target,
+      scale: 3,
+      includetext: false,
+      backgroundcolor: "FFFFFF",
+      barcolor: "1A1A18",
+    });
+    return c.body(svg, 200, {
+      "content-type": "image/svg+xml; charset=utf-8",
+      "cache-control": "public, max-age=3600",
+    });
   });
 
   app.get("/manifest.webmanifest", async (c) => {
@@ -1216,13 +1622,13 @@ export function createApp(db: Database, options: AppOptions = {}) {
     const form = c.get("form");
     if (form.agree !== "1") return c.html(<MessagePage title="Register" message="Please agree to the library terms." />, 400);
     const email = z.string().email().parse(form.email).toLowerCase();
-    if (c.get("email") && c.get("email") !== email) return c.text("That form was not valid.", 400);
+    if (c.get("email") && c.get("email") !== email) return c.html(<ErrorPage title="Register" message="That form was not valid." action={{ href: "/register", label: "Back" }} />, 400);
     const surname = z.string().min(1).max(200).parse(form.surname);
     const firstName = z.string().max(200).parse(form.first_name ?? "");
     const phone = z.string().min(1).max(40).parse(form.phone);
     const category = z.string().min(1).max(20).parse(form.category);
     const known = await db.get<{ code: string }>("select code from lookups where kind = 'patron_category' and code = ?", [category]);
-    if (!known) return c.text("That form was not valid.", 400);
+    if (!known) return c.html(<ErrorPage title="Register" message="That category is not available." action={{ href: "/register", label: "Back" }} />, 400);
     const domains = ((await setting(db, "auto_approve_domains")) ?? "").split(",").filter(Boolean);
     const status = registrationIsApproved(email, domains) ? "active" : "pending";
     const cards = await db.all<{ card_number: string }>("select card_number from patrons");
@@ -1241,8 +1647,14 @@ export function createApp(db: Database, options: AppOptions = {}) {
     );
     const message = status === "active"
       ? "You can borrow."
-      : "Staff will approve this registration before you can borrow.";
-    return c.html(<MessagePage title="Register" message={message} />);
+      : "Thanks. Staff will approve your registration, usually within a working day. We’ll email you.";
+    return c.html(
+      <MessagePage
+        title="Register"
+        message={message}
+        action={{ href: status === "active" ? "/account" : "/", label: status === "active" ? "My account" : "Back to the catalogue" }}
+      />,
+    );
   });
 
   app.post("/auth/sign-out", async (c) => {
@@ -1289,21 +1701,25 @@ export function createApp(db: Database, options: AppOptions = {}) {
     if (ids.length > 0) {
       await db.batch(ids.map((id) => ({ sql: "update loans set patron_id = null where id = ?", params: [id] })));
     }
-    return c.html(<MessagePage title="History" message={years == null ? "Borrowing history is kept." : `Cleared ${ids.length} old loans.`} staff />);
+    return flashRedirect(c, "/staff", years == null ? "Borrowing history is kept." : `Cleared ${ids.length} old loans.`);
   });
 
   app.get("/staff/calendar", async (c) => {
     const days = await db.all<{ date: string; reason: string }>("select date, reason from closed_days order by date");
     return c.html(
-      <Layout title="Closed days" staff csrf={c.get("csrf")}>
+      <Layout title="Closed days" {...staffShell(c)}>
         <h1>Closed days</h1>
-        <form method="post" action="/staff/calendar">
+        <form class="stack" method="post" action="/staff/calendar">
           {csrfField(c.get("csrf"))}
-          <label>Date <input name="date" required placeholder="YYYY-MM-DD" /></label>
-          <label>Reason <input name="reason" /></label>
-          <button type="submit">Add</button>
+          <label class="field">Date <span class="required-note">Required</span>
+            <input class="short" type="date" name="date" required />
+          </label>
+          <label class="field">Reason
+            <input class="medium" name="reason" />
+          </label>
+          <button class="btn primary" type="submit">Add</button>
         </form>
-        <ul>{days.map((day) => <li>{day.date} {day.reason}</li>)}</ul>
+        {days.length === 0 ? <p class="empty">No closed days.</p> : <ul class="squares">{days.map((day) => <li>{day.date} {day.reason}</li>)}</ul>}
       </Layout>,
     );
   });
@@ -1320,20 +1736,33 @@ export function createApp(db: Database, options: AppOptions = {}) {
       "select id, patron_category, item_type, loan_days, renewals, max_loans from loan_rules order by id",
     );
     return c.html(
-      <Layout title="Loan rules" staff csrf={c.get("csrf")}>
+      <Layout title="Loan rules" {...staffShell(c, "/staff/rules")}>
         <h1>Loan rules</h1>
-        <ul>
-          {rules.map((rule) => (
-            <li>
-              {rule.patron_category} / {rule.item_type}: {rule.loan_days} days, {rule.renewals} renewals
-              <form method="post" action={`/staff/rules/${rule.id}`}>
-                {csrfField(c.get("csrf"))}
-                <label>Loan days <input name="loan_days" value={String(rule.loan_days)} /></label>
-                <button type="submit">Save</button>
-              </form>
-            </li>
-          ))}
-        </ul>
+        {rules.length === 0 ? <p class="empty">No loan rules yet.</p> : (
+          <table>
+            <thead>
+              <tr><th>Borrower category</th><th>Item type</th><th>Loan days</th><th>Renewals</th><th>Max loans</th><th></th></tr>
+            </thead>
+            <tbody>
+              {rules.map((rule) => (
+                <tr>
+                  <td>{rule.patron_category}</td>
+                  <td>{rule.item_type}</td>
+                  <td>
+                    <form method="post" action={`/staff/rules/${rule.id}`}>
+                      {csrfField(c.get("csrf"))}
+                      <input class="short" name="loan_days" value={String(rule.loan_days)} />
+                      <button class="btn secondary" type="submit">Save</button>
+                    </form>
+                  </td>
+                  <td>{rule.renewals}</td>
+                  <td>{rule.max_loans ?? "—"}</td>
+                  <td></td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
       </Layout>,
     );
   });
@@ -1347,16 +1776,24 @@ export function createApp(db: Database, options: AppOptions = {}) {
   app.get("/staff/branches", async (c) => {
     const branches = await db.all<{ code: string; name: string; address: string }>("select code, name, address from branches order by code");
     return c.html(
-      <Layout title="Branches" staff csrf={c.get("csrf")}>
+      <Layout title="Branches" {...staffShell(c)}>
         <h1>Branches</h1>
-        <form method="post" action="/staff/branches">
+        <form class="stack" method="post" action="/staff/branches">
           {csrfField(c.get("csrf"))}
-          <label>Code <input name="code" required maxlength={20} /></label>
-          <label>Name <input name="name" required /></label>
-          <label>Address <input name="address" /></label>
-          <button type="submit">Add</button>
+          <label class="field">Code <span class="required-note">Required</span>
+            <input class="short" name="code" required maxlength={20} />
+          </label>
+          <label class="field">Name <span class="required-note">Required</span>
+            <input class="medium" name="name" required />
+          </label>
+          <label class="field">Address
+            <input class="medium" name="address" />
+          </label>
+          <button class="btn primary" type="submit">Add</button>
         </form>
-        <ul>{branches.map((branch) => <li>{branch.code} {branch.name}</li>)}</ul>
+        {branches.length === 0 ? <p class="empty">No branches yet.</p> : (
+          <ul class="squares">{branches.map((branch) => <li><span class="call">{branch.code}</span> {branch.name}</li>)}</ul>
+        )}
       </Layout>,
     );
   });
@@ -1395,7 +1832,7 @@ export function createApp(db: Database, options: AppOptions = {}) {
       params,
     );
     return c.html(
-      <Layout title="Audit log" staff>
+      <Layout title="Audit log" {...staffShell(c)}>
         <h1>Audit log</h1>
         <ul>{rows.map((row) => <li>{row.at.slice(0, 16)} {row.actor_type} {row.action} {row.actor_id}</li>)}</ul>
       </Layout>,
@@ -1411,7 +1848,7 @@ export function createApp(db: Database, options: AppOptions = {}) {
       return c.text(["barcode,due_at", ...rows.map((row) => `${row.barcode},${row.due_at}`)].join("\n"), 200, { "content-type": "text/csv; charset=utf-8" });
     }
     return c.html(
-      <Layout title="Overdues" staff>
+      <Layout title="Overdues" {...staffShell(c)}>
         <h1>Overdues</h1>
         <p><a href="/staff/reports/overdues?format=csv">Download CSV</a></p>
         <ul>{rows.map((row) => <li class="call">{row.barcode} due {row.due_at.slice(0, 10)}</li>)}</ul>
@@ -1425,9 +1862,11 @@ export function createApp(db: Database, options: AppOptions = {}) {
        where h.status in ('queued', 'waiting') order by h.placed_at`,
     );
     return c.html(
-      <Layout title="Holds" staff>
+      <Layout title="Holds" {...staffShell(c)} flash={takeFlash(c)}>
         <h1>Holds</h1>
-        <ul>{rows.map((row) => <li>{row.title} {row.status}</li>)}</ul>
+        {rows.length === 0 ? <p class="empty">No holds waiting.</p> : (
+          <ul class="squares">{rows.map((row) => <li>{row.title} · {row.status}</li>)}</ul>
+        )}
       </Layout>,
     );
   });
@@ -1435,7 +1874,7 @@ export function createApp(db: Database, options: AppOptions = {}) {
   app.get("/staff/notices", async (c) => {
     const messages = await previewNotices(db, now());
     return c.html(
-      <Layout title="Notices" staff>
+      <Layout title="Notices" {...staffShell(c)}>
         <h1>Notice preview</h1>
         <p>These are the notices the daily run would send. Mail is not sent from this page.</p>
         <ul>{messages.map((message) => <li>{message.subject}: {message.text}</li>)}</ul>
@@ -1470,11 +1909,13 @@ export function createApp(db: Database, options: AppOptions = {}) {
       ? `${toLabelHtml(resolveTemplate(spineTemplate(), data))}${toLabelHtml(resolveTemplate(ownershipTemplate(), data))}`
       : "";
     return c.html(
-      <Layout title="Labels" staff>
+      <Layout title="Labels" {...staffShell(c)}>
         <h1>Labels</h1>
-        <form method="get" action="/staff/labels">
-          <label>Barcode <input name="barcode" value={barcode} /></label>
-          <button type="submit">Preview</button>
+        <form class="stack" method="get" action="/staff/labels">
+          <label class="field">Barcode
+            <input class="short" name="barcode" value={barcode} />
+          </label>
+          <button class="btn primary" type="submit">Preview</button>
         </form>
         {html ? <div class="labels" dangerouslySetInnerHTML={{ __html: html }} /> : null}
         {item ? <p><a href={`/staff/labels.zpl?barcode=${encodeURIComponent(item.barcode)}`}>Download .zpl</a></p> : null}
@@ -1489,7 +1930,7 @@ export function createApp(db: Database, options: AppOptions = {}) {
        from items i join records r on r.id = i.record_id where i.barcode = ?`,
       [barcode],
     );
-    if (!item) return c.text("That barcode is not in the catalogue.", 404);
+    if (!item) return c.html(<ErrorPage title="Labels" message="That barcode is not in the catalogue." staff action={{ href: "/staff/labels", label: "Back" }} />, 404);
     const library = await identity(db);
     const data = {
       libraryShortName: library.shortName,
@@ -1506,13 +1947,18 @@ export function createApp(db: Database, options: AppOptions = {}) {
 
   app.get("/staff/items/lost", (c) =>
     c.html(
-      <Layout title="Lost" staff csrf={c.get("csrf")}>
+      <Layout title="Lost" {...staffShell(c)} flash={takeFlash(c)}>
         <h1>Mark lost or found</h1>
-        <form method="post" action="/staff/items/lost">
+        <form class="stack" method="post" action="/staff/items/lost">
           {csrfField(c.get("csrf"))}
-          <label>Barcode <input name="barcode" required /></label>
-          <label>Lost <input type="checkbox" name="lost" value="1" checked /></label>
-          <button type="submit">Save</button>
+          <label class="field">Barcode <span class="required-note">Required</span>
+            <input class="short" name="barcode" required />
+          </label>
+          <label class="field inline-check">
+            <input type="checkbox" name="lost" value="1" checked />
+            Mark as lost
+          </label>
+          <button class="btn primary" type="submit">Save</button>
         </form>
       </Layout>,
     ),
@@ -1525,24 +1971,41 @@ export function createApp(db: Database, options: AppOptions = {}) {
       actor: c.get("email"),
       now: now(),
     });
-    return c.html(<MessagePage title="Lost" message={result.ok ? "Saved." : result.message} staff />, result.ok ? 200 : 400);
+    if (!result.ok) return c.html(<MessagePage title="Lost" message={result.message} staff />, 400);
+    return flashRedirect(c, "/staff/items/lost", "Saved.");
   });
 
-  app.get("/app", (c) =>
-    c.html(
-      <Layout title="App" csrf={c.get("csrf")} app>
-        <h1>Borrow with the app</h1>
-        <p><a href="/auth">Sign in</a></p>
-        <p>On iPhone or iPad, use Share, then Add to Home Screen. On Android, install the app from the browser menu.</p>
-        <script src="/pwa.js" />
-      </Layout>,
-    ),
-  );
+  app.get("/app", async (c) => {
+    const patronId = c.get("patronId");
+    const loans = patronId == null
+      ? []
+      : await db.all<{ id: number; title: string; due_at: string; barcode: string }>(
+          `select l.id, r.title, l.due_at, i.barcode
+           from loans l join items i on i.id = l.item_id join records r on r.id = i.record_id
+           where l.patron_id = ? and l.returned_at is null order by l.due_at`,
+          [patronId],
+        );
+    const patron = patronId == null
+      ? null
+      : await db.get<{ preferred_name: string; first_name: string }>(
+          "select preferred_name, first_name from patrons where id = ?",
+          [patronId],
+        );
+    return c.html(
+      <AppHomePage
+        csrf={c.get("csrf")}
+        signedIn={patronId != null}
+        signedInName={patron?.preferred_name || patron?.first_name || undefined}
+        loans={loans}
+      />,
+    );
+  });
 
   app.get("/staff/stocktake", async (c) => {
     const since = c.req.query("since") ?? "";
     const branch = c.req.query("branch") ?? "";
     const reference = c.req.query("reference") === "1";
+    const branches = await branchOptions(db);
     const rows = since
       ? await db.all<{ barcode: string; call_number: string }>(
           `select barcode, call_number from items
@@ -1554,20 +2017,35 @@ export function createApp(db: Database, options: AppOptions = {}) {
         )
       : [];
     return c.html(
-      <Layout title="Stocktake" staff csrf={c.get("csrf")}>
+      <Layout title="Stocktake" {...staffShell(c, "/staff/stocktake")}>
         <h1>Stocktake</h1>
-        <form method="post" action="/staff/stocktake">
+        <form class="stack" method="post" action="/staff/stocktake">
           {csrfField(c.get("csrf"))}
-          <label>Barcode <input name="barcode" required autofocus /></label>
-          <button type="submit">Seen</button>
+          <label class="field">Barcode <span class="required-note">Required</span>
+            <input class="short" name="barcode" required autofocus />
+          </label>
+          <button class="btn primary" type="submit">Seen</button>
         </form>
-        <form method="get" action="/staff/stocktake">
-          <label>Not seen since <input name="since" value={since} placeholder="YYYY-MM-DD" /></label>
-          <label>Branch <input name="branch" value={branch} /></label>
-          <label>Reference only <input type="checkbox" name="reference" value="1" checked={reference} /></label>
-          <button type="submit">List</button>
+        <form class="stack" method="get" action="/staff/stocktake">
+          <label class="field">Not seen since
+            <input class="short" type="date" name="since" value={since} />
+          </label>
+          <label class="field">Branch
+            <select class="medium" name="branch">
+              <option value="">Any</option>
+              {branches.map((option) => (
+                <option value={option.code} selected={option.code === branch}>{option.label}</option>
+              ))}
+            </select>
+          </label>
+          <label class="field inline-check">
+            <input type="checkbox" name="reference" value="1" checked={reference} />
+            Reference only
+          </label>
+          <button class="btn secondary" type="submit">List</button>
         </form>
-        <ul>{rows.map((row) => <li class="call">{row.barcode} {row.call_number}</li>)}</ul>
+        {rows.length === 0 && since ? <p class="empty">Nothing unmatched.</p> : null}
+        <ul class="squares">{rows.map((row) => <li class="call">{row.barcode} {row.call_number}</li>)}</ul>
       </Layout>,
     );
   });
@@ -1583,26 +2061,40 @@ export function createApp(db: Database, options: AppOptions = {}) {
   app.get("/kiosk", async (c) => {
     const query = c.req.query("q") ?? "";
     const result = query ? await searchRecords(db, query, {}) : { hits: [], facets: [] };
+    const rows = [
+      ["Q", "W", "E", "R", "T", "Y", "U", "I", "O", "P"],
+      ["A", "S", "D", "F", "G", "H", "J", "K", "L"],
+      ["Z", "X", "C", "V", "B", "N", "M"],
+    ];
     return c.html(
-      <Layout title="Catalogue" kiosk>
-        <p>Borrow with the app. People without a smartphone, or not set up for phone check-out, can borrow at the desk.</p>
-        <p><a href="/app">Open the app</a></p>
+      <Layout title="Catalogue" kiosk kicker="Kiosk">
+        <p><strong>Borrow with your phone</strong>: scan the code on the book.</p>
+        <p><img src="/app-qr.svg" width="120" height="120" alt="QR code for the phone app" /></p>
+        <p><a class="btn primary" href="/app">Open the app</a></p>
+        <p><strong>No phone?</strong> Ask at the desk.</p>
         <form class="search" action="/kiosk" method="get" role="search">
+          <label class="visually-hidden" for="kiosk-q">Search</label>
           <input id="kiosk-q" type="search" name="q" value={query} placeholder="Search" />
-          <button type="submit">Search</button>
+          <button class="btn primary" type="submit">Search</button>
         </form>
-        <p class="keys">
-          {"ABCDEFGHIJKLMNOPQRSTUVWXYZ ".split("").map((key) => (
-            <button type="button" data-key={key === " " ? " " : key}>{key === " " ? "space" : key}</button>
-          ))}
-          <button type="button" data-key="back">delete</button>
-        </p>
+        <div class="keys" aria-label="Keyboard">
+          {rows.flatMap((row, index) =>
+            row.map((key) => <button type="button" data-key={key}>{key}</button>).concat(
+              index === 2
+                ? [
+                    <button type="button" data-key=" ">space</button>,
+                    <button type="button" data-key="back">delete</button>,
+                  ]
+                : [],
+            ),
+          )}
+        </div>
         <script src="/kiosk.js" />
         <ul class="hits">
           {result.hits.map((hit) => (
             <li>
-              <a href={`/kiosk/records/${hit.id}`}>{hit.title}</a>
-              <span class="call">{hit.callNumber}</span>
+              <a class="title" href={`/kiosk/records/${hit.id}`}>{hit.title}</a>
+              <span class="call">Find it on the shelf at {hit.callNumber}</span>
             </li>
           ))}
         </ul>
@@ -1620,12 +2112,13 @@ export function createApp(db: Database, options: AppOptions = {}) {
       actor: c.get("email"),
       now: now(),
     });
-    return c.html(<MessagePage title="Hold" message={result.ok ? `Queue position ${result.position}.` : result.message} staff />, result.ok ? 200 : 400);
+    if (!result.ok) return c.html(<MessagePage title="Hold" message={result.message} staff />, 400);
+    return flashRedirect(c, "/staff/reports/holds", `Hold placed · queue position ${result.position}.`);
   });
 
   app.get("/kiosk/records/:id", async (c) => {
     const page = await recordPage(db, Number(c.req.param("id")));
-    if (!page) return c.text("Record not found.", 404);
+    if (!page) return c.html(<ErrorPage title="Not found" message="No record matched." action={{ href: "/kiosk", label: "Search" }} />, 404);
     return c.html(
       <Layout title={page.record.title} kiosk>
         <h1>{page.record.title}</h1>
@@ -1649,9 +2142,17 @@ export function createApp(db: Database, options: AppOptions = {}) {
   registerFinish(app as unknown as Parameters<typeof registerFinish>[0], db, now, { fetch: options.fetch, secureCookies: options.secureCookies });
 
   app.onError((error, c) => {
-    if (error instanceof z.ZodError) return c.text("That form was not valid.", 400);
+    if (error instanceof z.ZodError) {
+      return c.html(
+        <ErrorPage title="Form" message="That form was not valid." action={{ href: c.req.path, label: "Back" }} />,
+        400,
+      );
+    }
     console.error(error);
-    return c.text("Something went wrong.", 500);
+    return c.html(
+      <ErrorPage title="Error" message="Something went wrong." action={{ href: "/", label: "Home" }} />,
+      500,
+    );
   });
 
   return app;

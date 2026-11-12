@@ -1,0 +1,90 @@
+/** UX-30: persistent staff side pane. */
+
+export type StaffNavProps = {
+  path?: string;
+  isAdmin?: boolean;
+};
+
+const desk = [
+  { href: "/staff/checkout", label: "Check out" },
+  { href: "/staff/checkin", label: "Check in" },
+  { href: "/staff/holds", label: "Holds" },
+  { href: "/staff/patrons", label: "Borrowers" },
+  { href: "/staff/patrons?status=pending", label: "Registrations to approve", match: "/staff/patrons" },
+];
+
+const catalogue = [
+  { href: "/staff/records/new", label: "Add a record" },
+  { href: "/staff/copy", label: "Copy a record" },
+  { href: "/staff/call-numbers", label: "Needs a call number" },
+  { href: "/staff/authorities", label: "Authorities" },
+  { href: "/staff/topics", label: "Topics" },
+  { href: "/staff/lists", label: "Lists" },
+  { href: "/staff/labels", label: "Labels" },
+  { href: "/staff/stocktake", label: "Stocktake" },
+  { href: "/staff/changes", label: "Catalogue changes" },
+];
+
+const reports = [
+  { href: "/staff/reports/loans", label: "Current loans" },
+  { href: "/staff/reports/overdues", label: "Overdues" },
+  { href: "/staff/items/away", label: "Items away from home" },
+  { href: "/staff/items/lost", label: "Lost and found" },
+  { href: "/staff/reports", label: "Reports" },
+  { href: "/staff/analytics", label: "Analytics" },
+  { href: "/staff/audit", label: "Audit log" },
+];
+
+const setup = [
+  { href: "/staff/rules", label: "Loan rules" },
+  { href: "/staff/calendar", label: "Closed days" },
+  { href: "/staff/branches", label: "Branches" },
+  { href: "/staff/settings", label: "Settings" },
+  { href: "/staff/users", label: "Staff and kiosks" },
+  { href: "/staff/notices/template", label: "Notice template" },
+  { href: "/staff/notices", label: "Notice preview" },
+  { href: "/staff/koha", label: "Koha consumers" },
+];
+
+function current(path: string | undefined, href: string, match?: string) {
+  if (!path) return false;
+  const target = match ?? href.split("?")[0]!;
+  if (href.includes("?")) return path === href || path.startsWith(href.split("?")[0]!);
+  if (target === "/staff") return path === "/staff";
+  return path === target || path.startsWith(`${target}/`);
+}
+
+function Group(props: { title: string; open?: boolean; items: { href: string; label: string; match?: string }[]; path?: string }) {
+  return (
+    <details class="fold" open={props.open ?? true}>
+      <summary>{props.title}</summary>
+      <nav aria-label={props.title}>
+        {props.items.map((item) => (
+          <a href={item.href} aria-current={current(props.path, item.href, item.match) ? "page" : undefined}>
+            {item.label}
+          </a>
+        ))}
+      </nav>
+    </details>
+  );
+}
+
+export function StaffPane(props: StaffNavProps) {
+  const path = props.path ?? "";
+  return (
+    <aside class="pane staff-nav" aria-label="Staff">
+      <form class="stack" action="/staff/search" method="get" role="search">
+        <label class="field" for="staff-q">
+          Find
+          <input id="staff-q" class="short" type="search" name="q" placeholder="Barcode, card, name, ISBN" />
+        </label>
+        <button class="btn secondary" type="submit">Search</button>
+      </form>
+      <p><a href="/staff" aria-current={path === "/staff" ? "page" : undefined}>Desk home</a></p>
+      <Group title="Desk" items={desk} path={path} />
+      <Group title="Catalogue" items={catalogue} path={path} />
+      <Group title="Reports" items={reports} path={path} />
+      {props.isAdmin ? <Group title="Setup" items={setup} path={path} /> : null}
+    </aside>
+  );
+}

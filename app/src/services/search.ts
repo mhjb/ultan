@@ -8,6 +8,9 @@ export type SearchHit = {
   author: string;
   pubYear: string;
   callNumber: string;
+  itemType?: string;
+  availability?: string;
+  availabilityKind?: "good" | "warning" | "critical";
 };
 
 export type Facet = { name: string; value: string; count: number };
@@ -31,7 +34,7 @@ export async function searchRecords(
            from items i join records r on r.id = i.record_id where i.barcode = ?`,
           [parsed.value],
         );
-    return { hits: hit ? [hit] : [], parsed, facets: [] };
+    return { hits: hit ? [await withAvailability(db, hit)] : [], parsed, facets: [] };
   }
   const where: string[] = [];
   const params: (string | number | null)[] = [];
@@ -85,9 +88,102 @@ export async function searchRecords(
     ${where.length ? `where ${where.join(" and ")}` : ""}
     order by ${order}
     limit 50`;
-  const hits = await db.all<SearchHit>(sql, params);
+  const rawHits = await db.all<SearchHit>(sql, params);
+  const hits = await Promise.all(rawHits.map((hit) => withAvailability(db, hit)));
   const facets = await facetsFor(db, from, where, params);
   return { hits, parsed, facets };
+}
+
+async function withAvailability(db: Database, hit: SearchHit): Promise<SearchHit> {
+  const items = await db.all<{
+    id: number;
+    current_branch: string;
+    location: string;
+    item_type: string;
+    not_for_loan: number;
+    lost: number;
+    withdrawn: number;
+    damaged: number;
+  }>("select id, current_branch, location, item_type, not_for_loan, lost, withdrawn, damaged from items where record_id = ? order by id", [hit.id]);
+  if (items.length === 0) {
+    return { ...hit, availability: "No copies", availabilityKind: "warning" };
+  }
+  const types = [...new Set(items.map((item) => item.item_type))];
+  const itemType = types.length === 1 ? types[0] : undefined;
+  for (const item of items) {
+    const loan = await db.get<{ due_at: string }>(
+      "select due_at from loans where item_id = ? and returned_at is null",
+      [item.id],
+    );
+    const waiting = await db.get<{ patron_id: number }>(
+      "select patron_id from holds where item_id = ? and status = 'waiting'",
+      [item.id],
+    );
+    const type = await db.get<{ not_for_loan: number }>(
+      "select not_for_loan from lookups where kind = 'item_type' and code = ?",
+      [item.item_type],
+    );
+    const status = itemStatus(
+      {
+        barcode: String(item.id),
+        notForLoan: item.not_for_loan,
+        itemTypeNotForLoan: (type?.not_for_loan ?? 0) !== 0,
+        lost: item.lost !== 0,
+        withdrawn: item.withdrawn !== 0,
+        damaged: item.damaged !== 0,
+      },
+      loan ? { dueAt: loan.due_at } : null,
+      waiting ? { patronId: waiting.patron_id } : null,
+    );
+    if (status.name === "available") {
+      const branch = await db.get<{ name: string }>("select name from branches where code = ?", [item.current_branch]);
+      const where = item.location || branch?.name || item.current_branch;
+      return {
+        ...hit,
+        itemType,
+        availability: where ? `Available · ${where}` : "Available",
+        availabilityKind: "good",
+      };
+    }
+  }
+  const first = items[0]!;
+  const loan = await db.get<{ due_at: string }>(
+    "select due_at from loans where item_id = ? and returned_at is null",
+    [first.id],
+  );
+  const type = await db.get<{ not_for_loan: number }>(
+    "select not_for_loan from lookups where kind = 'item_type' and code = ?",
+    [first.item_type],
+  );
+  const status = itemStatus(
+    {
+      barcode: String(first.id),
+      notForLoan: first.not_for_loan,
+      itemTypeNotForLoan: (type?.not_for_loan ?? 0) !== 0,
+      lost: first.lost !== 0,
+      withdrawn: first.withdrawn !== 0,
+      damaged: first.damaged !== 0,
+    },
+    loan ? { dueAt: loan.due_at } : null,
+    null,
+  );
+  if (status.name === "not_for_loan") {
+    return { ...hit, itemType, availability: "Reference only", availabilityKind: "warning" };
+  }
+  if (status.name === "on_loan" && status.until) {
+    return {
+      ...hit,
+      itemType,
+      availability: `On loan · due ${status.until.slice(0, 10)}`,
+      availabilityKind: "critical",
+    };
+  }
+  return {
+    ...hit,
+    itemType,
+    availability: status.name.replaceAll("_", " "),
+    availabilityKind: "critical",
+  };
 }
 
 async function facetsFor(db: Database, from: string, where: string[], params: (string | number | null)[]): Promise<Facet[]> {

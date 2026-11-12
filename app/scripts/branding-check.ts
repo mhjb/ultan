@@ -46,7 +46,7 @@ if (existsSync(houseTokens)) {
   const allowed = new Set(
     [...tokensText.matchAll(/"(?:\$value|tint)":\s*"(#[0-9A-Fa-f]{3,8})"/g)].map((match) => match[1]!.toUpperCase()),
   );
-  for (const name of ["house-tokens.css", "site.css"]) {
+  for (const name of ["house-tokens.css", "site.css", "house-components.css"]) {
     const path = join(root, "app", "public", name);
     if (!existsSync(path)) continue;
     const text = readFileSync(path, "utf8");

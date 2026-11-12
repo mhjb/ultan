@@ -7,6 +7,7 @@ const repoRoot = join(appRoot, "..");
 const tokensPath = join(repoRoot, "..", "house-style", "tokens.json");
 const outPath = join(appRoot, "public", "house-tokens.css");
 const sitePath = join(appRoot, "public", "site.css");
+const componentsPath = join(appRoot, "public", "house-components.css");
 
 type TokenNode = { $value?: string; $type?: string; [key: string]: unknown };
 
@@ -75,7 +76,7 @@ const css = `${lines.join("\n")}\n`;
 writeFileSync(outPath, css);
 
 const allowed = new Set([...colors.values()].map((value) => value.toUpperCase()));
-const cssFiles = [outPath, sitePath].filter((path) => existsSync(path));
+const cssFiles = [outPath, sitePath, componentsPath].filter((path) => existsSync(path));
 const bad: string[] = [];
 for (const file of cssFiles) {
   const text = readFileSync(file, "utf8");

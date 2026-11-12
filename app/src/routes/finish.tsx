@@ -32,7 +32,9 @@ import { normaliseHeading, subfields, tagOf, type MarcRecord } from "../domain/m
 import { checkinBarcode } from "../services/circulation.ts";
 import { searchNameAuthorities } from "../services/sru.ts";
 import { csrfField, Layout } from "../web/layout.tsx";
-import { MessagePage } from "../web/pages.tsx";
+import { ErrorPage, MessagePage } from "../web/pages.tsx";
+import { flashRedirect, takeFlash } from "../web/flash.ts";
+import { staffShell } from "../web/staff-context.ts";
 
 type Vars = {
   csrf: string;
@@ -68,27 +70,38 @@ export function registerFinish(
   now: () => Date,
   options: { fetch?: typeof fetch; secureCookies?: boolean } = {},
 ): void {
-  app.get("/search", (c) =>
-    c.html(
-      <Layout title="Advanced search" staff={c.get("staffRole") != null}>
+  app.get("/search", async (c) => {
+    const { LC_CLASSES } = await import("../web/lc-classes.ts");
+    const classCounts = await db.all<{ letter: string; n: number }>(
+      `select substr(lc_class, 1, 1) as letter, count(*) as n from records where lc_class != '' group by substr(lc_class, 1, 1)`,
+    );
+    const countMap = new Map(classCounts.map((row) => [row.letter, row.n]));
+    return c.html(
+      <Layout title="Advanced search" staff={c.get("staffRole") != null} csrf={c.get("csrf")} flash={takeFlash(c)} kicker="Catalogue">
         <h1>Advanced search</h1>
-        <form action="/" method="get">
-          <label>Title <input name="ti" /></label>
-          <label>Author <input name="au" /></label>
-          <label>Subject <input name="su" /></label>
-          <label>ISBN <input name="isbn" /></label>
-          <label>Call number <input name="cn" /></label>
-          <button type="submit">Search</button>
+        <form class="stack" action="/" method="get">
+          <label class="field">Title <input class="medium" name="ti" /></label>
+          <label class="field">Author <input class="medium" name="au" /></label>
+          <label class="field">Subject <input class="medium" name="su" /></label>
+          <label class="field">ISBN <input class="short" name="isbn" /></label>
+          <label class="field">Call number <input class="short" name="cn" /></label>
+          <button class="btn primary" type="submit">Search</button>
+          <a href="/search">Clear</a>
         </form>
-        <h2>Browse by class</h2>
-        <p>
-          {"ABCDEFGHJKLMNPQRSTUVZ".split("").map((letter) => (
-            <a href={`/?lcc=${letter}`}> {letter}</a>
+        <p class="label">Browse by class</p>
+        <ul class="browse-classes">
+          {LC_CLASSES.map((row) => (
+            <li>
+              <a href={row.letter === "B" ? "/browse/B" : `/?lcc=${row.letter}`}>
+                <span>{row.letter} · {row.name}</span>
+                <span class="count">{countMap.get(row.letter) ?? 0}</span>
+              </a>
+            </li>
           ))}
-        </p>
+        </ul>
       </Layout>,
-    ),
-  );
+    );
+  });
 
   app.get("/records/:id/citation.ris", async (c) => citationFile(c, db, "ris"));
   app.get("/records/:id/citation.bib", async (c) => citationFile(c, db, "bib"));
@@ -138,9 +151,9 @@ export function registerFinish(
 
   app.post("/account/push", async (c) => {
     const patronId = c.get("patronId");
-    if (patronId == null) return c.text("Sign in required.", 401);
+    if (patronId == null) return c.html(<ErrorPage title="Sign in" message="Sign in required." action={{ href: "/auth", label: "Sign in" }} />, 401);
     const parsed = pushSubscriptionSchema.safeParse(c.get("form"));
-    if (!parsed.success) return c.text("That form was not valid.", 400);
+    if (!parsed.success) return c.html(<ErrorPage title="Form" message="That form was not valid." action={{ href: "/account", label: "Back" }} />, 400);
     await db.run(
       "insert into push_subscriptions (patron_id, endpoint, keys, user_agent, created_at) values (?, ?, ?, ?, ?)",
       [patronId, parsed.data.endpoint, JSON.stringify({ p256dh: parsed.data.p256dh, auth: parsed.data.auth }), "", now().toISOString()],
@@ -150,7 +163,7 @@ export function registerFinish(
 
   app.post("/app/checkin", async (c) => {
     const patronId = c.get("patronId");
-    if (patronId == null) return c.text("Sign in required.", 401);
+    if (patronId == null) return c.html(<ErrorPage title="Sign in" message="Sign in required." action={{ href: "/auth", label: "Sign in" }} />, 401);
     const patron = await db.get<{ extra: string }>("select extra from patrons where id = ?", [patronId]);
     const last = jsonField(patron?.extra, "return_branch");
     const choice = phoneReturnBranch(c.get("form").branch ?? "", last);
@@ -167,19 +180,19 @@ export function registerFinish(
     if (!result.ok) return c.html(<MessagePage title="Return" message={result.message} />, 400);
     await db.run("update patrons set extra = json_set(extra, '$.return_branch', ?) where id = ?", [choice.branch, patronId]);
     const message = result.holdFor ? `${result.message} ${holdReadyText(choice.branch)}` : result.message;
-    return c.html(<MessagePage title="Return" message={message} />);
+    return flashRedirect(c, "/account", message);
   });
 
   app.post("/app/use", async (c) => {
     const patronId = c.get("patronId");
-    if (patronId == null) return c.text("Sign in required.", 401);
+    if (patronId == null) return c.html(<ErrorPage title="Sign in" message="Sign in required." action={{ href: "/auth", label: "Sign in" }} />, 401);
     const item = await db.get<{ id: number }>("select id from items where barcode = ?", [z.string().min(1).parse(c.get("form").barcode)]);
     if (!item) return c.html(<MessagePage title="In library" message="That barcode is not in the catalogue." />, 400);
     await db.batch([
       { sql: "insert into local_uses (item_id, at, actor_type) values (?, ?, 'patron phone')", params: [item.id, now().toISOString()] },
       { sql: "insert into audit_log (at, actor_type, actor_id, action, item_id, patron_id, details) values (?, 'patron phone', ?, 'local-use', ?, ?, '{}')", params: [now().toISOString(), c.get("email"), item.id, patronId] },
     ]);
-    return c.html(<MessagePage title="In library" message="Use recorded." />);
+    return flashRedirect(c, "/account", "Use recorded.");
   });
 
   app.get("/kiosk/claim", async (c) => {
@@ -187,7 +200,7 @@ export function registerFinish(
     const row = token
       ? await db.get<{ id: number }>("select id from kiosk_devices where token_hash = ? and revoked_at is null", [await sha256(token)])
       : undefined;
-    if (!row) return c.text("This kiosk link is not valid.", 400);
+    if (!row) return c.html(<ErrorPage title="Kiosk" message="This kiosk link is not valid." action={{ href: "/", label: "Home" }} />, 400);
     setCookie(c, "kiosk", token, { httpOnly: true, sameSite: "Lax", path: "/", secure: options.secureCookies ?? false, maxAge: 60 * 60 * 24 * 365 });
     return c.redirect("/kiosk");
   });
@@ -199,7 +212,7 @@ export function registerFinish(
       [id],
     );
     return c.html(
-      <Layout title="History" staff csrf={c.get("csrf")}>
+      <Layout title="History" {...staffShell(c)}>
         <h1>History</h1>
         <ul>
           {rows.map((row) => {
@@ -227,7 +240,7 @@ export function registerFinish(
       "select before from revisions where id = ? and entity_type = 'records' and entity_id = ?",
       [Number(c.get("form").revision), String(id)],
     );
-    if (!revision?.before) return c.text("That version has no earlier record.", 400);
+    if (!revision?.before) return c.html(<ErrorPage title="History" message="That version has no earlier record." staff action={{ href: "/staff", label: "Staff home" }} />, 400);
     await updateRecord(db, id, parseMarc(revision.before), { now: now().toISOString(), actor: c.get("email"), source: "restore" });
     return c.redirect(`/staff/records/${id}/history`);
   });
@@ -236,29 +249,76 @@ export function registerFinish(
   app.get("/staff/changes.csv", async (c) => changesPage(c, db, true));
 
   app.get("/staff/call-numbers", async (c) => {
-    const rows = await db.all<{ id: number; record_id: number; barcode: string }>(
-      `select id, record_id, barcode from items
-       where trim(call_number) = ''
-       order by barcode limit 100`,
+    const page = Math.max(1, Number(c.req.query("page") ?? "1") || 1);
+    const pageSize = 50;
+    const total = await db.get<{ n: number }>(
+      `select count(*) as n from items where trim(call_number) = ''`,
+    );
+    const rows = await db.all<{ id: number; record_id: number; barcode: string; title: string }>(
+      `select i.id, i.record_id, i.barcode, r.title
+       from items i join records r on r.id = i.record_id
+       where trim(i.call_number) = ''
+       order by i.barcode limit ? offset ?`,
+      [pageSize, (page - 1) * pageSize],
     );
     return c.html(
-      <Layout title="Needs an LC call number" staff>
+      <Layout title="Needs an LC call number" {...staffShell(c, "/staff/call-numbers")}>
         <h1>Needs an LC call number</h1>
-        <ul>
-          {rows.map((row) => (
-            <li>
-              <a href={`/staff/records/${row.record_id}`}>{row.barcode}</a>
-            </li>
-          ))}
-        </ul>
+        <p class="muted">{total?.n ?? 0} copies</p>
+        {(rows.length === 0) ? <p class="empty">Every copy has a call number.</p> : (
+          <table>
+            <thead>
+              <tr><th>Barcode</th><th>Title</th><th>Call number</th></tr>
+            </thead>
+            <tbody>
+              {rows.map((row) => (
+                <tr>
+                  <td class="call"><a href={`/staff/records/${row.record_id}`}>{row.barcode}</a></td>
+                  <td><cite class="work">{row.title}</cite></td>
+                  <td>
+                    <form
+                      hx-post={`/staff/items/${row.id}/call-number`}
+                      hx-target="closest tr"
+                      hx-swap="outerHTML"
+                    >
+                      {csrfField(c.get("csrf"))}
+                      <input class="short" name="call_number" required />
+                      <button class="btn secondary" type="submit">Save</button>
+                    </form>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
+        {page > 1 ? <p><a href={`/staff/call-numbers?page=${page - 1}`}>Previous</a></p> : null}
+        {(total?.n ?? 0) > page * pageSize ? <p><a href={`/staff/call-numbers?page=${page + 1}`}>Next</a></p> : null}
       </Layout>,
     );
+  });
+
+  app.post("/staff/items/:id/call-number", async (c) => {
+    const id = Number(c.req.param("id"));
+    const callNumber = z.string().min(1).max(80).parse(c.get("form").call_number);
+    await db.run("update items set call_number = ?, call_number_sort = ? where id = ?", [callNumber, callNumber, id]);
+    if (c.req.header("HX-Request")) return c.html(<tr><td colspan={3} class="muted">Saved {callNumber}</td></tr>);
+    return c.redirect("/staff/call-numbers");
+  });
+
+  app.get("/staff/search", async (c) => {
+    const q = (c.req.query("q") ?? "").trim();
+    if (!q) return c.redirect("/staff");
+    const byBarcode = await db.get<{ record_id: number }>("select record_id from items where barcode = ?", [q]);
+    if (byBarcode) return c.redirect(`/staff/records/${byBarcode.record_id}`);
+    const byCard = await db.get<{ id: number }>("select id from patrons where card_number = ?", [q]);
+    if (byCard) return c.redirect(`/staff/patrons/${byCard.id}`);
+    return c.redirect(`/?q=${encodeURIComponent(q)}`);
   });
 
   app.post("/staff/items/batch", async (c) => {
     const collection = z.string().max(40).parse(c.get("form").collection ?? "");
     const barcodes = (c.get("form").barcodes ?? "").split(/\s+/).map((barcode) => barcode.trim()).filter(Boolean);
-    if (!collection || barcodes.length === 0) return c.text("That form was not valid.", 400);
+    if (!collection || barcodes.length === 0) return c.html(<ErrorPage title="Batch edit" message="That form was not valid." staff action={{ href: "/staff", label: "Staff home" }} />, 400);
     const batch = newToken();
     let changed = 0;
     for (const barcode of barcodes) {
@@ -270,13 +330,13 @@ export function registerFinish(
       ]);
       changed += 1;
     }
-    return c.html(<MessagePage title="Batch edit" message={`Updated ${changed} copies.`} staff />);
+    return flashRedirect(c, "/staff", `Updated ${changed} copies.`);
   });
 
   app.post("/staff/authorities/merge", async (c) => {
     const winner = Number(c.get("form").winner);
     const loser = Number(c.get("form").loser);
-    if (!winner || !loser || winner === loser) return c.text("That form was not valid.", 400);
+    if (!winner || !loser || winner === loser) return c.html(<ErrorPage title="Merge" message="That form was not valid." staff action={{ href: "/staff", label: "Staff home" }} />, 400);
     const links = await db.all<{ record_id: number; marc: string }>(
       `select distinct r.id as record_id, r.marc from record_authorities a join records r on r.id = a.record_id where a.authority_id = ?`,
       [loser],
@@ -326,11 +386,13 @@ export function registerFinish(
       }
     }
     return c.html(
-      <Layout title="Import a heading" staff csrf={c.get("csrf")}>
+      <Layout title="Import a heading" {...staffShell(c)}>
         <h1>Name Authority File</h1>
-        <form action="/staff/authorities/import" method="get">
-          <input type="search" name="q" value={query} />
-          <button type="submit">Search</button>
+        <form class="stack" action="/staff/authorities/import" method="get">
+          <label class="field">Name
+            <input class="medium" type="search" name="q" value={query} />
+          </label>
+          <button class="btn primary" type="submit">Search</button>
         </form>
         {failure ? <p class="banner">{failure}</p> : null}
         <ul>
@@ -361,26 +423,39 @@ export function registerFinish(
     );
     const dupes = nearDuplicateGroups(rows);
     return c.html(
-      <Layout title="Topics" staff csrf={c.get("csrf")}>
+      <Layout title="Topics" {...staffShell(c)}>
         <h1>Topics</h1>
-        <p>$2 {vocabularyCode("lcsh") || "lcsh"} is the default. Local topics use $2 {vocabularyCode("local")}.</p>
-        <form method="post" action="/staff/topics/backfill">{csrfField(c.get("csrf"))}<button type="submit">Queue records with no subjects</button></form>
-        <h2>Review</h2>
-        <ul>
-          {queue.map((row) => (
-            <li>
-              Record {row.record_id}: {row.heading} ({row.source})
-              <form method="post" action={`/staff/topics/${row.id}/approve`}>
-                {csrfField(c.get("csrf"))}
-                <input name="heading" value={row.heading === "Needs a subject" ? "" : row.heading} />
-                <button type="submit">Approve</button>
-              </form>
-            </li>
-          ))}
-        </ul>
-        <h2>Usage</h2>
-        <ul>{rows.map((row) => <li><a href={`/topics/${encodeURIComponent(row.heading)}`}>{row.heading}</a> ({row.n})</li>)}</ul>
-        {dupes.length > 0 ? <p>Near duplicates: {dupes.map((group) => group.headingNorm).join(", ")}</p> : null}
+        <p class="muted">
+          New subjects use Library of Congress Subject Headings (LCSH, $2 {vocabularyCode("lcsh") || "lcsh"}).
+          Subjects you invent are marked as local ($2 {vocabularyCode("local") || "local"}).
+        </p>
+        <form class="stack" method="post" action="/staff/topics/backfill">
+          {csrfField(c.get("csrf"))}
+          <p class="field-hint">Queues up to 50 catalogue records that have no subject headings, so you can assign one.</p>
+          <button class="btn secondary" type="submit">Queue records with no subjects</button>
+        </form>
+        <p class="label">Review</p>
+        {queue.length === 0 ? <p class="empty">Nothing waiting for review.</p> : (
+          <ul class="squares">
+            {queue.map((row) => (
+              <li>
+                Record {row.record_id}: {row.heading} ({row.source})
+                <form class="stack" method="post" action={`/staff/topics/${row.id}/approve`}>
+                  {csrfField(c.get("csrf"))}
+                  <label class="field">Heading
+                    <input class="medium" name="heading" value={row.heading === "Needs a subject" ? "" : row.heading} />
+                  </label>
+                  <button class="btn primary" type="submit">Approve</button>
+                </form>
+              </li>
+            ))}
+          </ul>
+        )}
+        <p class="label">Usage</p>
+        {rows.length === 0 ? <p class="empty">No topics yet.</p> : (
+          <ul class="squares">{rows.map((row) => <li><a href={`/topics/${encodeURIComponent(row.heading)}`}>{row.heading}</a> ({row.n})</li>)}</ul>
+        )}
+        {dupes.length > 0 ? <p class="muted">Near duplicates: {dupes.map((group) => group.headingNorm).join(", ")}</p> : null}
       </Layout>,
     );
   });
@@ -403,14 +478,14 @@ export function registerFinish(
       "select id, record_id, source, status from topic_suggestions where id = ?",
       [Number(c.req.param("id"))],
     );
-    if (!row) return c.text("Suggestion not found.", 404);
+    if (!row) return c.html(<ErrorPage title="Topics" message="Suggestion not found." staff action={{ href: "/staff/topics", label: "Topics" }} />, 404);
     const heading = z.string().min(1).max(300).parse(c.get("form").heading);
     const auto = (await setting(db, "auto_lc_subjects")) === "1";
     if (!suggestionMayApply({ status: "approved", source: row.source, autoLc: auto }) && row.status !== "pending") {
-      return c.text("That suggestion is closed.", 400);
+      return c.html(<ErrorPage title="Topics" message="That suggestion is closed." staff action={{ href: "/staff/topics", label: "Topics" }} />, 400);
     }
     const existing = await db.get<{ marc: string }>("select marc from records where id = ?", [row.record_id]);
-    if (!existing) return c.text("Record not found.", 404);
+    if (!existing) return c.html(<ErrorPage title="Not found" message="Record not found." staff action={{ href: "/staff", label: "Staff home" }} />, 404);
     const marc = parseMarc(existing.marc);
     marc.fields.push({ "650": { ind1: " ", ind2: "0", subfields: [{ a: heading }, ...(vocabularyCode("local") && c.get("form").local === "1" ? [{ "2": "local" }] : [])] } });
     await updateRecord(db, row.record_id, marc, { now: now().toISOString(), actor: c.get("email"), source: "staff edit" });
@@ -442,10 +517,18 @@ export function registerFinish(
   app.get("/staff/lists", async (c) => {
     const lists = await db.all<{ id: number; name: string }>("select id, name from lists order by name");
     return c.html(
-      <Layout title="Lists" staff csrf={c.get("csrf")}>
+      <Layout title="Lists" {...staffShell(c)}>
         <h1>Lists</h1>
-        <form method="post" action="/staff/lists">{csrfField(c.get("csrf"))}<label>Name <input name="name" required /></label><button type="submit">Create</button></form>
-        <ul>{lists.map((list) => <li><a href={`/staff/lists/${list.id}`}>{list.name}</a></li>)}</ul>
+        <form class="stack" method="post" action="/staff/lists">
+          {csrfField(c.get("csrf"))}
+          <label class="field">Name <span class="required-note">Required</span>
+            <input class="medium" name="name" required />
+          </label>
+          <button class="btn primary" type="submit">Create</button>
+        </form>
+        {lists.length === 0 ? <p class="empty">No lists yet.</p> : (
+          <ul class="squares">{lists.map((list) => <li><a href={`/staff/lists/${list.id}`}>{list.name}</a></li>)}</ul>
+        )}
       </Layout>,
     );
   });
@@ -458,13 +541,13 @@ export function registerFinish(
   app.get("/staff/lists/:id", async (c) => {
     const id = Number(c.req.param("id"));
     const list = await db.get<{ name: string }>("select name from lists where id = ?", [id]);
-    if (!list) return c.text("List not found.", 404);
+    if (!list) return c.html(<ErrorPage title="Lists" message="List not found." staff action={{ href: "/staff/lists", label: "Lists" }} />, 404);
     const records = await db.all<{ id: number; title: string }>(
       `select r.id, r.title from list_entries e join records r on r.id = e.record_id where e.list_id = ? order by e.position, r.title_sort`,
       [id],
     );
     return c.html(
-      <Layout title={list.name} staff csrf={c.get("csrf")}>
+      <Layout title={list.name} {...staffShell(c)}>
         <h1>{list.name}</h1>
         <form method="post" action={`/staff/lists/${id}`}>
           {csrfField(c.get("csrf"))}
@@ -487,6 +570,10 @@ export function registerFinish(
     const branch = c.req.query("branch") ?? "";
     const branchSql = branch ? " and i.home_branch = ?" : "";
     const params = branch ? [branch] : [];
+    const { branchOptions, loadCodeLabels } = await import("../services/lookups.ts");
+    const { displayCode } = await import("../web/labels.ts");
+    const branches = await branchOptions(db);
+    const labels = await loadCodeLabels(db);
     const counts = await db.all<{ item_type: string; n: number }>(
       `select item_type, count(*) as n from items i where 1 = 1${branchSql} group by item_type`,
       params,
@@ -503,15 +590,32 @@ export function registerFinish(
       return c.text(["item_type,count", ...counts.map((row) => `${row.item_type},${row.n}`)].join("\n"), 200, { "content-type": "text/csv; charset=utf-8" });
     }
     return c.html(
-      <Layout title="Reports" staff>
+      <Layout title="Reports" {...staffShell(c, "/staff/reports")}>
         <h1>Reports</h1>
-        <form method="get"><label>Branch <input name="branch" value={branch} /></label><button type="submit">Filter</button></form>
-        <p><a href={`/staff/reports?format=csv${branch ? `&branch=${encodeURIComponent(branch)}` : ""}`}>Download counts</a></p>
-        <ul>{counts.map((row) => <li>{row.item_type}: {row.n}</li>)}</ul>
-        <h2>Loans per month</h2>
-        <ul>{months.map((row) => <li>{row.month}: {row.n}</li>)}</ul>
-        <h2>Expiring soon</h2>
-        <ul>{expiring.map((row) => <li class="call">{row.card_number} {row.expiry}</li>)}</ul>
+        <form class="stack" method="get">
+          <label class="field">Branch
+            <select class="medium" name="branch">
+              <option value="">All branches</option>
+              {branches.map((option) => (
+                <option value={option.code} selected={option.code === branch}>{option.label}</option>
+              ))}
+            </select>
+          </label>
+          <button class="btn secondary" type="submit">Filter</button>
+        </form>
+        <p><a class="btn secondary" href={`/staff/reports?format=csv${branch ? `&branch=${encodeURIComponent(branch)}` : ""}`}>Download counts</a></p>
+        <p class="label">Copies by type</p>
+        {counts.length === 0 ? <p class="empty">No copies yet.</p> : (
+          <ul class="squares">{counts.map((row) => <li>{displayCode(row.item_type, labels.itemTypes)}: {row.n}</li>)}</ul>
+        )}
+        <p class="label">Loans per month</p>
+        {months.length === 0 ? <p class="empty">No loans yet.</p> : (
+          <ul class="squares">{months.map((row) => <li>{row.month}: {row.n}</li>)}</ul>
+        )}
+        <p class="label">Expiring soon</p>
+        {expiring.length === 0 ? <p class="empty">No cards expiring in the next 30 days.</p> : (
+          <ul class="squares">{expiring.map((row) => <li class="call">{row.card_number} {row.expiry}</li>)}</ul>
+        )}
       </Layout>,
     );
   });
@@ -564,44 +668,86 @@ export function registerFinish(
     ].join("\n");
     if (c.req.query("format") === "csv") return c.text(body, 200, { "content-type": "text/csv; charset=utf-8" });
     return c.html(
-      <Layout title="Analytics" staff>
+      <Layout title="Analytics" {...staffShell(c, "/staff/analytics")}>
         <h1>Analytics</h1>
-        <p><a href="/staff/analytics?format=csv">Download CSV</a></p>
-        <h2>Searches</h2>
-        <ul>{searches.map((row) => <li>{row.label} ({row.count})</li>)}</ul>
-        <h2>No results</h2>
-        <ul>{zeros.map((row) => <li>{row.label} ({row.count})</li>)}</ul>
-        <h2>Loans by channel</h2>
-        <ul>{channels.map((row) => <li>{row.channel}: {row.n}</li>)}</ul>
+        <p><a class="btn secondary" href="/staff/analytics?format=csv">Download CSV</a></p>
+        <p class="label">Searches</p>
+        {searches.length === 0 ? <p class="empty">No searches recorded yet.</p> : (
+          <ul class="squares">{searches.map((row) => <li>{row.label} ({row.count})</li>)}</ul>
+        )}
+        <p class="label">No results</p>
+        {zeros.length === 0 ? <p class="empty">No zero-result searches yet.</p> : (
+          <ul class="squares">{zeros.map((row) => <li>{row.label} ({row.count})</li>)}</ul>
+        )}
+        <p class="label">Loans by channel</p>
+        {channels.length === 0 ? <p class="empty">No loans yet.</p> : (
+          <ul class="squares">{channels.map((row) => <li>{row.channel}: {row.n}</li>)}</ul>
+        )}
       </Layout>,
     );
   });
 
   app.get("/staff/settings", async (c) => {
     const rows = await db.all<{ key: string; value: string }>("select key, value from settings order by key");
+    const values = Object.fromEntries(rows.map((row) => [row.key, row.value]));
+    const labels: Record<string, string> = {
+      library_name: "Library name",
+      library_short_name: "Short name",
+      contact_email: "Contact email",
+      library_address: "Address",
+      opening_hours: "Opening hours",
+      timezone: "Time zone",
+      card_prefix: "Card number prefix",
+      due_soon_days: "Days before due for a reminder",
+      overdue_days: "Days overdue before a notice",
+      auto_approve_domains: "Auto-approve email domains",
+      retention_years: "Years to keep history",
+      analytics_token: "Analytics token",
+      phone_circ_open: "Phone circulation open",
+      auto_lc_subjects: "Auto LC subjects",
+      copy_sources: "Copy sources",
+    };
     return c.html(
-      <Layout title="Settings" staff csrf={c.get("csrf")}>
+      <Layout title="Settings" {...staffShell(c, "/staff/settings")} flash={takeFlash(c)}>
         <h1>Settings</h1>
-        <form method="post" action="/staff/settings">
+        <form class="stack" method="post" action="/staff/settings">
           {csrfField(c.get("csrf"))}
-          <label>Key <input name="key" required /></label>
-          <label>Value <input name="value" /></label>
-          <button type="submit">Save</button>
+          {SETTING_KEYS.map((key) => (
+            <label class="field">
+              {labels[key] ?? key}
+              <input class="medium" name={key} value={values[key] ?? ""} />
+            </label>
+          ))}
+          <button class="btn primary" type="submit">Save</button>
         </form>
-        <ul>{rows.map((row) => <li>{row.key}: {row.value}</li>)}</ul>
       </Layout>,
     );
   });
 
   app.post("/staff/settings", async (c) => {
-    const key = z.string().min(1).max(40).parse(c.get("form").key);
-    if (settingIsSecret(key) || !(SETTING_KEYS as readonly string[]).includes(key)) {
-      return c.text("That setting is not editable here.", 400);
+    const form = c.get("form");
+    if (form.key) {
+      const key = z.string().min(1).max(40).parse(form.key);
+      if (settingIsSecret(key) || !(SETTING_KEYS as readonly string[]).includes(key)) {
+        return c.html(<MessagePage title="Settings" message="That setting is not editable here." staff />, 400);
+      }
+      const value = z.string().max(2000).parse(form.value ?? "");
+      if (key === "analytics_token" && value && !analyticsToken(value)) {
+        return c.html(<MessagePage title="Settings" message="That token is not valid." staff />, 400);
+      }
+      await db.run("insert into settings (key, value) values (?, ?) on conflict(key) do update set value = excluded.value", [key, value]);
+      return c.redirect("/staff/settings");
     }
-    const value = z.string().max(2000).parse(c.get("form").value ?? "");
-    if (key === "analytics_token" && value && !analyticsToken(value)) return c.text("That token is not valid.", 400);
-    await db.run("insert into settings (key, value) values (?, ?) on conflict(key) do update set value = excluded.value", [key, value]);
-    return c.redirect("/staff/settings");
+    for (const key of SETTING_KEYS) {
+      if (!(key in form)) continue;
+      if (settingIsSecret(key)) continue;
+      const value = z.string().max(2000).parse(form[key] ?? "");
+      if (key === "analytics_token" && value && !analyticsToken(value)) {
+        return c.html(<MessagePage title="Settings" message="That token is not valid." staff />, 400);
+      }
+      await db.run("insert into settings (key, value) values (?, ?) on conflict(key) do update set value = excluded.value", [key, value]);
+    }
+    return flashRedirect(c, "/staff/settings", "Settings saved.");
   });
 
   app.get("/staff/users", async (c) => {
@@ -609,42 +755,70 @@ export function registerFinish(
       "select email, role, branch_code, active from staff_users order by email",
     );
     const devices = await db.all<{ id: number; name: string; revoked_at: string | null }>("select id, name, revoked_at from kiosk_devices order by id");
+    const { branchOptions } = await import("../services/lookups.ts");
+    const branches = await branchOptions(db);
     return c.html(
-      <Layout title="Staff" staff csrf={c.get("csrf")}>
+      <Layout title="Staff and kiosks" {...staffShell(c, "/staff/users")}>
         <h1>Staff accounts</h1>
-        <form method="post" action="/staff/users">
+        <form class="stack" method="post" action="/staff/users">
           {csrfField(c.get("csrf"))}
-          <label>Email <input type="email" name="email" required /></label>
-          <label>Role <select name="role"><option>staff</option><option>admin</option></select></label>
-          <label>Branch limit <input name="branch" /></label>
-          <button type="submit">Save</button>
+          <label class="field">Email <span class="required-note">Required</span>
+            <input class="medium" type="email" name="email" required />
+          </label>
+          <label class="field">Role
+            <select class="short" name="role">
+              <option value="staff">Staff</option>
+              <option value="admin">Admin</option>
+            </select>
+          </label>
+          <label class="field">Branch limit
+            <select class="medium" name="branch">
+              <option value="">All branches</option>
+              {branches.map((option) => <option value={option.code}>{option.label}</option>)}
+            </select>
+          </label>
+          <button class="btn primary" type="submit">Save</button>
         </form>
-        <ul>{rows.map((row) => <li>{row.email} {row.role} {row.branch_code ?? "all branches"} {row.active ? "" : "(inactive)"}</li>)}</ul>
-        <h2>Kiosks</h2>
-        <form method="post" action="/staff/kiosks">
+        {rows.length === 0 ? <p class="empty">No staff accounts yet.</p> : (
+          <ul class="squares">{rows.map((row) => <li>{row.email} {row.role} {row.branch_code ?? "all branches"} {row.active ? "" : "(inactive)"}</li>)}</ul>
+        )}
+        <p class="label">Kiosks</p>
+        <form class="stack" method="post" action="/staff/kiosks">
           {csrfField(c.get("csrf"))}
-          <label>Name <input name="name" required /></label>
-          <label>Branch <input name="branch" /></label>
-          <button type="submit">Register a kiosk</button>
+          <label class="field">Name <span class="required-note">Required</span>
+            <input class="medium" name="name" required />
+          </label>
+          <label class="field">Branch
+            <select class="medium" name="branch">
+              <option value="">Any</option>
+              {branches.map((option) => <option value={option.code}>{option.label}</option>)}
+            </select>
+          </label>
+          <button class="btn primary" type="submit">Register a kiosk</button>
         </form>
-        <ul>
-          {devices.map((device) => (
-            <li>
-              {device.name} {device.revoked_at ? "revoked" : "active"}
-              <form method="post" action={`/staff/kiosks/${device.id}/revoke`}>{csrfField(c.get("csrf"))}<button type="submit">Revoke</button></form>
-            </li>
-          ))}
-        </ul>
+        {devices.length === 0 ? <p class="empty">No kiosks registered.</p> : (
+          <ul class="squares">
+            {devices.map((device) => (
+              <li>
+                {device.name} {device.revoked_at ? "revoked" : "active"}
+                <form method="post" action={`/staff/kiosks/${device.id}/revoke`}>
+                  {csrfField(c.get("csrf"))}
+                  <button class="btn danger" type="submit">Revoke</button>
+                </form>
+              </li>
+            ))}
+          </ul>
+        )}
       </Layout>,
     );
   });
 
   app.post("/staff/users", async (c) => {
-    if (c.get("staffRole") !== "admin") return c.text("An admin has to do that.", 403);
+    if (c.get("staffRole") !== "admin") return c.html(<ErrorPage title="Staff" message="An admin has to do that." staff action={{ href: "/staff", label: "Staff home" }} />, 403);
     const email = z.string().email().parse(c.get("form").email).toLowerCase();
     const role = z.enum(["admin", "staff"]).parse(c.get("form").role);
     const branch = (c.get("form").branch ?? "").trim();
-    if (branch && !kohaCodeOk(branch)) return c.text("Branch codes are short and upper case.", 400);
+    if (branch && !kohaCodeOk(branch)) return c.html(<ErrorPage title="Staff" message="Branch codes are short and upper case." staff action={{ href: "/staff/users", label: "Back" }} />, 400);
     await db.run(
       `insert into staff_users (email, name, role, active, branch_code) values (?, '', ?, 1, ?)
        on conflict(email) do update set role = excluded.role, branch_code = excluded.branch_code, active = 1`,
@@ -654,7 +828,7 @@ export function registerFinish(
   });
 
   app.post("/staff/kiosks", async (c) => {
-    if (c.get("staffRole") !== "admin") return c.text("An admin has to do that.", 403);
+    if (c.get("staffRole") !== "admin") return c.html(<ErrorPage title="Staff" message="An admin has to do that." staff action={{ href: "/staff", label: "Staff home" }} />, 403);
     const token = newToken();
     const branch = (c.get("form").branch ?? "").trim();
     await db.run(
@@ -666,7 +840,7 @@ export function registerFinish(
   });
 
   app.post("/staff/kiosks/:id/revoke", async (c) => {
-    if (c.get("staffRole") !== "admin") return c.text("An admin has to do that.", 403);
+    if (c.get("staffRole") !== "admin") return c.html(<ErrorPage title="Staff" message="An admin has to do that." staff action={{ href: "/staff", label: "Staff home" }} />, 403);
     await db.run("update kiosk_devices set revoked_at = ? where id = ?", [now().toISOString(), Number(c.req.param("id"))]);
     return c.redirect("/staff/users");
   });
@@ -675,21 +849,25 @@ export function registerFinish(
     const template = await db.get<{ subject: string; body: string }>("select subject, body from notice_templates where kind = 'digest'");
     const failed = await db.get<{ n: number }>("select count(*) as n from notices where status = 'failed'");
     return c.html(
-      <Layout title="Notice template" staff csrf={c.get("csrf")}>
+      <Layout title="Notice template" {...staffShell(c)}>
         <h1>Notice template</h1>
         <p>{failed?.n ?? 0} failed sends are on the dashboard.</p>
-        <form method="post" action="/staff/notices/template">
+        <form class="stack" method="post" action="/staff/notices/template">
           {csrfField(c.get("csrf"))}
-          <label>Subject <input name="subject" value={template?.subject ?? ""} /></label>
-          <label>Body <textarea name="body" rows={8}>{template?.body ?? "{{patron.first_name}}\n{{#items}}{{item.title}}\n{{/items}}"}</textarea></label>
-          <button type="submit">Save</button>
+          <label class="field">Subject
+            <input class="medium" name="subject" value={template?.subject ?? ""} />
+          </label>
+          <label class="field">Body
+            <textarea name="body" rows={8}>{template?.body ?? "{{patron.first_name}}\n{{#items}}{{item.title}}\n{{/items}}"}</textarea>
+          </label>
+          <button class="btn primary" type="submit">Save</button>
         </form>
       </Layout>,
     );
   });
 
   app.post("/staff/notices/template", async (c) => {
-    if (c.get("staffRole") !== "admin") return c.text("An admin has to do that.", 403);
+    if (c.get("staffRole") !== "admin") return c.html(<ErrorPage title="Staff" message="An admin has to do that." staff action={{ href: "/staff", label: "Staff home" }} />, 403);
     const subject = z.string().min(1).max(200).parse(c.get("form").subject);
     const body = z.string().min(1).max(4000).parse(c.get("form").body);
     await db.run(
@@ -712,16 +890,22 @@ export function registerFinish(
     const row = pairedRow(Number(c.req.query("start") || "0"));
     const saved = await db.all<{ name: string }>("select name from label_profiles order by name");
     return c.html(
-      <Layout title="Test print" staff>
+      <Layout title="Test print" {...staffShell(c)}>
         <h1>Test print</h1>
-        <form method="post" action="/staff/labels/templates">
+        <form class="stack" method="post" action="/staff/labels/templates">
           {csrfField(c.get("csrf"))}
-          <label>Template name <input name="name" /></label>
-          <label>Width mm <input name="width" value="20" /></label>
-          <label>Height mm <input name="height" value="40" /></label>
-          <button type="submit">Save template</button>
+          <label class="field">Template name
+            <input class="medium" name="name" />
+          </label>
+          <label class="field">Width mm
+            <input class="short" name="width" value="20" />
+          </label>
+          <label class="field">Height mm
+            <input class="short" name="height" value="40" />
+          </label>
+          <button class="btn primary" type="submit">Save template</button>
         </form>
-        <ul>{saved.map((profile) => <li>{profile.name}</li>)}</ul>
+        {saved.length === 0 ? <p class="empty">No templates yet.</p> : <ul class="squares">{saved.map((profile) => <li>{profile.name}</li>)}</ul>}
         <p>The attached printer still needs a real spine and barcode before this becomes the default.</p>
         <div class="ruler" style="position:relative;height:6mm">{Array.from({ length: 21 }, (_item, mm) => <i style={`left:${mm}mm`} />)}</div>
         <p>{row.length} labels in this row, {row[0]?.widthMm} mm wide.</p>
@@ -731,7 +915,7 @@ export function registerFinish(
 
   app.post("/staff/labels/queue", async (c) => {
     const item = await db.get<{ id: number }>("select id from items where barcode = ?", [z.string().min(1).parse(c.get("form").barcode)]);
-    if (!item) return c.text("That barcode is not in the catalogue.", 400);
+    if (!item) return c.html(<ErrorPage title="Labels" message="That barcode is not in the catalogue." staff action={{ href: "/staff/labels", label: "Back" }} />, 400);
     await db.run("insert into label_queue (item_id, kind, added_at) values (?, 'pair', ?)", [item.id, now().toISOString()]);
     return c.redirect("/staff/labels");
   });
@@ -743,7 +927,7 @@ export function registerFinish(
 
   app.get("/staff/koha", (c) =>
     c.html(
-      <Layout title="Koha consumers" staff>
+      <Layout title="Koha consumers" {...staffShell(c)}>
         <h1>Before switching Koha off</h1>
         <p>Nothing here is confirmed yet. Check whether anything still queries Koha:</p>
         <ul>{KOHA_CONSUMERS.map((name) => <li>{name}: not confirmed</li>)}</ul>
@@ -772,7 +956,16 @@ async function citationFile(c: { req: { param(name: string): string }; text: (bo
   return c.text(body, 200, { "content-type": `${type}; charset=utf-8` });
 }
 
-async function changesPage(c: { req: { query(name: string): string | undefined }; html: (body: unknown) => Response | Promise<Response>; text: (body: string, status?: number, headers?: Record<string, string>) => Response | Promise<Response> }, db: Database, csv: boolean) {
+async function changesPage(
+  c: {
+    req: { query(name: string): string | undefined; path: string };
+    get: (key: string) => unknown;
+    html: (body: unknown) => Response | Promise<Response>;
+    text: (body: string, status?: number, headers?: Record<string, string>) => Response | Promise<Response>;
+  },
+  db: Database,
+  csv: boolean,
+) {
   const actor = c.req.query("actor") ?? "";
   const kind = c.req.query("type") ?? "";
   const where = ["1 = 1"];
@@ -795,11 +988,20 @@ async function changesPage(c: { req: { query(name: string): string | undefined }
   }
   const summary = weeklySummary(rows.map((row) => ({ ...row, entityType: row.entity_type })), "0000");
   return c.html(
-    <Layout title="Catalogue changes" staff>
+    <Layout
+      title="Catalogue changes"
+      staff
+      csrf={String(c.get("csrf") ?? "")}
+      path="/staff/changes"
+      staffEmail={String(c.get("email") ?? "") || undefined}
+      isAdmin={c.get("staffRole") === "admin"}
+    >
       <h1>Catalogue changes</h1>
       <p><a href="/staff/changes.csv">Download CSV</a></p>
-      <ul>{summary.map((row) => <li>{row.actor}: {row.added} added, {row.edited} edited, {row.deleted} deleted</li>)}</ul>
-      <ul>{rows.map((row) => <li>{row.at.slice(0, 16)} {row.actor} {row.action} {row.entity_type} {row.entity_id} {row.batch_id ? `(batch ${row.batch_id})` : ""}</li>)}</ul>
+      {summary.length === 0 ? <p class="empty">No changes yet.</p> : (
+        <ul class="squares">{summary.map((row) => <li>{row.actor}: {row.added} added, {row.edited} edited, {row.deleted} deleted</li>)}</ul>
+      )}
+      <ul class="squares">{rows.map((row) => <li>{row.at.slice(0, 16)} {row.actor} {row.action} {row.entity_type} {row.entity_id} {row.batch_id ? `(batch ${row.batch_id})` : ""}</li>)}</ul>
     </Layout>,
   );
 }
@@ -836,11 +1038,25 @@ function xml(value: string): string {
 }
 
 const KIOSK_JS = `(() => {
-  const idleMs = 120000;
+  const idleMs = 90000;
+  const promptMs = 10000;
   let timer = 0;
+  let promptTimer = 0;
   const reset = () => {
     window.clearTimeout(timer);
-    timer = window.setTimeout(() => { location.href = "/kiosk"; }, idleMs);
+    window.clearTimeout(promptTimer);
+    const existing = document.getElementById("kiosk-idle");
+    if (existing) existing.remove();
+    timer = window.setTimeout(() => {
+      const banner = document.createElement("div");
+      banner.id = "kiosk-idle";
+      banner.className = "banner";
+      banner.setAttribute("role", "dialog");
+      banner.innerHTML = '<p>Still there?</p><button type="button" class="btn primary" id="kiosk-still">Yes</button>';
+      document.body.appendChild(banner);
+      document.getElementById("kiosk-still")?.addEventListener("click", reset);
+      promptTimer = window.setTimeout(() => { location.href = "/kiosk"; }, promptMs);
+    }, idleMs);
   };
   ["pointerdown", "keydown"].forEach((name) => addEventListener(name, reset));
   reset();
@@ -859,7 +1075,7 @@ const KIOSK_JS = `(() => {
 const SW_JS = `const VERSION = "library-shell-1";
 self.addEventListener("install", (event) => {
   event.waitUntil(caches.open(VERSION).then((cache) => cache.addAll([
-    "/", "/site.css", "/house-tokens.css", "/account", "/app",
+    "/", "/site.css", "/house-tokens.css", "/house-components.css", "/account", "/app",
     "/vendor/barcode-detector.js", "/vendor/zxing-exported.js", "/vendor/zxing_reader.wasm",
   ])));
 });

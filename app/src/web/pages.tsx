@@ -1,7 +1,11 @@
 import { apa7, chicago, coins, type CitationSource } from "../domain/citations.ts";
 import type { HoldingView, SearchHit, Facet } from "../services/search.ts";
 import type { Child } from "hono/jsx";
-import { csrfField, Layout } from "./layout.tsx";
+import { B_SUBCLASSES, LC_CLASSES } from "./lc-classes.ts";
+import { displayCode } from "./labels.ts";
+import { csrfField, ErrorPage, Layout } from "./layout.tsx";
+
+export { ErrorPage };
 
 function citationSource(record: {
   author: string;
@@ -19,42 +23,219 @@ function citationSource(record: {
   };
 }
 
+function statusClass(holding: HoldingView): "good" | "warning" | "critical" {
+  if (holding.status === "available") return "good";
+  if (holding.status === "not_for_loan") return "warning";
+  return "critical";
+}
+
+function statusLabel(holding: HoldingView): string {
+  if (holding.status === "not_for_loan") return "Reference — library use only";
+  if (holding.status === "on_loan" && holding.dueAt) return `On loan until ${holding.dueAt.slice(0, 10)}`;
+  if (holding.status === "on_hold") return "On hold";
+  if (holding.status === "available") return holding.location ? `Available · ${holding.location}` : "Available";
+  return holding.status.replaceAll("_", " ");
+}
+
+function coverFallback(callNumber: string) {
+  const letters = (callNumber.match(/^[A-Z]{1,3}/) ?? ["·"])[0]!;
+  return <span class="cover-fallback" aria-hidden="true">{letters}</span>;
+}
+
+function groupFacets(facets: Facet[]) {
+  const order = ["author", "subject", "branch", "item_type", "collection", "decade"] as const;
+  const labels: Record<string, string> = {
+    author: "Author",
+    subject: "Subject",
+    branch: "Branch",
+    item_type: "Type",
+    collection: "Collection",
+    decade: "Decade",
+  };
+  return order
+    .map((name) => {
+      const items = facets.filter((facet) => facet.name === name);
+      if (items.length === 0) return null;
+      // UX-10: hide singleton author/subject/decade clouds; keep branch/type/collection codes visible.
+      if (items.length <= 1 && (name === "author" || name === "subject" || name === "decade")) return null;
+      if (name === "item_type" && items.every((item) => item.value.toUpperCase() === "BOOK") && items.length <= 1) return null;
+      return { name, label: labels[name]!, items };
+    })
+    .filter(Boolean) as { name: string; label: string; items: Facet[] }[];
+}
+
 export function HomePage(props: {
   query: string;
+  searching?: boolean;
   hits: SearchHit[];
   facets: Facet[];
   message?: string;
   staff?: boolean;
+  signedInName?: string;
+  csrf?: string;
+  branchLabels?: Map<string, string> | Record<string, string>;
+  collectionLabels?: Map<string, string> | Record<string, string>;
+  itemTypeLabels?: Map<string, string> | Record<string, string>;
+  classCounts?: { letter: string; name: string; count: number }[];
+  sort?: string;
+  selected?: { name: string; value: string; clearHref: string }[];
 }) {
+  const searching = props.searching ?? Boolean(props.query);
+  const groups = searching ? groupFacets(props.facets) : [];
+  const sort = props.sort ?? "relevance";
   return (
-    <Layout title="Catalogue" staff={props.staff}>
+    <Layout title="Catalogue" staff={props.staff} signedInName={props.signedInName} csrf={props.csrf} kicker="Catalogue">
       <form class="search" action="/" method="get" role="search">
         <label class="visually-hidden" for="q">Search the catalogue</label>
         <input id="q" type="search" name="q" value={props.query} placeholder="Title, author, subject, ISBN, call number" />
-        <button type="submit">Search</button>
+        <button class="btn primary" type="submit">Search</button>
       </form>
       <p><a href="/search">Advanced search</a></p>
       {props.message ? <p class="banner">{props.message}</p> : null}
-      {props.facets.length > 0 ? (
-        <p class="facets">
-          {props.facets.map((facet) => (
-            <a href={facetHref(facet)}>{facet.value} ({facet.count})</a>
+      {!searching ? (
+        <>
+          <p class="label">Browse by class</p>
+          <ul class="browse-classes">
+            {(props.classCounts ?? LC_CLASSES.map((row) => ({ ...row, count: 0 }))).map((row) => (
+              <li>
+                <a href={row.letter === "B" ? "/browse/B" : `/?lcc=${encodeURIComponent(row.letter)}`}>
+                  <span>{row.letter} · {row.name}</span>
+                  <span class="count">{row.count || ""}</span>
+                </a>
+              </li>
+            ))}
+          </ul>
+        </>
+      ) : null}
+      {searching && groups.length > 0 ? (
+        <details class="refine">
+          <summary class="btn secondary">Refine</summary>
+          <div class="facet-groups">
+            {groups.map((group) => (
+              <div class="facet-group">
+                <p class="label">{group.label}</p>
+                <ul class="squares">
+                  {group.items.slice(0, 5).map((facet) => (
+                    <li>
+                      <a href={facetHref(facet)}>
+                        {facetLabel(facet, props)} <span class="count">{facet.count}</span>
+                      </a>
+                    </li>
+                  ))}
+                </ul>
+                {group.items.length > 5 ? (
+                  <details>
+                    <summary>More…</summary>
+                    <ul class="squares">
+                      {group.items.slice(5).map((facet) => (
+                        <li>
+                          <a href={facetHref(facet)}>
+                            {facetLabel(facet, props)} <span class="count">{facet.count}</span>
+                          </a>
+                        </li>
+                      ))}
+                    </ul>
+                  </details>
+                ) : null}
+              </div>
+            ))}
+          </div>
+        </details>
+      ) : null}
+      {props.selected && props.selected.length > 0 ? (
+        <p class="facet-chips">
+          {props.selected.map((chip) => (
+            <a class="chip" href={chip.clearHref}>{chip.name}: {chip.value} ×</a>
           ))}
         </p>
+      ) : null}
+      {searching ? (
+        <div class="results-meta">
+          <p>
+            {props.hits.length} result{props.hits.length === 1 ? "" : "s"}
+            {props.query ? <> for <em>{props.query}</em></> : null}
+          </p>
+          <form method="get" action="/">
+            <input type="hidden" name="q" value={props.query} />
+            <label class="field" for="sort">
+              Sort
+              <select class="short" id="sort" name="sort" onchange="this.form.submit()">
+                <option value="relevance" selected={sort === "relevance"}>Relevance</option>
+                <option value="title" selected={sort === "title"}>Title</option>
+                <option value="author" selected={sort === "author"}>Author</option>
+                <option value="newest" selected={sort === "newest"}>Newest</option>
+                <option value="call" selected={sort === "call"}>Call number</option>
+              </select>
+            </label>
+          </form>
+        </div>
       ) : null}
       <ul class="hits">
         {props.hits.map((hit) => (
           <li class="with-cover">
-            <img class="cover" src={`/covers/record/${hit.id}?fetch=1`} alt="" />
+            <span class="cover-slot">
+              {hit.callNumber ? coverFallback(hit.callNumber) : <span class="cover-fallback" aria-hidden="true" />}
+              <img
+                class="cover"
+                src={`/covers/record/${hit.id}?fetch=1`}
+                alt=""
+                loading="lazy"
+                onerror="this.remove()"
+              />
+            </span>
             <div>
-              <a href={`/records/${hit.id}`}>{hit.title || "Untitled"}</a>
+              <a class="title" href={`/records/${hit.id}`}>{hit.title || "Untitled"}</a>
               <div class="muted">{hit.author}{hit.pubYear ? ` · ${hit.pubYear}` : ""}</div>
+              {hit.itemType && hit.itemType.toUpperCase() !== "BOOK" ? (
+                <div class="muted">{displayCode(hit.itemType, props.itemTypeLabels)}</div>
+              ) : null}
+              {hit.availability ? (
+                <div>
+                  <span class={`status ${hit.availabilityKind ?? "warning"}`}>{hit.availability}</span>
+                </div>
+              ) : null}
             </div>
             <div class="call">{hit.callNumber}</div>
           </li>
         ))}
       </ul>
-      {props.query && props.hits.length === 0 ? <p>No records matched.</p> : null}
+      {searching && props.hits.length === 0 ? <p class="empty">No records matched.</p> : null}
+    </Layout>
+  );
+}
+
+function facetLabel(
+  facet: Facet,
+  props: {
+    branchLabels?: Map<string, string> | Record<string, string>;
+    collectionLabels?: Map<string, string> | Record<string, string>;
+    itemTypeLabels?: Map<string, string> | Record<string, string>;
+  },
+) {
+  if (facet.name === "branch") return displayCode(facet.value, props.branchLabels);
+  if (facet.name === "collection") return displayCode(facet.value, props.collectionLabels);
+  if (facet.name === "item_type") return displayCode(facet.value, props.itemTypeLabels);
+  return facet.value;
+}
+
+export function BrowsePage(props: {
+  letter: string;
+  rows: { letter: string; name: string; count: number }[];
+  staff?: boolean;
+}) {
+  return (
+    <Layout title={`Browse ${props.letter}`} staff={props.staff} kicker="Catalogue">
+      <h1>Browse {props.letter}</h1>
+      <ul class="browse-classes">
+        {props.rows.map((row) => (
+          <li>
+            <a href={`/?lcc=${encodeURIComponent(row.letter)}`}>
+              <span>{row.letter} · {row.name}</span>
+              <span class="count">{row.count}</span>
+            </a>
+          </li>
+        ))}
+      </ul>
     </Layout>
   );
 }
@@ -77,6 +258,11 @@ export function RecordPage(props: {
   csrf?: string;
   staff?: boolean;
   signedIn?: boolean;
+  signedInName?: string;
+  branchLabels?: Map<string, string> | Record<string, string>;
+  collectionLabels?: Map<string, string> | Record<string, string>;
+  holdMessage?: string;
+  branches?: { code: string; label: string }[];
 }) {
   const source = citationSource(props.record);
   const subjects = JSON.parse(props.record.subjects) as string[];
@@ -88,28 +274,36 @@ export function RecordPage(props: {
       <meta name="citation_author" content={props.record.author} />
       <meta name="citation_publication_date" content={props.record.pub_year} />
       <meta name="citation_publisher" content={props.record.publisher} />
+      <script src="/cite-copy.js" defer />
     </>
   );
   return (
-    <Layout title={props.record.title} head={head} staff={props.staff} csrf={props.csrf}>
+    <Layout title={props.record.title} head={head} staff={props.staff} csrf={props.csrf} signedInName={props.signedInName} kicker="Catalogue">
       <article>
-        <img class="cover large" src={`/covers/record/${props.record.id}?fetch=1`} alt="" />
-        <h1>{props.record.title || "Untitled"}</h1>
+        <img class="cover large" src={`/covers/record/${props.record.id}?fetch=1`} alt="" onerror="this.remove()" />
+        <h1 class="work">{props.record.title || "Untitled"}</h1>
         <p>{props.record.author}</p>
-        <p class="muted">
-          {[props.record.edition, props.record.publisher, props.record.pub_year].filter(Boolean).join(" · ")}
-        </p>
-        {props.record.series ? <p>Series: {props.record.series}</p> : null}
-        {props.record.notes ? <p>{props.record.notes}</p> : null}
+        <dl class="muted">
+          {props.record.publisher ? <><dt>Publisher</dt><dd>{props.record.publisher}</dd></> : null}
+          {props.record.edition ? <><dt>Edition</dt><dd>{props.record.edition}</dd></> : null}
+          {props.record.pub_year ? <><dt>Year</dt><dd>{props.record.pub_year}</dd></> : null}
+          {props.record.series ? <><dt>Series</dt><dd>{props.record.series}</dd></> : null}
+          {isbns.length > 0 ? <><dt>ISBN</dt><dd class="call">{isbns.join(", ")}</dd></> : null}
+          {props.record.notes ? <><dt>Notes</dt><dd>{props.record.notes}</dd></> : null}
+        </dl>
         {subjects.length > 0 ? (
-          <p>
-            {subjects.map((subject) => (
-              <a href={`/?q=${encodeURIComponent(`su:"${subject}"`)}`}>{subject}</a>
-            ))}
-          </p>
+          <>
+            <p class="label">Subjects</p>
+            <ul class="squares">
+              {subjects.map((subject) => (
+                <li>
+                  <a href={`/?q=${encodeURIComponent(`su:"${subject}"`)}`}>{subject}</a>
+                </li>
+              ))}
+            </ul>
+          </>
         ) : null}
-        {isbns.length > 0 ? <p class="muted">ISBN {isbns.join(", ")}</p> : null}
-        <h2>Copies</h2>
+        <p class="label">Copies</p>
         <table>
           <thead>
             <tr>
@@ -123,83 +317,104 @@ export function RecordPage(props: {
             {props.holdings.map((holding) => (
               <tr>
                 <td class="call">{holding.callNumber}</td>
-                <td>{holding.branch}</td>
-                <td>{holding.collection}{holding.enumchron ? ` ${holding.enumchron}` : ""}</td>
-                <td>{statusLabel(holding)}</td>
+                <td>{displayCode(holding.branch, props.branchLabels)}</td>
+                <td>
+                  {displayCode(holding.collection, props.collectionLabels)}
+                  {holding.enumchron ? ` ${holding.enumchron}` : ""}
+                </td>
+                <td><span class={`status ${statusClass(holding)}`}>{statusLabel(holding)}</span></td>
               </tr>
             ))}
           </tbody>
         </table>
-        <h2>Citation</h2>
-        <p>{apa7(source)}</p>
-        <p>{chicago(source)}</p>
+        {props.holdMessage ? <p class="banner good">{props.holdMessage}</p> : null}
+        {props.signedIn && props.csrf ? (
+          <form class="stack" method="post" action={`/records/${props.record.id}/holds`}>
+            {csrfField(props.csrf)}
+            <label class="field" for="pickup">
+              Pickup branch
+              <select class="medium" id="pickup" name="pickup" required>
+                {(props.branches ?? []).map((branch) => (
+                  <option value={branch.code}>{branch.label}</option>
+                ))}
+              </select>
+            </label>
+            <button class="btn primary" type="submit">Reserve</button>
+          </form>
+        ) : (
+          <p><a class="btn primary" href={`/auth?next=${encodeURIComponent(`/records/${props.record.id}`)}`}>Sign in to reserve</a></p>
+        )}
+        <p class="label">Citation</p>
+        <p><span class="muted">APA 7</span> — <span data-cite>{apa7(source)}</span> <button type="button" class="btn secondary" data-copy-cite>Copy</button></p>
+        <p><span class="muted">Chicago</span> — <span data-cite>{chicago(source)}</span> <button type="button" class="btn secondary" data-copy-cite>Copy</button></p>
         <span class="Z3988" title={coins(source)} />
         <p>
-          <a href={`/records/${props.record.id}/citation.ris`}>Download RIS</a>
-          {" · "}
-          <a href={`/records/${props.record.id}/citation.bib`}>Download BibTeX</a>
+          <a class="btn secondary" href={`/records/${props.record.id}/citation.ris`}>Download RIS</a>{" "}
+          <a class="btn secondary" href={`/records/${props.record.id}/citation.bib`}>Download BibTeX</a>
         </p>
-        {props.signedIn && props.csrf ? (
-          <form method="post" action={`/records/${props.record.id}/holds`}>
-            {csrfField(props.csrf)}
-            <label>Pickup branch <input name="pickup" required /></label>
-            <button type="submit">Place a hold</button>
-          </form>
-        ) : null}
       </article>
     </Layout>
   );
 }
 
-function statusLabel(holding: HoldingView): string {
-  if (holding.status === "not_for_loan") return "Reference — library use only";
-  if (holding.status === "on_loan" && holding.dueAt) return `On loan until ${holding.dueAt.slice(0, 10)}`;
-  if (holding.status === "on_hold") return "On hold";
-  if (holding.status === "available") return holding.location ? `Available · ${holding.location}` : "Available";
-  return holding.status.replaceAll("_", " ");
-}
-
-export function StaffHome(props: { csrf?: string; pending?: number; summary?: string; failed?: number }) {
+export function StaffHome(props: {
+  csrf?: string;
+  path?: string;
+  isAdmin?: boolean;
+  staffEmail?: string;
+  flash?: string;
+  branchName?: string;
+  counts?: {
+    onLoan: number;
+    overdue: number;
+    holdsWaiting: number;
+    registrations: number;
+    failedNotices: number;
+  };
+  attention?: { href: string; label: string }[];
+  summary?: string;
+}) {
+  const counts = props.counts ?? {
+    onLoan: 0,
+    overdue: 0,
+    holdsWaiting: 0,
+    registrations: 0,
+    failedNotices: 0,
+  };
   return (
-    <Layout title="Staff" staff csrf={props.csrf}>
-      <h1>Staff</h1>
-      {props.pending ? <p class="banner"><a href="/staff/patrons?status=pending">{props.pending} registration waiting</a></p> : null}
-      <ul>
-        <li><a href="/staff/checkout">Check out</a></li>
-        <li><a href="/staff/checkin">Check in</a></li>
-        <li><a href="/staff/patrons">Borrowers</a></li>
-        <li><a href="/staff/copy">Copy a record</a></li>
-        <li><a href="/staff/records/new">Add a record</a></li>
-        <li><a href="/staff/authorities">Authorities</a></li>
-        <li><a href="/staff/reports/loans">Current loans</a></li>
-        <li><a href="/staff/reports/overdues">Overdues</a></li>
-        <li><a href="/staff/reports/holds">Holds</a></li>
-        <li><a href="/staff/notices">Notice preview</a></li>
-        <li><a href="/staff/calendar">Closed days</a></li>
-        <li><a href="/staff/rules">Loan rules</a></li>
-        <li><a href="/staff/branches">Branches</a></li>
-        <li><a href="/staff/labels">Labels</a></li>
-        <li><a href="/staff/audit">Audit log</a></li>
-        <li><a href="/staff/items/away">Items away from home</a></li>
-        <li><a href="/staff/items/lost">Mark lost or found</a></li>
-        <li><a href="/staff/stocktake">Stocktake</a></li>
-        <li><a href="/staff/changes">Catalogue changes</a></li>
-        <li><a href="/staff/call-numbers">Needs a call number</a></li>
-        <li><a href="/staff/topics">Topics</a></li>
-        <li><a href="/staff/lists">Lists</a></li>
-        <li><a href="/staff/reports">Reports</a></li>
-        <li><a href="/staff/analytics">Analytics</a></li>
-        <li><a href="/staff/settings">Settings</a></li>
-        <li><a href="/staff/users">Staff and kiosks</a></li>
-        <li><a href="/staff/notices/template">Notice template</a></li>
-        <li><a href="/staff/koha">Koha consumers</a></li>
-      </ul>
-      {props.summary ? <p>{props.summary}</p> : null}
-      {props.failed ? <p class="banner"><a href="/staff/notices">{props.failed} notice failed</a></p> : null}
+    <Layout
+      title="Staff"
+      staff
+      csrf={props.csrf}
+      path={props.path ?? "/staff"}
+      isAdmin={props.isAdmin}
+      staffEmail={props.staffEmail}
+      flash={props.flash}
+      kicker={props.branchName ? `Staff · ${props.branchName}` : "Staff"}
+    >
+      <h1>Today’s desk</h1>
+      <div class="receipt receipt-grid">
+        <a href="/staff/reports/loans"><span class="muted">On loan</span><div class="total">{counts.onLoan}</div></a>
+        <a href="/staff/reports/overdues"><span class="muted">Overdue</span><div class="total">{counts.overdue}</div></a>
+        <a href="/staff/reports/holds"><span class="muted">Holds waiting</span><div class="total">{counts.holdsWaiting}</div></a>
+        <a href="/staff/patrons?status=pending"><span class="muted">Registrations</span><div class="total">{counts.registrations}</div></a>
+        <a href="/staff/notices"><span class="muted">Failed notices</span><div class="total">{counts.failedNotices}</div></a>
+      </div>
+      <p class="label">Needs attention</p>
+      {(props.attention ?? []).length > 0 ? (
+        <ul class="squares">
+          {(props.attention ?? []).map((item) => (
+            <li><a href={item.href}>{item.label}</a></li>
+          ))}
+        </ul>
+      ) : (
+        <p class="empty">Nothing waiting.</p>
+      )}
+      {props.summary ? <p class="muted">{props.summary}</p> : null}
       {props.csrf ? (
         <form method="post" action="/staff/backup">
           {csrfField(props.csrf)}
-          <button type="submit">Save a backup</button>
+          <button class="btn secondary" type="submit">Save a backup</button>
         </form>
       ) : null}
     </Layout>
@@ -233,17 +448,44 @@ function patronFields(patron: PatronFields, categories: { code: string; label: s
   return (
     <>
       {csrfField(csrf)}
-      <label>Surname <input name="surname" value={patron.surname} required /></label>
-      <label>First name <input name="first_name" value={patron.first_name} /></label>
-      <label>Preferred name <input name="preferred_name" value={patron.preferred_name} /></label>
-      <label>Category <select name="category">{categories.map((category) => <option value={category.code} selected={category.code === patron.category}>{category.label}</option>)}</select></label>
-      <label>Email <input type="email" name="email" value={patron.email} /></label>
-      <label>Phone <input name="phone" value={patron.phone} /></label>
-      <label>Expiry <input name="expiry" value={patron.expiry} placeholder="YYYY-MM-DD" /></label>
-      <label>Staff note <textarea name="staff_note">{patron.staff_note}</textarea></label>
-      <label>Restriction note <input name="restriction_note" value={patron.restriction_note} /></label>
-      <label>Restricted until <input name="restricted_until" value={patron.restricted_until} placeholder="YYYY-MM-DD" /></label>
-      <label>Phone circulation <input type="checkbox" name="phone_circ_enabled" value="1" checked={patron.phone_circ_enabled === 1} /></label>
+      <label class="field">Surname <span class="required-note">Required</span>
+        <input class="medium" name="surname" value={patron.surname} required />
+      </label>
+      <label class="field">First name
+        <input class="medium" name="first_name" value={patron.first_name} />
+      </label>
+      <label class="field">Preferred name
+        <input class="medium" name="preferred_name" value={patron.preferred_name} />
+      </label>
+      <label class="field">Category
+        <select class="medium" name="category">
+          {categories.map((category) => (
+            <option value={category.code} selected={category.code === patron.category}>{category.label}</option>
+          ))}
+        </select>
+      </label>
+      <label class="field">Email
+        <input class="medium" type="email" name="email" value={patron.email} />
+      </label>
+      <label class="field">Phone
+        <input class="short" type="tel" name="phone" value={patron.phone} />
+      </label>
+      <label class="field">Expiry
+        <input class="short" type="date" name="expiry" value={patron.expiry} />
+      </label>
+      <label class="field">Staff note
+        <textarea name="staff_note">{patron.staff_note}</textarea>
+      </label>
+      <label class="field">Restriction note
+        <input class="medium" name="restriction_note" value={patron.restriction_note} />
+      </label>
+      <label class="field">Restricted until
+        <input class="short" type="date" name="restricted_until" value={patron.restricted_until} />
+      </label>
+      <label class="field inline-check">
+        <input type="checkbox" name="phone_circ_enabled" value="1" checked={patron.phone_circ_enabled === 1} />
+        Phone circulation
+      </label>
     </>
   );
 }
@@ -251,15 +493,19 @@ function patronFields(patron: PatronFields, categories: { code: string; label: s
 export function PatronListPage(props: {
   query: string;
   patrons: { id: number; card_number: string; surname: string; first_name: string; email: string; category: string; photo_key?: string | null }[];
+  path?: string;
+  csrf?: string;
+  staffEmail?: string;
 }) {
   return (
-    <Layout title="Borrowers" staff>
+    <Layout title="Borrowers" staff path={props.path ?? "/staff/patrons"} csrf={props.csrf} staffEmail={props.staffEmail}>
       <h1>Borrowers</h1>
       <form class="search" action="/staff/patrons" method="get" role="search">
-        <input type="search" name="q" value={props.query} placeholder="Name, card number, or email" />
-        <button type="submit">Search</button>
+        <label class="visually-hidden" for="patron-q">Search borrowers</label>
+        <input id="patron-q" type="search" name="q" value={props.query} placeholder="Name, card number, or email" />
+        <button class="btn primary" type="submit">Search</button>
       </form>
-      <p><a href="/staff/patrons/new">Add a borrower</a></p>
+      <p><a class="btn secondary" href="/staff/patrons/new">Add a borrower</a></p>
       <ul class="hits">
         {props.patrons.map((patron) => (
           <li class={patron.photo_key ? "with-photo" : undefined}>
@@ -269,6 +515,7 @@ export function PatronListPage(props: {
           </li>
         ))}
       </ul>
+      {props.patrons.length === 0 ? <p class="empty">No borrowers matched.</p> : null}
     </Layout>
   );
 }
@@ -279,54 +526,126 @@ export function PatronEditPage(props: {
   loans: PatronLoanRow[];
   csrf: string;
   canAnonymise: boolean;
+  path?: string;
+  staffEmail?: string;
 }) {
   const action = props.patron.id == null ? "/staff/patrons" : `/staff/patrons/${props.patron.id}`;
   return (
-    <Layout title="Borrower" staff csrf={props.csrf}>
+    <Layout title="Borrower" staff csrf={props.csrf} path={props.path ?? "/staff/patrons"} staffEmail={props.staffEmail}>
       <h1>{props.patron.card_number ? <span class="call">{props.patron.card_number}</span> : "New borrower"}</h1>
       {props.patron.photo_key && props.patron.id != null ? <img class="portrait large" src={`/staff/patrons/${props.patron.id}/photo`} alt="" /> : null}
       <form class="stack" method="post" action={action}>
         {patronFields(props.patron, props.categories, props.csrf)}
-        <button type="submit">Save</button>
+        <button class="btn primary" type="submit">Save</button>
       </form>
+      <p class="label">Loans</p>
       {props.loans.length > 0 ? (
-        <>
-          <h2>Loans</h2>
-          <ul>
-            {props.loans.map((loan) => (
-              <li>{loan.title} <span class="call">{loan.barcode}</span> due {loan.due_at.slice(0, 10)}{loan.returned_at ? ` returned ${loan.returned_at.slice(0, 10)}` : ""}</li>
-            ))}
-          </ul>
-        </>
-      ) : null}
+        <ul class="squares">
+          {props.loans.map((loan) => (
+            <li>
+              <cite class="work">{loan.title}</cite> <span class="call">{loan.barcode}</span> due {loan.due_at.slice(0, 10)}
+              {loan.returned_at ? ` returned ${loan.returned_at.slice(0, 10)}` : ""}
+            </li>
+          ))}
+        </ul>
+      ) : (
+        <p class="empty">Nothing on loan.</p>
+      )}
       {props.patron.id != null && props.patron.status === "pending" ? (
         <form method="post" action={`/staff/patrons/${props.patron.id}/approve`}>
           {csrfField(props.csrf)}
-          <button type="submit">Approve</button>
+          <button class="btn primary" type="submit">Approve</button>
         </form>
       ) : null}
-      {props.patron.id != null ? (
-        <form method="post" action={`/staff/patrons/${props.patron.id}/unlink`}>
-          {csrfField(props.csrf)}
-          <button type="submit">Unlink Google</button>
-        </form>
-      ) : null}
-      {props.canAnonymise && props.patron.id != null ? (
-        <form method="post" action={`/staff/patrons/${props.patron.id}/anonymise`}>
-          {csrfField(props.csrf)}
-          <button type="submit">Anonymise</button>
-        </form>
-      ) : null}
+      <div class="danger-zone">
+        {props.patron.id != null ? (
+          <form method="post" action={`/staff/patrons/${props.patron.id}/unlink`}>
+            {csrfField(props.csrf)}
+            <button class="btn secondary" type="submit">Unlink Google</button>
+          </form>
+        ) : null}
+        {props.canAnonymise && props.patron.id != null ? (
+          <p>
+            <a class="btn danger" href={`/staff/patrons/${props.patron.id}/anonymise/confirm`}>Anonymise</a>
+          </p>
+        ) : null}
+      </div>
     </Layout>
   );
 }
 
-export function MessagePage(props: { title: string; message: string; staff?: boolean; action?: { href: string; label: string } }) {
+export function ConfirmPage(props: {
+  title: string;
+  message: string;
+  action: string;
+  csrf: string;
+  confirmLabel?: string;
+  staff?: boolean;
+  path?: string;
+}) {
   return (
-    <Layout title={props.title} staff={props.staff}>
+    <Layout title={props.title} staff={props.staff} csrf={props.csrf} path={props.path}>
       <h1>{props.title}</h1>
       <p class="banner">{props.message}</p>
-      {props.action ? <p><a href={props.action.href}>{props.action.label}</a></p> : null}
+      <form class="stack" method="post" action={props.action}>
+        {csrfField(props.csrf)}
+        <button class="btn danger" type="submit">{props.confirmLabel ?? "Confirm"}</button>
+        <a class="btn secondary" href={props.staff ? "/staff" : "/"}>Cancel</a>
+      </form>
+    </Layout>
+  );
+}
+
+export function MessagePage(props: {
+  title: string;
+  message: string;
+  staff?: boolean;
+  action?: { href: string; label: string };
+  csrf?: string;
+  path?: string;
+}) {
+  return (
+    <Layout title={props.title} staff={props.staff} csrf={props.csrf} path={props.path}>
+      <h1>{props.title}</h1>
+      <p class="banner">{props.message}</p>
+      {props.action ? <p><a class="btn primary" href={props.action.href}>{props.action.label}</a></p> : null}
+    </Layout>
+  );
+}
+
+export function AuthPage(props: {
+  csrf: string;
+  googleConfigured: boolean;
+  mailConfigured?: boolean;
+  next?: string;
+  signedInName?: string;
+}) {
+  return (
+    <Layout title="Sign in" csrf={props.csrf} signedInName={props.signedInName} kicker="My account">
+      <h1>Sign in</h1>
+      {!props.mailConfigured ? (
+        <p class="banner status warning">Email links cannot be delivered on this staging host until mail is set up. Use Google sign-in if you can.</p>
+      ) : null}
+      {props.googleConfigured ? (
+        <p>
+          <a class="btn primary" href={`/auth/google${props.next ? `?next=${encodeURIComponent(props.next)}` : ""}`}>
+            Sign in with Google
+          </a>
+        </p>
+      ) : (
+        <p class="muted">Google sign-in is not configured yet.</p>
+      )}
+      <p class="muted">or</p>
+      <form class="stack" method="post" action="/auth/email">
+        {csrfField(props.csrf)}
+        {props.next ? <input type="hidden" name="next" value={props.next} /> : null}
+        <label class="field">Email
+          <input class="medium" type="email" name="email" required />
+        </label>
+        <button class="btn secondary" type="submit">Email me a link</button>
+      </form>
+      <p><a href="/register">New here? Register</a></p>
+      <p class="muted">Staff sign in uses the same page.</p>
     </Layout>
   );
 }
@@ -340,17 +659,35 @@ export function RegisterPage(props: {
   lockedEmail: boolean;
 }) {
   return (
-    <Layout title="Register" csrf={props.csrf}>
+    <Layout title="Register" csrf={props.csrf} kicker="My account">
       <h1>Register</h1>
       <form class="stack" method="post" action="/register">
         {csrfField(props.csrf)}
-        <label>Surname <input name="surname" value={props.surname} required /></label>
-        <label>First name <input name="first_name" value={props.firstName} /></label>
-        <label>Email <input type="email" name="email" value={props.email} required readonly={props.lockedEmail} /></label>
-        <label>Phone <input name="phone" required /></label>
-        <label>Category <select name="category">{props.categories.map((category) => <option value={category.code}>{category.label}</option>)}</select></label>
-        <label>I agree to the library terms <input type="checkbox" name="agree" value="1" required /></label>
-        <button type="submit">Register</button>
+        <label class="field">Surname <span class="required-note">Required</span>
+          <input class="medium" name="surname" value={props.surname} required />
+        </label>
+        <label class="field">First name
+          <input class="medium" name="first_name" value={props.firstName} />
+        </label>
+        <label class="field">Email <span class="required-note">Required</span>
+          <input class="medium" type="email" name="email" value={props.email} required readonly={props.lockedEmail} />
+        </label>
+        <label class="field">Phone <span class="required-note">Required</span>
+          <input class="short" type="tel" name="phone" required />
+        </label>
+        <label class="field">Category
+          <select class="medium" name="category">
+            {props.categories.map((category) => (
+              <option value={category.code}>{category.label}</option>
+            ))}
+          </select>
+          <span class="field-hint">Community, Student, or Staff — staff will check this when they approve you.</span>
+        </label>
+        <label class="field inline-check">
+          <input type="checkbox" name="agree" value="1" required />
+          I agree to the <a href="/terms">library terms</a> <span class="required-note">Required</span>
+        </label>
+        <button class="btn primary" type="submit">Register</button>
       </form>
     </Layout>
   );
@@ -360,96 +697,333 @@ export function AccountPage(props: {
   csrf: string;
   staff: boolean;
   photo: boolean;
-  loans: { id: number; title: string; due_at: string; barcode: string }[];
+  loans: { id: number; title: string; due_at: string; barcode: string; renewalsLeft?: number }[];
   history: { title: string; due_at: string; returned_at: string }[];
   holds: { id: number; title: string; status: string; position: string }[];
-  contact: { preferred_name: string; phone: string; email: string };
+  contact: { preferred_name: string; phone: string; email: string; card_number?: string; category?: string };
   phoneCirc?: boolean;
   overdue?: number;
   openingHours?: string;
   returnBranch?: string;
+  branches?: { code: string; label: string }[];
+  signedInName?: string;
+  flash?: string;
 }) {
+  const name = props.contact.preferred_name || props.signedInName || "there";
   return (
-    <Layout title="My account" csrf={props.csrf} staff={props.staff} app>
-      <h1>My account</h1>
+    <Layout title="My account" csrf={props.csrf} staff={props.staff} app signedInName={props.signedInName ?? name} kicker="My account" flash={props.flash}>
+      <h1>Kia ora, {name}</h1>
+      <p class="muted call">
+        {[props.contact.card_number, props.contact.category].filter(Boolean).join(" · ")}
+      </p>
       <p data-overdue={props.overdue ?? 0}>{props.openingHours ? `Opening hours: ${props.openingHours}` : null}</p>
-      <form class="search" action="/" method="get" role="search">
-        <label class="visually-hidden" for="account-q">Search</label>
-        <input id="account-q" type="search" name="q" />
-        <button type="submit">Search</button>
-      </form>
-      <p><a href="/account/scan">Scan a barcode</a></p>
-      {props.photo ? <img class="portrait" src="/account/photo" alt="" /> : null}
-      <h2>Current loans</h2>
-      <ul>
-        {props.loans.map((loan) => (
-          <li>
-            {loan.title} <span class="call">{loan.barcode}</span> due {loan.due_at.slice(0, 10)}
-            <form method="post" action={`/account/loans/${loan.id}/renew`}>
-              {csrfField(props.csrf)}
-              <button type="submit">Renew</button>
-            </form>
-          </li>
-        ))}
-      </ul>
-      <h2>Holds</h2>
-      <ul>
-        {props.holds.map((hold) => (
-          <li>
-            {hold.title} {hold.status} {hold.position}
-            <form method="post" action={`/account/holds/${hold.id}/cancel`}>
-              {csrfField(props.csrf)}
-              <button type="submit">Cancel</button>
-            </form>
-          </li>
-        ))}
-      </ul>
-      <h2>Borrowing history</h2>
-      <ul>
-        {props.history.map((loan) => (
-          <li>{loan.title} returned {loan.returned_at.slice(0, 10)}</li>
-        ))}
-      </ul>
-      <h2>Contact details</h2>
-      <form class="stack" method="post" action="/account">
-        {csrfField(props.csrf)}
-        <label>Email <input value={props.contact.email} readonly /></label>
-        <label>Preferred name <input name="preferred_name" value={props.contact.preferred_name} /></label>
-        <label>Phone <input name="phone" value={props.contact.phone} /></label>
-        <button type="submit">Save</button>
-      </form>
+
+      <p class="label">Current loans</p>
+      {props.loans.length > 0 ? (
+        <ul class="squares">
+          {props.loans.map((loan) => (
+            <li>
+              <cite class="work">{loan.title}</cite> <span class="call">{loan.barcode}</span> due {loan.due_at.slice(0, 10)}
+              <form method="post" action={`/account/loans/${loan.id}/renew`}>
+                {csrfField(props.csrf)}
+                <button class="btn secondary" type="submit" disabled={loan.renewalsLeft === 0}>Renew</button>
+              </form>
+            </li>
+          ))}
+        </ul>
+      ) : (
+        <p class="empty">Nothing on loan.</p>
+      )}
+
+      <p class="label">Holds</p>
+      {props.holds.length > 0 ? (
+        <ul class="squares">
+          {props.holds.map((hold) => (
+            <li>
+              <cite class="work">{hold.title}</cite> {hold.status} {hold.position}
+              <form method="post" action={`/account/holds/${hold.id}/cancel`}>
+                {csrfField(props.csrf)}
+                <button class="btn secondary" type="submit">Cancel</button>
+              </form>
+            </li>
+          ))}
+        </ul>
+      ) : (
+        <p class="empty">No holds. Reserve a book from its catalogue page.</p>
+      )}
+
       {props.phoneCirc ? (
         <>
-          <h2>Return</h2>
-          <form method="post" action="/app/checkin">
+          <p class="label">Borrow or return</p>
+          <p><a class="btn primary" href="/account/scan">Scan a barcode</a></p>
+          <form class="stack" method="post" action="/app/checkin">
             {csrfField(props.csrf)}
-            <label>Where are you returning it? <input name="branch" value={props.returnBranch ?? ""} required /></label>
-            <label>Barcode <input name="barcode" required /></label>
-            <button type="submit">Return</button>
+            <label class="field">Where are you returning it?
+              <select class="medium" name="branch" required>
+                {(props.branches ?? []).map((branch) => (
+                  <option value={branch.code} selected={branch.code === props.returnBranch}>{branch.label}</option>
+                ))}
+              </select>
+            </label>
+            <label class="field">Barcode
+              <input class="short" name="barcode" required />
+            </label>
+            <button class="btn secondary" type="submit">Return</button>
           </form>
-          <form method="post" action="/app/checkout">
+          <form class="stack" method="post" action="/app/checkout">
             {csrfField(props.csrf)}
-            <label>Check out barcode <input name="barcode" required /></label>
-            <button type="submit">Check out</button>
+            <label class="field">Check out barcode
+              <input class="short" name="barcode" required />
+            </label>
+            <button class="btn secondary" type="submit">Check out</button>
           </form>
         </>
       ) : null}
-      <h2>Reminders</h2>
-      <form method="post" action="/account/push">
+
+      <details class="fold">
+        <summary>Borrowing history</summary>
+        {props.history.length > 0 ? (
+          <ul class="squares">
+            {props.history.map((loan) => (
+              <li><cite class="work">{loan.title}</cite> returned {loan.returned_at.slice(0, 10)}</li>
+            ))}
+          </ul>
+        ) : (
+          <p class="empty">No history yet.</p>
+        )}
+      </details>
+
+      <details class="fold">
+        <summary>Contact details</summary>
+        {props.photo ? (
+          <>
+            <img class="portrait" src="/account/photo" alt="" />
+            <p class="muted">From your Google account</p>
+          </>
+        ) : null}
+        <form class="stack" method="post" action="/account">
+          {csrfField(props.csrf)}
+          <label class="field">Email
+            <input class="medium" value={props.contact.email} readonly />
+          </label>
+          <label class="field">Preferred name
+            <input class="medium" name="preferred_name" value={props.contact.preferred_name} />
+          </label>
+          <label class="field">Phone
+            <input class="short" type="tel" name="phone" value={props.contact.phone} />
+          </label>
+          <button class="btn primary" type="submit">Save</button>
+        </form>
+      </details>
+
+      <p class="label">Reminders</p>
+      <form class="stack" method="post" action="/account/push">
         {csrfField(props.csrf)}
-        <label>Endpoint <input name="endpoint" placeholder="https://example.org.nz/push" /></label>
-        <label>Key <input name="p256dh" /></label>
-        <label>Auth <input name="auth" /></label>
-        <button type="submit">Turn on reminders</button>
-      </form>
-      <form method="post" action="/auth/sign-out" data-sign-out="1">
-        {csrfField(props.csrf)}
-        <button type="submit">Sign out</button>
+        <label class="field">Endpoint
+          <input name="endpoint" placeholder="https://example.org.nz/push" />
+        </label>
+        <label class="field">Key
+          <input name="p256dh" />
+        </label>
+        <label class="field">Auth
+          <input name="auth" />
+        </label>
+        <button class="btn secondary" type="submit">Turn on reminders</button>
       </form>
       <script src="/pwa.js" />
     </Layout>
   );
 }
+
+export function AppHomePage(props: {
+  csrf: string;
+  signedIn: boolean;
+  signedInName?: string;
+  loans: { id: number; title: string; due_at: string; barcode: string }[];
+}) {
+  return (
+    <Layout title="App" csrf={props.csrf} app signedInName={props.signedInName} kicker="My account">
+      {props.signedIn ? (
+        <>
+          <h1>Borrow with the app</h1>
+          <p><a class="btn primary app-action" href="/account/scan?mode=borrow">Scan to borrow</a></p>
+          <p><a class="btn secondary app-action" href="/account/scan?mode=return">Scan to return</a></p>
+          <p class="label">Current loans</p>
+          {props.loans.length > 0 ? (
+            <ul class="squares">
+              {props.loans.map((loan) => (
+                <li><cite class="work">{loan.title}</cite> due {loan.due_at.slice(0, 10)}</li>
+              ))}
+            </ul>
+          ) : (
+            <p class="empty">Nothing on loan.</p>
+          )}
+        </>
+      ) : (
+        <>
+          <h1>Borrow with the app</h1>
+          <p><a class="btn primary" href="/auth?next=/app">Sign in</a></p>
+        </>
+      )}
+      <div data-a2hs>
+        <p class="muted">On iPhone or iPad, use Share, then Add to Home Screen. On Android, install the app from the browser menu.</p>
+      </div>
+      <script src="/pwa.js" />
+      <script src="/a2hs.js" />
+    </Layout>
+  );
+}
+
+export function DeskCheckoutPage(props: {
+  csrf: string;
+  path?: string;
+  staffEmail?: string;
+  isAdmin?: boolean;
+  flash?: string;
+  patron?: { id: number; name: string; card: string; category: string } | null;
+  rows?: { title: string; barcode: string; dueAt: string; ok: boolean; message?: string }[];
+  error?: string;
+  override?: boolean;
+  branchOptions?: { code: string; label: string }[];
+}) {
+  return (
+    <Layout
+      title="Check out"
+      staff
+      csrf={props.csrf}
+      path={props.path ?? "/staff/checkout"}
+      staffEmail={props.staffEmail}
+      isAdmin={props.isAdmin}
+      flash={props.flash}
+    >
+      <h1>Check out</h1>
+      {!props.patron ? (
+        <form class="stack" method="post" action="/staff/checkout" hx-post="/staff/checkout" hx-target="#desk-live" hx-swap="outerHTML">
+          {csrfField(props.csrf)}
+          <label class="field">Borrower <span class="required-note">Required</span>
+            <input
+              class="medium"
+              name="patron"
+              list="patron-suggest"
+              required
+              autofocus
+              placeholder="Name, card, or email"
+              hx-get="/staff/patrons/suggest"
+              hx-trigger="keyup changed delay:200ms, search"
+              hx-target="#patron-suggest"
+              hx-include="this"
+              autocomplete="off"
+            />
+            <datalist id="patron-suggest" />
+          </label>
+          <button class="btn primary" type="submit">Find borrower</button>
+        </form>
+      ) : (
+        <div class="receipt" id="borrower-card">
+          <strong>{props.patron.name}</strong>
+          <span class="call">{props.patron.card}</span>
+          <span class="muted">{props.patron.category}</span>
+        </div>
+      )}
+      {props.patron ? (
+        <form
+          class="stack"
+          method="post"
+          action="/staff/checkout"
+          hx-post="/staff/checkout"
+          hx-target="#desk-live"
+          hx-swap="beforeend"
+        >
+          {csrfField(props.csrf)}
+          <input type="hidden" name="patron_id" value={String(props.patron.id)} />
+          <label class="field">Barcode <span class="required-note">Required</span>
+            <input
+              class="short"
+              name="barcode"
+              required
+              autofocus
+              aria-invalid={props.error ? "true" : undefined}
+              aria-describedby={props.error ? "checkout-error" : undefined}
+            />
+          </label>
+          {props.override ? <input type="hidden" name="override" value="1" /> : null}
+          <button class="btn primary" type="submit">Lend</button>
+        </form>
+      ) : null}
+      {props.error ? (
+        <div class="error" id="checkout-error" role="alert">
+          <p>{props.error}</p>
+          {props.patron ? (
+            <form class="stack" method="post" action="/staff/checkout">
+              {csrfField(props.csrf)}
+              <input type="hidden" name="patron_id" value={String(props.patron.id)} />
+              <input type="hidden" name="barcode" value={(props.rows ?? []).at(-1)?.barcode ?? ""} />
+              <input type="hidden" name="override" value="1" />
+              <button class="btn secondary" type="submit">Lend anyway</button>
+            </form>
+          ) : null}
+        </div>
+      ) : null}
+      <div id="desk-live" aria-live="polite">
+        {(props.rows ?? []).map((row) => (
+          <p class={row.ok ? "banner good" : "error"}>
+            {row.ok ? <>Lent <cite class="work">{row.title}</cite> · due {row.dueAt.slice(0, 10)}</> : row.message}
+          </p>
+        ))}
+      </div>
+    </Layout>
+  );
+}
+
+export function DeskCheckinPage(props: {
+  csrf: string;
+  path?: string;
+  staffEmail?: string;
+  branches: { code: string; label: string }[];
+  branch?: string;
+  rows?: { barcode: string; message: string; ok: boolean }[];
+}) {
+  return (
+    <Layout
+      title="Check in"
+      staff
+      csrf={props.csrf}
+      path={props.path ?? "/staff/checkin"}
+      staffEmail={props.staffEmail}
+      kicker={props.branch ? `Staff · ${displayCode(props.branch, Object.fromEntries(props.branches.map((b) => [b.code, b.label])))}` : "Staff"}
+    >
+      <h1>Check in</h1>
+      <form
+        class="stack"
+        method="post"
+        action="/staff/checkin"
+        hx-post="/staff/checkin"
+        hx-target="#checkin-live"
+        hx-swap="afterbegin"
+      >
+        {csrfField(props.csrf)}
+        <label class="field">Branch
+          <select class="medium" name="branch" required>
+            {props.branches.map((branch) => (
+              <option value={branch.code} selected={branch.code === props.branch}>{branch.label}</option>
+            ))}
+          </select>
+        </label>
+        <label class="field">Barcode <span class="required-note">Required</span>
+          <input class="short" name="barcode" required autofocus />
+        </label>
+        <button class="btn primary" type="submit">Return</button>
+      </form>
+      <div id="checkin-live" aria-live="polite">
+        {(props.rows ?? []).map((row) => (
+          <p class={row.ok ? "banner good" : "error"}>{row.barcode}: {row.message}</p>
+        ))}
+      </div>
+    </Layout>
+  );
+}
+
+export { B_SUBCLASSES, LC_CLASSES };
 
 function facetHref(facet: Facet): string {
   if (facet.name === "branch") return `/?branch=${encodeURIComponent(facet.value)}`;
@@ -457,5 +1031,6 @@ function facetHref(facet: Facet): string {
   if (facet.name === "item_type") return `/?type=${encodeURIComponent(facet.value)}`;
   if (facet.name === "collection") return `/?collection=${encodeURIComponent(facet.value)}`;
   if (facet.name === "decade") return `/?decade=${encodeURIComponent(facet.value.slice(0, 3))}`;
-  return `/?q=${encodeURIComponent(`au:"${facet.value}"`)}`;
+  if (facet.name === "author") return `/?q=${encodeURIComponent(`au:"${facet.value}"`)}`;
+  return `/?q=${encodeURIComponent(facet.value)}`;
 }

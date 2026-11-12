@@ -82,8 +82,9 @@ describe("the rest of the catalogue", () => {
       method: "POST",
       headers: { cookie: patron.cookie, "content-type": "application/x-www-form-urlencoded" },
       body: `csrf=${patron.csrf}&pickup=NORTH`,
+      redirect: "manual",
     });
-    expect(hold.status).toBe(200);
+    expect(hold.status).toBe(302);
     const queued = await db.get<{ n: number }>("select count(*) as n from holds where status = 'queued'");
     expect(queued?.n).toBe(1);
   });
@@ -138,7 +139,7 @@ describe("the rest of the catalogue", () => {
     const missing = await app.request("http://example.org.nz/staff/call-numbers", { headers: { cookie: staff.cookie } });
     const missingText = await missing.text();
     expect(missingText).toContain("2026-0099");
-    expect(missingText).not.toContain("Empty title");
+    expect(missingText).toContain("Empty title");
     await db.run("delete from items where barcode = ?", ["2026-0099"]);
     const removed = await app.request(`http://example.org.nz/staff/records/${empty}/delete`, {
       method: "POST",
@@ -172,12 +173,12 @@ describe("the rest of the catalogue", () => {
     expect(locked.status).toBe(302);
     expect(locked.headers.get("location")).toBe("/kiosk");
     const kiosk = await app.request("http://example.org.nz/kiosk.js");
-    expect(await kiosk.text()).toContain("120000");
+    expect(await kiosk.text()).toContain("90000");
     const screen = await app.request("http://example.org.nz/kiosk");
     const screenText = await screen.text();
-    expect(screenText).toContain("Borrow with the app");
+    expect(screenText).toContain("Borrow with your phone");
     expect(screenText).toContain("data-key");
-    expect(screenText).toContain("borrow at the desk");
+    expect(screenText).toContain("Ask at the desk");
     const worker = await app.request("http://example.org.nz/sw.js");
     const workerText = await worker.text();
     expect(workerText).toContain("/account");
@@ -204,7 +205,7 @@ describe("the rest of the catalogue", () => {
     const setting = await app.request("http://example.org.nz/staff/settings", {
       method: "POST",
       headers: { cookie: staff.cookie, "content-type": "application/x-www-form-urlencoded" },
-      body: `csrf=${staff.csrf}&key=library_name&value=Example%20Library`,
+      body: `csrf=${staff.csrf}&library_name=Example%20Library`,
       redirect: "manual",
     });
     expect(setting.status).toBe(302);
@@ -241,7 +242,7 @@ describe("the rest of the catalogue", () => {
     const away = await app.request("http://example.org.nz/staff/items/away", { headers: { cookie: staff.cookie } });
     expect(away.status).toBe(200);
     const reports = await app.request("http://example.org.nz/staff/reports?branch=NORTH", { headers: { cookie: staff.cookie } });
-    expect(await reports.text()).toContain("BOOK");
+    expect(await reports.text()).toContain("Book");
     const copy = await app.request("http://example.org.nz/staff/copy", { headers: { cookie: staff.cookie } });
     expect(await copy.text()).toContain("An ISBN goes straight");
     const names = await app.request("http://example.org.nz/staff/authorities/import", { headers: { cookie: staff.cookie } });
@@ -275,8 +276,9 @@ describe("the rest of the catalogue", () => {
       method: "POST",
       headers: { cookie: patron.cookie, "content-type": "application/x-www-form-urlencoded" },
       body: `csrf=${patron.csrf}&barcode=2026-0001`,
+      redirect: "manual",
     });
-    expect(checkout.status).toBe(200);
+    expect(checkout.status).toBe(302);
     const audit = await db.get<{ actor_type: string }>("select actor_type from audit_log where action = 'checkout'");
     expect(audit?.actor_type).toBe("patron phone");
     await db.run("insert into patrons (card_number, surname, first_name, category, email, status) values ('C0002', 'Other', 'Bea', 'STUDENT', 'bea@example.org.nz', 'active')");
@@ -285,8 +287,10 @@ describe("the rest of the catalogue", () => {
       method: "POST",
       headers: { cookie: patron.cookie, "content-type": "application/x-www-form-urlencoded" },
       body: `csrf=${patron.csrf}&branch=NORTH&barcode=2026-0001`,
+      redirect: "manual",
     });
-    expect(await returned.text()).toContain("Leave this on the holds shelf.");
+    expect(returned.status).toBe(302);
+    expect(returned.headers.get("set-cookie") ?? "").toMatch(/flash=.*holds/i);
   });
 
   it("BR-1 keeps both branches, CAT-4 stores the copy fields, COPY-4 reads a source, LBL-3 saves a template, LBL-4 queues a label, REF-4 refuses a hold, REF-5 counts a use, REF-6 filters stocktake, TOPIC-2 suggests a heading, TOPIC-5 lists topics, and KOHA-5 exports patron columns", async () => {
@@ -307,8 +311,10 @@ describe("the rest of the catalogue", () => {
       method: "POST",
       headers: { cookie: patron.cookie, "content-type": "application/x-www-form-urlencoded" },
       body: `csrf=${patron.csrf}&barcode=2026-0001`,
+      redirect: "manual",
     });
-    expect(use.status).toBe(200);
+    expect(use.status).toBe(302);
+    expect(use.headers.get("set-cookie") ?? "").toMatch(/flash=.*Use%20recorded/i);
     const uses = await db.get<{ n: number }>("select count(*) as n from local_uses");
     expect(uses?.n).toBe(1);
     const copy = await app.request("http://example.org.nz/staff/records/1/items", {
