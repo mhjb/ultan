@@ -18,6 +18,7 @@ const catalogue = [
   { href: "/staff/copy", label: "Copy a record" },
   { href: "/staff/call-numbers", label: "Needs a call number" },
   { href: "/staff/authorities", label: "Authorities" },
+  { href: "/staff/cleanup", label: "Clean-up" },
   { href: "/staff/topics", label: "Topics" },
   { href: "/staff/lists", label: "Lists" },
   { href: "/staff/labels", label: "Labels" },

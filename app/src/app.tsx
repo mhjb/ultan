@@ -8,7 +8,14 @@ import { lcShapeWarning, spineLines } from "./domain/call-number.ts";
 import { nextItemBarcode } from "./domain/items.ts";
 import { queuePosition } from "./domain/holds.ts";
 import { ownershipTemplate, resolveTemplate, spineTemplate, toLabelHtml, toZpl } from "./domain/labels.ts";
-import { analyticsToken, copySourceSchema, defaultCopySource, nearHeadingMatches, staffMayUseBranch, usageEvent, weeklySummary } from "./domain/finish.ts";
+import {
+  authorClusterGroups,
+  authorStringClusters,
+  proposeTitleCase,
+  replaceTitle245,
+  titleNeedsCleanup,
+} from "./domain/cleanup.ts";
+import { analyticsToken, copySourceSchema, defaultCopySource, nearDuplicateGroups, nearHeadingMatches, staffMayUseBranch, usageEvent, weeklySummary } from "./domain/finish.ts";
 import { duplicateWarning, extractRecord, linkExactHeadings, marcFromLines, marcFromQuickForm, marcToLines, normaliseHeading, overlayMarc, type MarcRecord } from "./domain/marc.ts";
 import { googleNameFill, loanIdsToAnonymise, nextCardNumber, patronPhotoKey, registrationIsApproved } from "./domain/patrons.ts";
 import type { Database } from "./db/database.ts";
@@ -19,6 +26,7 @@ import { recordPage, searchRecords } from "./services/search.ts";
 import { flashRedirect, takeFlash } from "./web/flash.ts";
 import { isHtmx, renderDesk, renderDeskError } from "./web/htmx.ts";
 import { csrfField, Layout } from "./web/layout.tsx";
+import { absoluteUrl, catalogueDescription, recordDescription, SocialHead } from "./web/seo.tsx";
 import { staffShell } from "./web/staff-context.ts";
 import { dumpDatabase } from "./jobs/backup.ts";
 import { previewNotices } from "./jobs/notices.ts";
@@ -452,6 +460,23 @@ export function createApp(db: Database, options: AppOptions = {}) {
     }
     await next();
     const type = c.res.headers.get("content-type") ?? "";
+    const publicHtml =
+      type.includes("text/html") &&
+      c.req.method === "GET" &&
+      c.res.status === 200 &&
+      !isHtmx(c) &&
+      !path.startsWith("/staff") &&
+      !path.startsWith("/account") &&
+      !path.startsWith("/auth") &&
+      !path.startsWith("/kiosk");
+    if (publicHtml) {
+      const event = usageEvent({ kind: "pageview", label: "site" });
+      await db.run(
+        `insert into usage_days (day, kind, label, count) values (?, ?, ?, 1)
+         on conflict(day, kind, label) do update set count = count + 1`,
+        [now().toISOString().slice(0, 10), event.kind, event.label],
+      ).catch(() => undefined);
+    }
     const token = type.includes("text/html") ? await setting(db, "analytics_token") : null;
     const beacon = analyticsToken(token);
     c.header(
@@ -532,7 +557,16 @@ export function createApp(db: Database, options: AppOptions = {}) {
       ? await db.get<{ preferred_name: string; first_name: string }>("select preferred_name, first_name from patrons where id = ?", [c.get("patronId")])
       : null;
     const filtering = Boolean(
-      query || state.branch || state.type || state.collection || state.decade || state.lcc || state.available || au || su,
+      query ||
+        state.branch ||
+        state.type ||
+        state.collection ||
+        state.decade ||
+        state.lcc ||
+        state.available ||
+        au ||
+        su ||
+        (state.sort && state.sort !== "relevance"),
     );
     const clearBase = { q: query, sort: state.sort };
     const selected = [
@@ -551,37 +585,48 @@ export function createApp(db: Database, options: AppOptions = {}) {
     const newest = filtering
       ? []
       : (await searchRecords(db, "", { sort: "newest", limit: 8, offset: 0 })).hits;
-    return c.html(
-      <HomePage
-        query={query}
-        searching={filtering}
-        hits={result.hits}
-        facets={result.facets}
-        total={result.total}
-        offset={offset}
-        state={state}
-        selected={selected}
-        staff={c.get("staffRole") != null}
-        csrf={c.get("csrf")}
-        signedInName={patron?.preferred_name || patron?.first_name || undefined}
-        branchLabels={labels.branches}
-        collectionLabels={labels.collections}
-        itemTypeLabels={labels.itemTypes}
-        sort={c.req.query("sort") ?? "relevance"}
-        openingLine={openingLine || undefined}
-        newTitles={newest}
-        classCounts={LC_CLASSES.map((row) => ({
-          letter: row.letter,
-          name: row.name,
-          count: countMap.get(row.letter) ?? 0,
-        }))}
-        bSubclasses={B_SUBCLASSES.map((row) => ({
-          code: row.letter,
-          name: row.name,
-          count: bMap.get(row.letter) ?? 0,
-        }))}
-      />,
-    );
+    const origin = new URL(c.req.url).origin;
+    const homeProps = {
+      query,
+      searching: filtering,
+      hits: result.hits,
+      facets: result.facets,
+      total: result.total,
+      offset,
+      state,
+      selected,
+      staff: c.get("staffRole") != null,
+      csrf: c.get("csrf"),
+      signedInName: patron?.preferred_name || patron?.first_name || undefined,
+      branchLabels: labels.branches,
+      collectionLabels: labels.collections,
+      itemTypeLabels: labels.itemTypes,
+      sort: c.req.query("sort") ?? "relevance",
+      openingLine: openingLine || undefined,
+      newTitles: newest,
+      classCounts: LC_CLASSES.map((row) => ({
+        letter: row.letter,
+        name: row.name,
+        count: countMap.get(row.letter) ?? 0,
+      })),
+      bSubclasses: B_SUBCLASSES.map((row) => ({
+        code: row.letter,
+        name: row.name,
+        count: bMap.get(row.letter) ?? 0,
+      })),
+      head: (
+        <SocialHead
+          title="Catalogue"
+          description={catalogueDescription()}
+          url={absoluteUrl(origin, c.req.path + (c.req.url.includes("?") ? `?${c.req.url.split("?")[1]}` : ""))}
+          type="website"
+        />
+      ),
+    };
+    if (isHtmx(c)) {
+      return c.html(<HomePage {...homeProps} liveFragment />);
+    }
+    return c.html(<HomePage {...homeProps} />);
   });
 
   app.get("/browse/:letter", async (c) => {
@@ -613,6 +658,8 @@ export function createApp(db: Database, options: AppOptions = {}) {
     const patron = c.get("patronId")
       ? await db.get<{ preferred_name: string; first_name: string }>("select preferred_name, first_name from patrons where id = ?", [c.get("patronId")])
       : null;
+    const origin = new URL(c.req.url).origin;
+    const hasCover = Boolean(options.bucket && (await options.bucket.get(coverRecordKey(page.record.id))));
     return c.html(
       <RecordPage
         record={page.record}
@@ -624,6 +671,15 @@ export function createApp(db: Database, options: AppOptions = {}) {
         branchLabels={labels.branches}
         collectionLabels={labels.collections}
         branches={branches}
+        head={
+          <SocialHead
+            title={page.record.title}
+            description={recordDescription(page.record)}
+            url={absoluteUrl(origin, `/records/${page.record.id}`)}
+            type="book"
+            image={hasCover ? absoluteUrl(origin, `/covers/record/${page.record.id}`) : null}
+          />
+        }
       />,
     );
   });
@@ -1051,12 +1107,36 @@ export function createApp(db: Database, options: AppOptions = {}) {
   app.post("/staff/patrons/:id", async (c) => {
     const id = Number(c.req.param("id"));
     const fields = patronInput(c.get("form"));
+    const existing = await db.get<{ phone_circ_enabled: number }>("select phone_circ_enabled from patrons where id = ?", [id]);
+    // Phone toggle has its own form; keep the flag when Details is saved without that checkbox.
+    const phoneCirc =
+      "phone_circ_enabled" in c.get("form") ? fields.phone_circ_enabled : (existing?.phone_circ_enabled ?? 0);
     await db.run(
       `update patrons set surname = ?, first_name = ?, preferred_name = ?, category = ?, email = ?, phone = ?, expiry = ?, staff_note = ?, restriction_note = ?, restricted_until = ?, phone_circ_enabled = ?
        where id = ?`,
-      [fields.surname, fields.first_name, fields.preferred_name, fields.category, fields.email, fields.phone, fields.expiry || null, fields.staff_note, fields.restriction_note, fields.restricted_until || null, fields.phone_circ_enabled, id],
+      [fields.surname, fields.first_name, fields.preferred_name, fields.category, fields.email, fields.phone, fields.expiry || null, fields.staff_note, fields.restriction_note, fields.restricted_until || null, phoneCirc, id],
     );
     return c.redirect(`/staff/patrons/${id}`);
+  });
+
+  app.post("/staff/patrons/:id/phone-circ", async (c) => {
+    const id = Number(c.req.param("id"));
+    const enabled = c.get("form").phone_circ_enabled === "1" ? 1 : 0;
+    const existing = await db.get<{ phone_circ_enabled: number }>("select phone_circ_enabled from patrons where id = ?", [id]);
+    if (!existing) {
+      return c.html(
+        <ErrorPage title="Borrower" message="Borrower not found." staff action={{ href: "/staff/patrons", label: "Borrowers" }} />,
+        404,
+      );
+    }
+    await db.run("update patrons set phone_circ_enabled = ? where id = ?", [enabled, id]);
+    if (existing.phone_circ_enabled !== enabled) {
+      await db.run(
+        `insert into audit_log (at, actor_type, actor_id, action, patron_id, details) values (?, 'staff', ?, ?, ?, ?)`,
+        [now().toISOString(), c.get("email"), enabled === 1 ? "phone-circ-on" : "phone-circ-off", id, "{}"],
+      );
+    }
+    return flashRedirect(c, `/staff/patrons/${id}`, enabled === 1 ? "Phone borrowing is on." : "Phone borrowing is off.");
   });
 
   app.get("/staff/patrons/:id/anonymise/confirm", async (c) => {
@@ -1650,12 +1730,110 @@ export function createApp(db: Database, options: AppOptions = {}) {
   });
 
   app.get("/staff/authorities", async (c) => {
-    const rows = await db.all<{ id: number; heading: string; type: string }>("select id, heading, type from authorities order by heading limit 100");
+    const q = (c.req.query("q") ?? "").trim();
+    const rows = await db.all<{ id: number; heading: string; type: string; n: number }>(
+      q
+        ? `select a.id, a.heading, a.type, count(r.record_id) as n
+           from authorities a left join record_authorities r on r.authority_id = a.id
+           where a.heading like ? and a.type in ('personal', 'corporate')
+           group by a.id order by a.heading limit 200`
+        : `select a.id, a.heading, a.type, count(r.record_id) as n
+           from authorities a left join record_authorities r on r.authority_id = a.id
+           where a.type in ('personal', 'corporate')
+           group by a.id order by n desc, a.heading limit 200`,
+      q ? [`%${q}%`] : [],
+    );
+    const exactDupes = nearDuplicateGroups(rows);
+    const clusters = authorClusterGroups(rows);
+    const authorRows = await db.all<{ author: string }>("select distinct author from records where trim(author) != '' order by author limit 2000");
+    const stringClusters = authorStringClusters(authorRows.map((row) => row.author));
+    const byId = new Map(rows.map((row) => [row.id, row]));
     return c.html(
-      <Layout title="Authorities" {...staffShell(c)}>
+      <Layout title="Authorities" {...staffShell(c, "/staff/authorities")}>
         <h1>Authorities</h1>
+        <p class="muted">Merge near-duplicate names so the catalogue facet shows one heading. Subjects stay on Topics.</p>
+        <p><a href="/staff/cleanup">Catalogue clean-up</a> · <a href="/staff/authorities/import">Import a heading</a></p>
+        <form class="search" action="/staff/authorities" method="get" role="search">
+          <label class="visually-hidden" for="auth-q">Find a heading</label>
+          <input id="auth-q" type="search" name="q" value={q} placeholder="Search headings" />
+          <button class="btn secondary" type="submit">Search</button>
+        </form>
+        <form class="stack" method="post" action="/staff/authorities/merge">
+          {csrfField(c.get("csrf"))}
+          <p class="label">Merge two headings</p>
+          <label class="field">Keep (winner id)
+            <input class="short" name="winner" type="number" required />
+          </label>
+          <label class="field">Merge away (loser id)
+            <input class="short" name="loser" type="number" required />
+          </label>
+          <button class="btn primary" type="submit">Merge</button>
+        </form>
+        {clusters.length > 0 ? (
+          <>
+            <p class="label">Near duplicates</p>
+            <ul class="squares">
+              {clusters.map((group) => (
+                <li>
+                  <span class="muted">{group.key}</span>
+                  <ul>
+                    {group.ids.map((id, index) => {
+                      const row = byId.get(id);
+                      return (
+                        <li>
+                          #{id} {row?.heading ?? group.headings[index]} ({row?.n ?? 0})
+                        </li>
+                      );
+                    })}
+                  </ul>
+                  {group.ids.length >= 2 ? (
+                    <form class="inline-form" method="post" action="/staff/authorities/merge">
+                      {csrfField(c.get("csrf"))}
+                      <input type="hidden" name="winner" value={String(group.ids[0])} />
+                      <input type="hidden" name="loser" value={String(group.ids[1])} />
+                      <button class="btn secondary" type="submit">
+                        Merge into #{group.ids[0]}
+                      </button>
+                    </form>
+                  ) : null}
+                </li>
+              ))}
+            </ul>
+          </>
+        ) : null}
+        {exactDupes.length > 0 ? (
+          <p class="muted">Exact normalised matches: {exactDupes.map((group) => group.headingNorm).join(", ")}</p>
+        ) : null}
+        {stringClusters.length > 0 ? (
+          <>
+            <p class="label">Author strings on records</p>
+            <ul class="squares">
+              {stringClusters.slice(0, 20).map((group) => (
+                <li>
+                  <span class="muted">{group.key}</span>
+                  {group.values.map((value) => (
+                    <div>{value}</div>
+                  ))}
+                  <form class="stack" method="post" action="/staff/authorities/harmonise-author">
+                    {csrfField(c.get("csrf"))}
+                    <input type="hidden" name="from" value={group.values[1]!} />
+                    <label class="field">Rewrite to
+                      <select class="medium" name="to">
+                        {group.values.map((value) => (
+                          <option value={value}>{value}</option>
+                        ))}
+                      </select>
+                    </label>
+                    <button class="btn secondary" type="submit">Rewrite second form</button>
+                  </form>
+                </li>
+              ))}
+            </ul>
+          </>
+        ) : null}
         <form class="stack" method="post" action="/staff/authorities">
           {csrfField(c.get("csrf"))}
+          <p class="label">Add</p>
           <label class="field">Heading <span class="required-note">Required</span>
             <input class="medium" name="heading" required />
           </label>
@@ -1668,11 +1846,37 @@ export function createApp(db: Database, options: AppOptions = {}) {
           </label>
           <button class="btn primary" type="submit">Add</button>
         </form>
-        {rows.length === 0 ? <p class="empty">No authorities yet.</p> : (
-          <ul class="squares">{rows.map((row) => <li>{row.heading} <span class="muted">{row.type}</span></li>)}</ul>
+        {rows.length === 0 ? <p class="empty">No name authorities yet.</p> : (
+          <ul class="squares">
+            {rows.map((row) => (
+              <li>
+                <span class="call">#{row.id}</span> {row.heading}{" "}
+                <span class="muted">{row.type} · {row.n}</span>
+              </li>
+            ))}
+          </ul>
         )}
       </Layout>,
     );
+  });
+
+  app.post("/staff/authorities/harmonise-author", async (c) => {
+    const from = z.string().min(1).max(500).parse(c.get("form").from);
+    const to = z.string().min(1).max(500).parse(c.get("form").to);
+    if (from === to) return c.redirect("/staff/authorities");
+    const rows = await db.all<{ id: number; marc: string }>("select id, marc from records where author = ?", [from]);
+    for (const row of rows) {
+      const marc = JSON.parse(row.marc) as MarcRecord;
+      const fields = marc.fields.map((field) => {
+        const tag = Object.keys(field)[0] ?? "";
+        if (tag !== "100" && tag !== "700") return field;
+        const data = field[tag] as { ind1: string; ind2: string; subfields: Record<string, string>[] };
+        const subfields = data.subfields.map((sub) => ("a" in sub && sub.a === from ? { a: to } : sub));
+        return { [tag]: { ...data, subfields } };
+      });
+      await updateRecord(db, row.id, { ...marc, fields }, { now: now().toISOString(), actor: c.get("email"), source: "authority relink" });
+    }
+    return flashRedirect(c, "/staff/authorities", `Rewrote ${rows.length} records to ${to}.`);
   });
 
   app.post("/staff/authorities", async (c) => {
@@ -1685,6 +1889,56 @@ export function createApp(db: Database, options: AppOptions = {}) {
       [type, heading, normaliseHeading(heading), JSON.stringify(marc)],
     );
     return c.redirect("/staff/authorities");
+  });
+
+  app.get("/staff/cleanup", async (c) => {
+    const rows = await db.all<{ id: number; title: string }>(
+      "select id, title from records where title != '' order by id desc limit 400",
+    );
+    const queue = rows
+      .filter((row) => titleNeedsCleanup(row.title))
+      .slice(0, 40)
+      .map((row) => ({ id: row.id, title: row.title, proposed: proposeTitleCase(row.title) }));
+    return c.html(
+      <Layout title="Catalogue clean-up" {...staffShell(c, "/staff/cleanup")}>
+        <h1>Catalogue clean-up</h1>
+        <p class="muted">Title capitalisation suggestions. Nothing is changed until you apply it.</p>
+        {queue.length === 0 ? <p class="empty">No title issues found in the latest scan.</p> : (
+          <ul class="squares">
+            {queue.map((row) => (
+              <li>
+                <a href={`/staff/records/${row.id}`}><cite class="work">{row.title}</cite></a>
+                <div class="muted">Suggested: {row.proposed}</div>
+                <form class="inline-form" method="post" action={`/staff/cleanup/titles/${row.id}`}>
+                  {csrfField(c.get("csrf"))}
+                  <input type="hidden" name="title" value={row.proposed} />
+                  <button class="btn primary" type="submit">Apply</button>
+                </form>
+              </li>
+            ))}
+          </ul>
+        )}
+      </Layout>,
+    );
+  });
+
+  app.post("/staff/cleanup/titles/:id", async (c) => {
+    const id = Number(c.req.param("id"));
+    const title = z.string().min(1).max(500).parse(c.get("form").title);
+    const row = await db.get<{ marc: string }>("select marc from records where id = ?", [id]);
+    if (!row) {
+      return c.html(
+        <ErrorPage title="Clean-up" message="Record not found." staff action={{ href: "/staff/cleanup", label: "Clean-up" }} />,
+        404,
+      );
+    }
+    const marc = JSON.parse(row.marc) as MarcRecord;
+    await updateRecord(db, id, replaceTitle245(marc, title), {
+      now: now().toISOString(),
+      actor: c.get("email"),
+      source: "staff edit",
+    });
+    return flashRedirect(c, "/staff/cleanup", "Title updated.");
   });
 
   app.get("/staff/reports/loans", async (c) => {
@@ -1751,15 +2005,72 @@ export function createApp(db: Database, options: AppOptions = {}) {
 
   app.get("/manifest.webmanifest", async (c) => {
     const library = await identity(db);
+    const origin = new URL(c.req.url).origin;
     return c.json({
       id: "/",
       name: library.name,
       short_name: library.shortName,
       start_url: "/account",
       display: "standalone",
-      background_color: "#f7f1e8",
-      theme_color: "#f7f1e8",
+      background_color: "#F6F5F1",
+      theme_color: "#F5C400",
+      icons: [
+        { src: `${origin}/favicon.svg`, sizes: "any", type: "image/svg+xml", purpose: "any" },
+      ],
     });
+  });
+
+  app.get("/favicon.svg", async (c) => {
+    const library = await identity(db);
+    const initials = library.shortName
+      .split(/\s+/)
+      .map((part) => part[0] ?? "")
+      .join("")
+      .slice(0, 2)
+      .toUpperCase() || "L";
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img"><rect width="64" height="64" fill="#F5C400"/><text x="32" y="40" text-anchor="middle" font-family="system-ui,sans-serif" font-size="28" font-weight="700" fill="#1A1A18">${initials}</text></svg>`;
+    return c.body(svg, 200, {
+      "content-type": "image/svg+xml; charset=utf-8",
+      "cache-control": "public, max-age=86400",
+    });
+  });
+
+  app.get("/robots.txt", (c) => {
+    const body = [
+      "User-agent: *",
+      "Allow: /",
+      "Allow: /records",
+      "Allow: /search",
+      "Allow: /lists",
+      "Disallow: /staff",
+      "Disallow: /account",
+      "Disallow: /auth",
+      "Disallow: /kiosk",
+      "Disallow: /app",
+      "Disallow: /register",
+      `Sitemap: ${new URL(c.req.url).origin}/sitemap.xml`,
+      "",
+    ].join("\n");
+    return c.text(body, 200, { "content-type": "text/plain; charset=utf-8" });
+  });
+
+  app.get("/sitemap.xml", async (c) => {
+    const origin = new URL(c.req.url).origin;
+    const rows = await db.all<{ id: number; updated_at: string; created_at: string }>(
+      "select id, updated_at, created_at from records order by id limit 50000",
+    );
+    const urls = [
+      `<url><loc>${origin}/</loc></url>`,
+      ...rows.map((row) => {
+        const lastmod = (row.updated_at || row.created_at || "").slice(0, 10);
+        return `<url><loc>${origin}/records/${row.id}</loc>${lastmod ? `<lastmod>${lastmod}</lastmod>` : ""}</url>`;
+      }),
+    ];
+    return c.body(
+      `<?xml version="1.0" encoding="UTF-8"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">${urls.join("")}</urlset>`,
+      200,
+      { "content-type": "application/xml; charset=utf-8" },
+    );
   });
 
   app.get("/register", async (c) => {

@@ -9,6 +9,7 @@ export function Layout(props: {
   staff?: boolean;
   kiosk?: boolean;
   app?: boolean;
+  htmx?: boolean;
   kicker?: string;
   path?: string;
   isAdmin?: boolean;
@@ -16,11 +17,14 @@ export function Layout(props: {
   staffEmail?: string;
   flash?: string;
   head?: Child;
+  noindex?: boolean;
   children: Child;
 }) {
   const name = libraryName();
   const shortName = libraryShortName();
   const dense = props.app || props.staff;
+  const loadHtmx = Boolean(props.staff || props.app || props.htmx);
+  const privateSurface = Boolean(props.staff || props.app || props.kiosk || props.noindex);
   const kicker =
     props.kicker ??
     (props.kiosk ? "Kiosk" : props.staff ? "Staff" : props.app ? "My account" : "Catalogue");
@@ -30,17 +34,20 @@ export function Layout(props: {
         <meta charset="utf-8" />
         <meta name="viewport" content="width=device-width, initial-scale=1" />
         <title>{props.title ? `${props.title} — ${shortName}` : name}</title>
+        <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+        <link rel="apple-touch-icon" href="/favicon.svg" />
         <link rel="preload" href="/fonts/ibm-plex-sans-latin-400.woff2" as="font" type="font/woff2" crossorigin="anonymous" />
         <link rel="stylesheet" href="/site.css" />
         <link rel="manifest" href="/manifest.webmanifest" />
-        {props.staff || props.app ? (
+        {loadHtmx ? (
           <meta
             name="htmx-config"
             content='{"responseHandling":[{"code":"204","swap":false},{"code":"[23]..","swap":true},{"code":"422","swap":true},{"code":"[45]..","swap":false,"error":true}]}'
           />
         ) : null}
+        {privateSurface ? <meta name="robots" content="noindex,nofollow" /> : null}
         {props.head}
-        {props.staff || props.app ? <script src="/vendor/htmx.min.js"></script> : null}
+        {loadHtmx ? <script src="/vendor/htmx.min.js"></script> : null}
       </head>
       <body
         class={[dense ? "app" : "", props.kiosk ? "kiosk-body" : ""].filter(Boolean).join(" ") || undefined}

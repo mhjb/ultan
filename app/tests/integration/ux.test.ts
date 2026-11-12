@@ -266,4 +266,117 @@ describe("UI review behaviours", () => {
     expect(checkout.status).toBe(302);
     expect(checkout.headers.get("set-cookie") ?? "").toContain("flash=");
   });
+
+  it("OPAC-9 home: how to borrow, more newest, live search attrs, author/call links", async () => {
+    const db = await database();
+    const id = await catalogue(db);
+    const app = createApp(db, { now: () => now });
+    const home = await (await app.request("http://example.org.nz/")).text();
+    expect(home).toContain("How to borrow");
+    expect(home).toContain('href="/?sort=newest"');
+    expect(home).toContain("More new titles");
+    expect(home).toContain('hx-get="/"');
+    expect(home).toContain("og:title");
+    expect(home).toContain('rel="icon"');
+    expect(home).toContain("browse-aside");
+    expect(home).toContain("cover-fallback");
+    expect(home).toContain("this.hidden=true");
+    const results = await (await app.request("http://example.org.nz/?q=Example")).text();
+    expect(results).toContain(`href="/?au=${encodeURIComponent("A. Example")}"`);
+    expect(results).toContain("cn%3ABS2095");
+    const record = await (await app.request(`http://example.org.nz/records/${id}`)).text();
+    expect(record).toContain('property="og:type" content="book"');
+    expect(record).toContain("citation_title");
+  });
+
+  it("SEO-2 serves robots, sitemap and favicon", async () => {
+    const db = await database();
+    await catalogue(db);
+    const app = createApp(db, { now: () => now });
+    const robots = await (await app.request("http://example.org.nz/robots.txt")).text();
+    expect(robots).toContain("Disallow: /staff");
+    expect(robots).toContain("Sitemap:");
+    const sitemap = await (await app.request("http://example.org.nz/sitemap.xml")).text();
+    expect(sitemap).toContain("/records/1");
+    const icon = await app.request("http://example.org.nz/favicon.svg");
+    expect(icon.status).toBe(200);
+    expect(icon.headers.get("content-type")).toContain("image/svg+xml");
+  });
+
+  it("PWA-8 shows a visible phone borrowing toggle on the patron page", async () => {
+    const db = await database();
+    await catalogue(db);
+    const staff = await session(db, { token: "staff-phone", email: "staff@example.org.nz", role: "admin" });
+    const app = createApp(db, { now: () => now });
+    const html = await (await app.request("http://example.org.nz/staff/patrons/1", { headers: { cookie: staff.cookie } })).text();
+    expect(html).toContain("May check out and return with own phone");
+    expect(html).toContain("phone-circ-toggle");
+    expect(html).not.toContain("<summary>Details</summary>");
+  });
+
+  it("newest sort prefers date_acquired", async () => {
+    const db = await database();
+    const older = await insertRecord(db, marcFromQuickForm({
+      title: "Older acquisition",
+      author: "Zed",
+      isbn: "",
+      edition: "",
+      publisher: "",
+      pubYear: "2000",
+      extent: "",
+      series: "",
+      note: "",
+      summary: "",
+      subjects: [],
+      lcClass: "BS",
+      lcCutter: ".A1",
+      dewey: "",
+    }), { now: now.toISOString(), actor: "test", source: "staff edit" });
+    const newer = await insertRecord(db, marcFromQuickForm({
+      title: "Newer acquisition",
+      author: "Zed",
+      isbn: "",
+      edition: "",
+      publisher: "",
+      pubYear: "2001",
+      extent: "",
+      series: "",
+      note: "",
+      summary: "",
+      subjects: [],
+      lcClass: "BS",
+      lcCutter: ".A2",
+      dewey: "",
+    }), { now: now.toISOString(), actor: "test", source: "staff edit" });
+    await insertItem(db, {
+      recordId: older,
+      homeBranch: "NORTH",
+      currentBranch: "NORTH",
+      barcode: "OLD-1",
+      callNumber: "BS .A1",
+      itemType: "BOOK",
+      now: now.toISOString(),
+      actor: "test",
+    });
+    await insertItem(db, {
+      recordId: newer,
+      homeBranch: "NORTH",
+      currentBranch: "NORTH",
+      barcode: "NEW-1",
+      callNumber: "BS .A2",
+      itemType: "BOOK",
+      now: now.toISOString(),
+      actor: "test",
+    });
+    await db.run("update items set date_acquired = ? where barcode = ?", ["2010-01-01", "OLD-1"]);
+    await db.run("update items set date_acquired = ? where barcode = ?", ["2024-06-01", "NEW-1"]);
+    await db.run("insert into branches (code, name) values ('NORTH', 'North Branch')");
+    const app = createApp(db, { now: () => now });
+    const html = await (await app.request("http://example.org.nz/?sort=newest")).text();
+    const newerAt = html.indexOf("Newer acquisition");
+    const olderAt = html.indexOf("Older acquisition");
+    expect(newerAt).toBeGreaterThan(-1);
+    expect(olderAt).toBeGreaterThan(-1);
+    expect(newerAt).toBeLessThan(olderAt);
+  });
 });

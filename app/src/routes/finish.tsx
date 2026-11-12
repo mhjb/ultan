@@ -31,10 +31,22 @@ import {
 import { normaliseHeading, subfields, tagOf, type MarcRecord } from "../domain/marc.ts";
 import { checkinBarcode } from "../services/circulation.ts";
 import { searchNameAuthorities } from "../services/sru.ts";
+import { BarChart } from "../web/charts.tsx";
 import { csrfField, Layout } from "../web/layout.tsx";
 import { ErrorPage, MessagePage } from "../web/pages.tsx";
 import { flashRedirect, takeFlash } from "../web/flash.ts";
 import { staffShell } from "../web/staff-context.ts";
+
+function csvEscape(value: string): string {
+  return /[",\n]/.test(value) ? `"${value.replaceAll('"', '""')}"` : value;
+}
+
+function weekBars(rows: { week: string; n: number }[]) {
+  return rows.map((row) => ({
+    label: row.week.replace(/^(\d{2})(\d{2})-W/, "$2 W"),
+    value: row.n,
+  }));
+}
 
 type Vars = {
   csrf: string;
@@ -662,17 +674,47 @@ export function registerFinish(
       "select label, sum(count) as count from usage_days where kind = 'zero' group by label order by count desc limit 20",
     );
     const channels = await db.all<{ channel: string; n: number }>("select channel, count(*) as n from loans group by channel");
+    const pageviews = await db.all<{ week: string; n: number }>(
+      `select strftime('%Y-W%W', day) as week, sum(count) as n
+       from usage_days where kind = 'pageview' and day >= date('now', '-84 days')
+       group by week order by week`,
+    );
+    const loansWeek = await db.all<{ week: string; n: number }>(
+      `select strftime('%Y-W%W', checked_out_at) as week, count(*) as n
+       from loans where checked_out_at >= datetime('now', '-84 days')
+       group by week order by week`,
+    );
+    const borrowersWeek = await db.all<{ week: string; n: number }>(
+      `select strftime('%Y-W%W', checked_out_at) as week, count(distinct patron_id) as n
+       from loans where checked_out_at >= datetime('now', '-84 days')
+       group by week order by week`,
+    );
+    const pageBars = weekBars(pageviews);
+    const loanBars = weekBars(loansWeek);
+    const borrowerBars = weekBars(borrowersWeek);
     const body = [
       "kind,label,count",
-      ...searches.map((row) => `search,${row.label},${row.count}`),
-      ...zeros.map((row) => `zero,${row.label},${row.count}`),
+      ...searches.map((row) => `search,${csvEscape(row.label)},${row.count}`),
+      ...zeros.map((row) => `zero,${csvEscape(row.label)},${row.count}`),
       ...channels.map((row) => `channel,${row.channel},${row.n}`),
+      ...pageBars.map((row) => `pageview-week,${row.label},${row.value}`),
+      ...loanBars.map((row) => `loans-week,${row.label},${row.value}`),
+      ...borrowerBars.map((row) => `borrowers-week,${row.label},${row.value}`),
     ].join("\n");
     if (c.req.query("format") === "csv") return c.text(body, 200, { "content-type": "text/csv; charset=utf-8" });
+    const token = await setting(db, "analytics_token");
     return c.html(
       <Layout title="Analytics" {...staffShell(c, "/staff/analytics")}>
         <h1>Analytics</h1>
         <p><a class="btn secondary" href="/staff/analytics?format=csv">Download CSV</a></p>
+        {token ? (
+          <p class="muted">
+            Cloudflare Web Analytics is on. Open the Cloudflare dashboard for visitor detail beyond these pageview counts.
+          </p>
+        ) : null}
+        <BarChart title="Pageviews per week" bars={pageBars} unit="views" />
+        <BarChart title="Loans per week" bars={loanBars} unit="loans" />
+        <BarChart title="Borrowers per week" bars={borrowerBars} unit="borrowers" />
         <p class="label">Searches</p>
         {searches.length === 0 ? <p class="empty">No searches recorded yet.</p> : (
           <ul class="squares">{searches.map((row) => <li>{row.label} ({row.count})</li>)}</ul>

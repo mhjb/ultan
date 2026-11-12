@@ -42,6 +42,57 @@ function coverFallback(callNumber: string) {
   return <span class="cover-fallback" aria-hidden="true">{letters}</span>;
 }
 
+/** Cover img over LC receipt; hide on 404 so the fallback stays visible. */
+function CoverSlot(props: { recordId: number; callNumber?: string; large?: boolean }) {
+  const size = props.large ? "cover-slot large" : "cover-slot";
+  return (
+    <span class={size}>
+      {props.callNumber ? coverFallback(props.callNumber) : <span class="cover-fallback" aria-hidden="true" />}
+      <img
+        class={props.large ? "cover large" : "cover"}
+        src={`/covers/record/${props.recordId}?fetch=1`}
+        alt=""
+        loading="lazy"
+        decoding="async"
+        onerror="this.hidden=true;this.removeAttribute('src')"
+      />
+    </span>
+  );
+}
+
+function HowToBorrow() {
+  return (
+    <section class="how-to-borrow">
+      <p class="label">How to borrow</p>
+      <ol>
+        <li>
+          <strong>With a phone:</strong>{" "}
+          <a href="/auth">Sign in</a> or <a href="/register">register</a>, then use{" "}
+          <a href="/account">My account</a> or <a href="/app">Borrow with the app</a>.
+        </li>
+        <li>
+          <strong>At the desk:</strong> ask staff if you do not have a phone set up for borrowing.
+        </li>
+        <li>
+          Find a book, then <strong>Reserve</strong> when you are signed in.
+        </li>
+      </ol>
+    </section>
+  );
+}
+
+function hitAuthorLine(hit: SearchHit) {
+  const parts: Child[] = [];
+  if (hit.author) {
+    parts.push(<a href={`/?au=${encodeURIComponent(hit.author)}`}>{hit.author}</a>);
+  }
+  if (hit.pubYear) {
+    if (parts.length) parts.push(<> · </>);
+    parts.push(<>{hit.pubYear}</>);
+  }
+  return parts.length ? <div class="muted">{parts}</div> : null;
+}
+
 function groupFacets(facets: Facet[]) {
   const order = ["author", "subject", "branch", "item_type", "collection", "decade"] as const;
   const labels: Record<string, string> = {
@@ -101,6 +152,8 @@ export function HomePage(props: {
   offset?: number;
   openingLine?: string;
   newTitles?: SearchHit[];
+  head?: Child;
+  liveFragment?: boolean;
 }) {
   const searching = props.searching ?? Boolean(props.query);
   const groups = searching ? groupFacets(props.facets) : [];
@@ -110,114 +163,111 @@ export function HomePage(props: {
   const total = props.total ?? props.hits.length;
   const withCounts = (props.classCounts ?? LC_CLASSES.map((row) => ({ ...row, count: 0 }))).filter((row) => row.count > 0);
   const otherClasses = withCounts.filter((row) => row.letter !== "B");
-  return (
-    <Layout title="Catalogue" staff={false} signedInName={props.signedInName} csrf={props.csrf} kicker="Catalogue">
-      <form class="search" action="/" method="get" role="search">
-        <label class="visually-hidden" for="q">Search the catalogue</label>
-        <input id="q" type="search" name="q" value={props.query} placeholder="Title, author, subject, ISBN, call number" />
-        <button class="btn primary" type="submit">Search</button>
-      </form>
-      <p><a href="/search">Advanced search</a></p>
-      {props.message ? <p class="banner">{props.message}</p> : null}
-      {!searching ? (
+  const browseBlock = (
+    <aside class="browse-aside facets" id="home-browse">
+      <p class="label">Browse by class</p>
+      {(props.bSubclasses && props.bSubclasses.length > 0) ? (
         <>
-          {props.openingLine ? <p class="muted">{props.openingLine}</p> : null}
-          <p class="label">Browse by class</p>
-          {(props.bSubclasses && props.bSubclasses.length > 0) ? (
-            <>
-              <p class="muted">Philosophy, Psychology, Religion</p>
+          <p class="muted">Philosophy, Psychology, Religion</p>
+          <ul class="browse-classes">
+            {props.bSubclasses.filter((row) => row.count > 0).map((row) => (
+              <li>
+                <a href={`/?lcc=${encodeURIComponent(row.code)}`}>
+                  <span>{row.code} · {row.name}</span>
+                  <span class="count">{row.count}</span>
+                </a>
+              </li>
+            ))}
+          </ul>
+          {otherClasses.length > 0 ? (
+            <details class="fold">
+              <summary>Other subjects</summary>
               <ul class="browse-classes">
-                {props.bSubclasses.filter((row) => row.count > 0).map((row) => (
+                {otherClasses.map((row) => (
                   <li>
-                    <a href={`/?lcc=${encodeURIComponent(row.code)}`}>
-                      <span>{row.code} · {row.name}</span>
+                    <a href={`/?lcc=${encodeURIComponent(row.letter)}`}>
+                      <span>{row.letter} · {row.name}</span>
                       <span class="count">{row.count}</span>
                     </a>
                   </li>
                 ))}
               </ul>
-              {otherClasses.length > 0 ? (
-                <details class="fold">
-                  <summary>Other subjects</summary>
-                  <ul class="browse-classes">
-                    {otherClasses.map((row) => (
+            </details>
+          ) : null}
+        </>
+      ) : (
+        <ul class="browse-classes">
+          {withCounts.map((row) => (
+            <li>
+              <a href={row.letter === "B" ? "/browse/B" : `/?lcc=${encodeURIComponent(row.letter)}`}>
+                <span>{row.letter} · {row.name}</span>
+                <span class="count">{row.count}</span>
+              </a>
+            </li>
+          ))}
+        </ul>
+      )}
+    </aside>
+  );
+  const emptyMain = (
+    <div class="home-main results-column">
+      {props.openingLine ? <p class="muted">{props.openingLine}</p> : null}
+      {props.newTitles && props.newTitles.length > 0 ? (
+        <>
+          <p class="label">New on the shelves</p>
+          <ul class="hits new-shelves">
+            {props.newTitles.map((hit) => (
+              <li class="with-cover">
+                <CoverSlot recordId={hit.id} callNumber={hit.callNumber} />
+                <div>
+                  <a class="title" href={`/records/${hit.id}`}>{hit.title}</a>
+                  {hitAuthorLine(hit)}
+                </div>
+              </li>
+            ))}
+          </ul>
+          <p><a href="/?sort=newest">More new titles</a></p>
+        </>
+      ) : null}
+      <HowToBorrow />
+    </div>
+  );
+  const resultsBlock = (
+    <div class="results-layout" id="catalogue-live">
+      {groups.length > 0 ? (
+        <>
+          <button type="button" class="btn secondary refine-toggle" data-refine-toggle="1" aria-controls="facets" aria-expanded="false">
+            Refine
+          </button>
+          <aside class="facets" id="facets">
+            <div class="facet-groups">
+              {groups.map((group) => (
+                <div class="facet-group">
+                  <p class="label">{group.label}</p>
+                  <ul class="squares">
+                    {group.items.slice(0, 8).map((facet) => (
                       <li>
-                        <a href={`/?lcc=${encodeURIComponent(row.letter)}`}>
-                          <span>{row.letter} · {row.name}</span>
-                          <span class="count">{row.count}</span>
+                        <a href={facetHref(facet, state)}>
+                          {facetLabel(facet, props)} <span class="count">{facet.count}</span>
                         </a>
                       </li>
                     ))}
                   </ul>
-                </details>
-              ) : null}
-            </>
-          ) : (
-            <ul class="browse-classes">
-              {withCounts.map((row) => (
-                <li>
-                  <a href={row.letter === "B" ? "/browse/B" : `/?lcc=${encodeURIComponent(row.letter)}`}>
-                    <span>{row.letter} · {row.name}</span>
-                    <span class="count">{row.count}</span>
-                  </a>
-                </li>
+                </div>
               ))}
-            </ul>
-          )}
-          {props.newTitles && props.newTitles.length > 0 ? (
-            <>
-              <p class="label">New on the shelves</p>
-              <ul class="hits new-shelves">
-                {props.newTitles.map((hit) => (
-                  <li class="with-cover">
-                    {hit.callNumber ? coverFallback(hit.callNumber) : <span class="cover-fallback" aria-hidden="true" />}
-                    <div>
-                      <a class="title" href={`/records/${hit.id}`}>{hit.title}</a>
-                      <div class="muted">{[hit.author, hit.pubYear].filter(Boolean).join(" · ")}</div>
-                    </div>
-                  </li>
-                ))}
-              </ul>
-            </>
-          ) : null}
+            </div>
+          </aside>
         </>
       ) : null}
-      {searching ? (
-        <div class="results-layout">
-          {groups.length > 0 ? (
-            <>
-              <button type="button" class="btn secondary refine-toggle" data-refine-toggle="1" aria-controls="facets" aria-expanded="false">
-                Refine
-              </button>
-              <aside class="facets" id="facets">
-                <div class="facet-groups">
-                  {groups.map((group) => (
-                    <div class="facet-group">
-                      <p class="label">{group.label}</p>
-                      <ul class="squares">
-                        {group.items.slice(0, 8).map((facet) => (
-                          <li>
-                            <a href={facetHref(facet, state)}>
-                              {facetLabel(facet, props)} <span class="count">{facet.count}</span>
-                            </a>
-                          </li>
-                        ))}
-                      </ul>
-                    </div>
-                  ))}
-                </div>
-              </aside>
-            </>
-          ) : null}
-          <div class="results-column">
-      {props.selected && props.selected.length > 0 ? (
-        <p class="facet-chips">
-          {props.selected.map((chip) => (
-            <a class="chip" href={chip.clearHref}>{chip.name}: {chip.value} ×</a>
-          ))}
-          <a class="chip clear" href={clearAllHref(state)}>Clear all</a>
-        </p>
-      ) : null}
+      <div class="results-column">
+        {props.selected && props.selected.length > 0 ? (
+          <p class="facet-chips">
+            {props.selected.map((chip) => (
+              <a class="chip" href={chip.clearHref}>{chip.name}: {chip.value} ×</a>
+            ))}
+            <a class="chip clear" href={clearAllHref(state)}>Clear all</a>
+          </p>
+        ) : null}
         <div class="results-meta">
           <p>
             {total === 0 ? "0 results" : `${offset + 1}–${offset + props.hits.length} of ${total}`}
@@ -237,46 +287,78 @@ export function HomePage(props: {
             </label>
           </form>
         </div>
-      <ul class="hits">
-        {props.hits.map((hit) => (
-          <li class="with-cover">
-            <span class="cover-slot">
-              {hit.callNumber ? coverFallback(hit.callNumber) : <span class="cover-fallback" aria-hidden="true" />}
-              <img
-                class="cover"
-                src={`/covers/record/${hit.id}?fetch=1`}
-                alt=""
-                loading="lazy"
-                onerror="this.remove()"
-              />
-            </span>
-            <div>
-              <a class="title" href={`/records/${hit.id}`}>{hit.title || "Untitled"}</a>
-              <div class="muted">{[hit.author, hit.pubYear].filter(Boolean).join(" · ")}</div>
-              <div class="call">{hit.callNumber}</div>
-              {hit.itemType && hit.itemType.toUpperCase() !== "BOOK" ? (
-                <div class="muted">{displayCode(hit.itemType, props.itemTypeLabels)}</div>
-              ) : null}
-              {hit.availability ? (
-                <div>
-                  <span class={`status ${hit.availabilityKind ?? "warning"}`}>{hit.availability}</span>
-                </div>
-              ) : null}
-            </div>
-          </li>
-        ))}
-      </ul>
-      {props.hits.length === 0 ? <p class="empty">No records matched.</p> : null}
-      {offset + props.hits.length < total ? (
-        <p>
-          <a class="btn secondary" href={searchHref({ ...state, offset: offset + 50 })}>
-            Show 50 more
-          </a>
-        </p>
-      ) : null}
-          </div>
-        </div>
-      ) : null}
+        <ul class="hits">
+          {props.hits.map((hit) => (
+            <li class="with-cover">
+              <CoverSlot recordId={hit.id} callNumber={hit.callNumber} />
+              <div>
+                <a class="title" href={`/records/${hit.id}`}>{hit.title || "Untitled"}</a>
+                {hitAuthorLine(hit)}
+                {hit.callNumber ? (
+                  <div class="call">
+                    <a href={`/?q=${encodeURIComponent(`cn:${hit.callNumber}`)}`}>{hit.callNumber}</a>
+                  </div>
+                ) : null}
+                {hit.itemType && hit.itemType.toUpperCase() !== "BOOK" ? (
+                  <div class="muted">{displayCode(hit.itemType, props.itemTypeLabels)}</div>
+                ) : null}
+                {hit.availability ? (
+                  <div>
+                    <span class={`status ${hit.availabilityKind ?? "warning"}`}>{hit.availability}</span>
+                  </div>
+                ) : null}
+              </div>
+            </li>
+          ))}
+        </ul>
+        {props.hits.length === 0 ? <p class="empty">No records matched.</p> : null}
+        {offset + props.hits.length < total ? (
+          <p>
+            <a class="btn secondary" href={searchHref({ ...state, offset: offset + 50 })}>
+              Show 50 more
+            </a>
+          </p>
+        ) : null}
+      </div>
+    </div>
+  );
+  const liveBody = searching ? resultsBlock : (
+    <div class="results-layout" id="catalogue-live">
+      {browseBlock}
+      {emptyMain}
+    </div>
+  );
+  if (props.liveFragment) return liveBody;
+  return (
+    <Layout
+      title="Catalogue"
+      staff={false}
+      signedInName={props.signedInName}
+      csrf={props.csrf}
+      kicker="Catalogue"
+      head={props.head}
+      htmx
+    >
+      <form class="search" action="/" method="get" role="search">
+        <label class="visually-hidden" for="q">Search the catalogue</label>
+        <input
+          id="q"
+          type="search"
+          name="q"
+          value={props.query}
+          placeholder="Title, author, subject, ISBN, call number"
+          hx-get="/"
+          hx-trigger="input changed delay:300ms, search"
+          hx-target="#catalogue-live"
+          hx-swap="outerHTML"
+          hx-push-url="true"
+          hx-include="this"
+        />
+        <button class="btn primary" type="submit">Search</button>
+      </form>
+      <p><a href="/search">Advanced search</a></p>
+      {props.message ? <p class="banner">{props.message}</p> : null}
+      {liveBody}
       <script src="/staff-shell.js" />
     </Layout>
   );
@@ -361,10 +443,7 @@ export function RecordPage(props: {
     <Layout title={props.record.title} head={head} staff={false} csrf={props.csrf} signedInName={props.signedInName} kicker="Catalogue">
       <article class="record-layout">
         <div class="record-side">
-          <span class="cover-slot large">
-            {props.holdings[0]?.callNumber ? coverFallback(props.holdings[0].callNumber) : <span class="cover-fallback" aria-hidden="true" />}
-            <img class="cover large" src={`/covers/record/${props.record.id}?fetch=1`} alt="" onerror="this.remove()" />
-          </span>
+          <CoverSlot recordId={props.record.id} callNumber={props.holdings[0]?.callNumber} large />
           <p class="availability-summary muted">
             {available
               ? `Available at ${displayCode(available.branch, props.branchLabels)}${available.callNumber ? ` · ${available.callNumber}` : ""}`
@@ -581,10 +660,6 @@ function patronFields(patron: PatronFields, categories: { code: string; label: s
       <label class="field">Restricted until
         <input class="short" type="date" name="restricted_until" value={patron.restricted_until} />
       </label>
-      <label class="field inline-check">
-        <input type="checkbox" name="phone_circ_enabled" value="1" checked={patron.phone_circ_enabled === 1} />
-        Phone circulation
-      </label>
     </>
   );
 }
@@ -653,6 +728,18 @@ export function PatronEditPage(props: {
           {props.patron.email ? <a class="btn secondary" href={`mailto:${props.patron.email}`}>Email borrower</a> : null}
         </p>
       ) : null}
+      {!isNew && props.patron.id != null ? (
+        <form class="phone-circ-toggle" method="post" action={`/staff/patrons/${props.patron.id}/phone-circ`}>
+          {csrfField(props.csrf)}
+          <label class="field inline-check">
+            <input type="checkbox" name="phone_circ_enabled" value="1" checked={props.patron.phone_circ_enabled === 1} />
+            May check out and return with own phone
+          </label>
+          <span class="muted">{props.patron.phone_circ_enabled === 1 ? "On" : "Off"}</span>
+          <button class="btn secondary" type="submit">Update</button>
+          <p class="field-hint">Even when phone circulation is open library-wide, you can switch this borrower off.</p>
+        </form>
+      ) : null}
       <p class="label">Loans</p>
       {props.loans.length > 0 ? (
         <table>
@@ -671,13 +758,17 @@ export function PatronEditPage(props: {
       ) : (
         <p class="empty">Nothing on loan.</p>
       )}
-      <details class="fold" open={isNew}>
-        <summary>Details</summary>
-        <form class="stack" method="post" action={action}>
-          {patronFields(props.patron, props.categories, props.csrf)}
-          <button class="btn primary" type="submit">Save</button>
-        </form>
-      </details>
+      <p class="label">Details</p>
+      <form class="stack" method="post" action={action}>
+        {patronFields(props.patron, props.categories, props.csrf)}
+        {isNew ? (
+          <label class="field inline-check">
+            <input type="checkbox" name="phone_circ_enabled" value="1" checked={props.patron.phone_circ_enabled === 1} />
+            May check out and return with own phone
+          </label>
+        ) : null}
+        <button class="btn primary" type="submit">Save</button>
+      </form>
       {props.patron.id != null ? (
         <div class="danger-zone">
           <p class="label">Danger zone</p>
@@ -744,7 +835,7 @@ export function AuthPage(props: {
   signedInName?: string;
 }) {
   return (
-    <Layout title="Sign in" csrf={props.csrf} signedInName={props.signedInName} kicker="My account">
+    <Layout title="Sign in" csrf={props.csrf} signedInName={props.signedInName} kicker="My account" noindex>
       <h1>Sign in</h1>
       {!props.mailConfigured ? (
         <p class="banner status warning">Email links cannot be delivered on this staging host until mail is set up. Use Google sign-in if you can.</p>
@@ -782,7 +873,7 @@ export function RegisterPage(props: {
   lockedEmail: boolean;
 }) {
   return (
-    <Layout title="Register" csrf={props.csrf} kicker="My account">
+    <Layout title="Register" csrf={props.csrf} kicker="My account" noindex>
       <h1>Register</h1>
       <form class="stack" method="post" action="/register">
         {csrfField(props.csrf)}

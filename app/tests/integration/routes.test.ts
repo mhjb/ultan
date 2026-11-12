@@ -70,7 +70,7 @@ describe("catalogue and lending", () => {
     expect(search.status).toBe(200);
     const html = await search.text();
     expect(html).toContain("Example title");
-    expect(html).not.toContain("/vendor/htmx.min.js");
+    expect(html).toContain("/vendor/htmx.min.js");
     const record = await app.request("http://example.org.nz/records/1");
     expect(await record.text()).toContain("BS2095 .H86 2017");
   });
@@ -605,7 +605,7 @@ describe("catalogue and lending", () => {
     const app = createApp(db, { now: () => now });
     const html = await (await app.request("http://example.org.nz/")).text();
     expect(html).toContain("Library");
-    expect(html).toContain("v0.3.0");
+    expect(html).toContain("v0.3.1");
   });
 });
 

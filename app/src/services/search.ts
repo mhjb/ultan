@@ -95,15 +95,18 @@ export async function searchRecords(
     )`);
   }
   const rank = parsed.kind === "match" ? ", bm25(records_fts, 10.0, 8.0, 6.0, 4.0, 3.0, 3.0, 1.0) as rank" : "";
-  const order = filters.sort === "title"
-    ? "r.title_sort"
-    : filters.sort === "author"
-      ? "r.author_sort"
-      : filters.sort === "newest"
-        ? "r.created_at desc"
-        : parsed.kind === "match"
-          ? "rank"
-          : "r.title_sort";
+  const order =
+    filters.sort === "title"
+      ? "r.title_sort"
+      : filters.sort === "author"
+        ? "r.author_sort"
+        : filters.sort === "newest"
+          ? "(select max(i.date_acquired) from items i where i.record_id = r.id) desc, r.id desc"
+          : filters.sort === "call"
+            ? "(select min(i.call_number_sort) from items i where i.record_id = r.id)"
+            : parsed.kind === "match"
+              ? "rank"
+              : "r.title_sort";
   const whereSql = where.length ? `where ${where.join(" and ")}` : "";
   const totalRow = await db.get<{ n: number }>(`select count(*) as n from ${from} ${whereSql}`, params);
   const sql = `select r.id, r.title, r.author, r.pub_year as pubYear,

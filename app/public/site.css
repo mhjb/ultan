@@ -177,6 +177,25 @@ main.wrap { padding-top: 24px; }
 .app .brand { font-size: 22px; line-height: 28px; }
 .app main.wrap { padding-block: 16px 32px; }
 
+/* Staff band aligns with 300px pane | content grid */
+body.app .band .wrap {
+  width: 100%;
+  max-width: none;
+  margin: 0;
+  display: grid;
+  grid-template-columns: 300px minmax(0, 1fr);
+  align-items: end;
+  gap: 0;
+}
+body.app .band .brand-block {
+  padding-inline: var(--space-app-pane);
+  box-sizing: border-box;
+}
+body.app .band .nav {
+  padding-inline: 24px;
+  justify-content: flex-end;
+}
+
 .site-foot {
   border-top: 1px solid var(--concrete);
   padding: 16px 0 24px;
@@ -336,6 +355,13 @@ button:hover, .button:hover, .btn:hover, .btn.primary:hover {
   inset: 0;
   z-index: 1;
 }
+.cover-slot .cover[hidden],
+.cover-slot img.cover:not([src]),
+.cover-slot img.cover[src=""] {
+  display: none;
+}
+.cover-slot.large { width: 72px; height: 108px; }
+.cover-slot.large .cover-fallback { width: 72px; height: 108px; }
 .cover-fallback {
   display: flex;
   align-items: center;
@@ -528,6 +554,27 @@ cite, .work cite { font-style: italic; font-weight: 400; }
   border-top: 1px solid var(--concrete);
 }
 
+.phone-circ-toggle {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px 16px;
+  align-items: center;
+  margin: 16px 0 24px;
+  padding: 12px 14px;
+  background: var(--receipt);
+  border: 1px solid var(--concrete);
+  max-width: 40rem;
+}
+.phone-circ-toggle .field { margin: 0; }
+.chart { margin: 16px 0 32px; max-width: 40rem; }
+.chart-svg { width: 100%; height: auto; display: block; background: var(--receipt); border: 1px solid var(--concrete); }
+.chart-table { margin-top: 8px; max-width: 20rem; }
+.how-to-borrow { margin: 32px 0; max-width: 36rem; }
+.how-to-borrow ol { padding-left: 1.25rem; margin: 12px 0; }
+.how-to-borrow li { margin: 8px 0; }
+.browse-aside { min-width: 0; }
+.home-main { min-width: 0; }
+
 .empty { color: var(--muted); margin: 8px 0 16px; }
 
 .results-meta {
@@ -573,6 +620,16 @@ dd { margin: 0; }
 @media (max-width: 40rem) {
   .hits li { grid-template-columns: 1fr; }
   .band .wrap { flex-direction: column; align-items: flex-start; }
+  body.app .band .wrap {
+    display: flex;
+    flex-direction: row;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    grid-template-columns: none;
+  }
+  body.app .band .brand-block,
+  body.app .band .nav { padding-inline: 1rem; }
   .brand { font-size: 22px; line-height: 28px; }
   .staff-shell { grid-template-columns: 1fr; }
   .staff-shell .pane {
