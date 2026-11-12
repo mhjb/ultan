@@ -236,13 +236,21 @@ export function registerFinish(
   app.get("/staff/changes.csv", async (c) => changesPage(c, db, true));
 
   app.get("/staff/call-numbers", async (c) => {
-    const rows = await db.all<{ id: number; title: string }>(
-      "select id, title from records where lc_class = '' order by title_sort limit 100",
+    const rows = await db.all<{ id: number; record_id: number; barcode: string }>(
+      `select id, record_id, barcode from items
+       where trim(call_number) = ''
+       order by barcode limit 100`,
     );
     return c.html(
       <Layout title="Needs an LC call number" staff>
         <h1>Needs an LC call number</h1>
-        <ul>{rows.map((row) => <li><a href={`/staff/records/${row.id}`}>{row.title}</a></li>)}</ul>
+        <ul>
+          {rows.map((row) => (
+            <li>
+              <a href={`/staff/records/${row.record_id}`}>{row.barcode}</a>
+            </li>
+          ))}
+        </ul>
       </Layout>,
     );
   });
@@ -850,7 +858,10 @@ const KIOSK_JS = `(() => {
 
 const SW_JS = `const VERSION = "library-shell-1";
 self.addEventListener("install", (event) => {
-  event.waitUntil(caches.open(VERSION).then((cache) => cache.addAll(["/", "/site.css", "/account", "/app"])));
+  event.waitUntil(caches.open(VERSION).then((cache) => cache.addAll([
+    "/", "/site.css", "/house-tokens.css", "/account", "/app",
+    "/vendor/barcode-detector.js", "/vendor/zxing-exported.js", "/vendor/zxing_reader.wasm",
+  ])));
 });
 self.addEventListener("activate", (event) => {
   event.waitUntil(caches.keys().then((keys) => Promise.all(keys.filter((key) => key !== VERSION).map((key) => caches.delete(key)))));

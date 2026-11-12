@@ -31,10 +31,10 @@ export function coverPlaceholder(title: string, author: string): string {
   const safeAuthor = escapeXml(author).slice(0, 60);
   return `<?xml version="1.0" encoding="UTF-8"?>
 <svg xmlns="http://www.w3.org/2000/svg" width="120" height="180" viewBox="0 0 120 180">
-  <rect width="120" height="180" fill="#f4efe6"/>
-  <rect x="1" y="1" width="118" height="178" fill="none" stroke="#c4b49a"/>
-  <text x="10" y="28" font-family="sans-serif" font-size="12" fill="#1c1915">${safeTitle}</text>
-  <text x="10" y="52" font-family="sans-serif" font-size="10" fill="#6b645b">${safeAuthor}</text>
+  <rect width="120" height="180" fill="#FFFFFF"/>
+  <rect x="1" y="1" width="118" height="178" fill="none" stroke="#D9D6CF"/>
+  <text x="10" y="28" font-family="sans-serif" font-size="12" fill="#1A1A18">${safeTitle}</text>
+  <text x="10" y="52" font-family="sans-serif" font-size="10" fill="#55534D">${safeAuthor}</text>
 </svg>`;
 }
 

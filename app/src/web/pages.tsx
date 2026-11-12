@@ -370,7 +370,7 @@ export function AccountPage(props: {
   returnBranch?: string;
 }) {
   return (
-    <Layout title="My account" csrf={props.csrf} staff={props.staff}>
+    <Layout title="My account" csrf={props.csrf} staff={props.staff} app>
       <h1>My account</h1>
       <p data-overdue={props.overdue ?? 0}>{props.openingHours ? `Opening hours: ${props.openingHours}` : null}</p>
       <form class="search" action="/" method="get" role="search">

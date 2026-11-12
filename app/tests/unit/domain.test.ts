@@ -188,11 +188,21 @@ describe("notices, labels, brand", () => {
 
   it("CAT-2 requires a 245 title and AUTH-3 links one matching heading", () => {
     expect(marcFromLines("100 1  $a Nobody").ok).toBe(false);
-    const parsed = marcFromLines("245 10 $a Example title\n100 1  $a A. Example");
+    const parsed = marcFromLines(
+      "245 10 $a Example title\n100 1  $a A. Example\n440  0 $a Example series\n830  0 $a Uniform series\n490 1  $a Skip series",
+    );
     expect(parsed.ok).toBe(true);
     if (!parsed.ok) return;
-    const linked = linkExactHeadings(parsed.record, [{ id: 4, headingNorm: normaliseHeading("A. Example") }]);
+    const linked = linkExactHeadings(parsed.record, [
+      { id: 4, headingNorm: normaliseHeading("A. Example") },
+      { id: 8, headingNorm: normaliseHeading("Example series") },
+      { id: 7, headingNorm: normaliseHeading("Uniform series") },
+      { id: 9, headingNorm: normaliseHeading("Skip series") },
+    ]);
     expect(JSON.stringify(linked)).toContain('"9":"4"');
+    expect(JSON.stringify(linked)).toContain('"9":"8"');
+    expect(JSON.stringify(linked)).toContain('"9":"7"');
+    expect(JSON.stringify(linked)).not.toContain('"9":"9"');
   });
 
   it("CAT-1 quick form writes a 245 and a 050", () => {

@@ -6,11 +6,13 @@ export function Layout(props: {
   csrf?: string;
   staff?: boolean;
   kiosk?: boolean;
+  app?: boolean;
   head?: Child;
   children: Child;
 }) {
   const name = libraryName();
   const shortName = libraryShortName();
+  const dense = props.app || props.staff;
   return (
     <html lang="en">
       <head>
@@ -22,8 +24,8 @@ export function Layout(props: {
         {props.head}
         {props.staff ? <script src="/vendor/htmx.min.js"></script> : null}
       </head>
-      <body hx-headers={props.csrf ? JSON.stringify({ "x-csrf-token": props.csrf }) : undefined}>
-        <header class="mast">
+      <body class={dense ? "app" : undefined} hx-headers={props.csrf ? JSON.stringify({ "x-csrf-token": props.csrf }) : undefined}>
+        <header class="band">
           <div class="wrap">
             <a class="brand" href={props.kiosk ? "/kiosk" : "/"}>{name}</a>
             {props.kiosk ? null : (

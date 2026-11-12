@@ -12,6 +12,7 @@ import {
   apply008,
   backfillBatch,
   batchItemPatch,
+  needsLcCallNumber,
   build008,
   exportCountsMatch,
   headingDrift,
@@ -55,12 +56,15 @@ describe("catalogue rules", () => {
     expect(plainLanguageChanges(before.record, apply008(after.record, fixed)).join(" ")).toContain("245 $a changed from Old title to New title");
   });
 
-  it("CAT-6 warns on a repeated ISBN and CAT-8 patches a collection", async () => {
+  it("CAT-6 warns on a repeated ISBN, CAT-8 patches a collection, and CAT-9 flags a blank copy call number", async () => {
     expect(duplicateWarning(
       [{ id: 1, title: "Other", author: "Someone", isbns: ["9780306406157"] }],
       { id: 2, title: "New", author: "Else", isbns: ["9780306406157"] },
     )).toContain("ISBN");
     expect(batchItemPatch([{ id: 1, collection: "GEN" }], { collection: "REF" })[0]?.collection).toBe("REF");
+    expect(needsLcCallNumber("")).toBe(true);
+    expect(needsLcCallNumber("  ")).toBe(true);
+    expect(needsLcCallNumber("BS2095 .H86")).toBe(false);
   });
 
   it("AUTH-2 rewrites a linked heading and AUTH-4 moves the link", () => {

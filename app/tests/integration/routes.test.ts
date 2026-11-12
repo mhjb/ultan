@@ -125,12 +125,17 @@ describe("catalogue and lending", () => {
     const html = await (await app.request("http://example.org.nz/")).text();
     const publicDir = fileURLToPath(new URL("../../public", import.meta.url));
     const bytes = (path: string) => statSync(join(publicDir, path)).size;
-    const opac = html.length + bytes("site.css") + bytes("fonts/ibm-plex-sans-latin-400.woff2") + bytes("fonts/ibm-plex-mono-latin-400.woff2");
+    const opac = html.length
+      + bytes("site.css")
+      + bytes("house-tokens.css")
+      + bytes("fonts/ibm-plex-sans-latin-400.woff2")
+      + bytes("fonts/ibm-plex-mono-latin-400.woff2");
     const staff = opac + bytes("vendor/htmx.min.js");
     console.info(`Page weight: OPAC ${opac} bytes, staff shell ${staff} bytes (fonts count).`);
     expect(opac).toBeLessThan(100_000);
     expect(staff).toBeLessThan(100_000);
     expect(readFileSync(join(publicDir, "site.css"), "utf8")).toContain("IBM Plex Sans");
+    expect(readFileSync(join(publicDir, "house-tokens.css"), "utf8")).toContain("--buttercup");
   });
 
   it("ACCT-1 starts Google sign-in and ACCT-2 links the one matching patron", async () => {

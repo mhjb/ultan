@@ -17,6 +17,7 @@ TypeScript (strict) · Hono with server-side JSX · HTMX · Cloudflare Workers +
 - Never put real patron data in code, tests, fixtures or prompts.
 - Keep records Koha-compatible (KOHA-1 to KOHA-3); Koha source in ../koha-ref is for reading behaviour only, never copy its code.
 - Classification is Library of Congress throughout.
+- Visual style: follow ../house-style/SKILL.md (tokens in ../house-style/tokens.json); see HOUSE-1 to HOUSE-4 in local/SPEC.md. Never hard-code a hex value that is not in tokens.json.
 - D1 has no interactive transactions: writes that must succeed together go in one db.batch(); never db.transaction() or BEGIN in application code.
 - The FTS5 table lives in a hand-written migration and is never declared in the Drizzle schema.
 - Cron triggers run in UTC: schedule both possible UTC hours and act only when it is the configured local hour.

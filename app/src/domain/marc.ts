@@ -334,7 +334,8 @@ export function duplicateWarning(
 export function linkExactHeadings(record: MarcRecord, authorities: { id: number; headingNorm: string }[]): MarcRecord {
   const fields = record.fields.map((field) => {
     const tag = tagOf(field);
-    if (!/^(1|6|7)\d\d$/.test(tag) || subfield(field, "9")) return field;
+    // Name, subject, and series (440, 830) headings; other 4XX/8XX stay out.
+    if (!/^(1|6|7)\d\d$|^440$|^830$/.test(tag) || subfield(field, "9")) return field;
     const matches = authorities.filter((authority) => authority.headingNorm === normaliseHeading(headingText(field)));
     if (matches.length !== 1) return field;
     const value = Object.values(field)[0];

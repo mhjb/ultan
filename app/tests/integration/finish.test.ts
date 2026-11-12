@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { sha256 } from "../../src/auth/tokens.ts";
 import { createApp } from "../../src/app.tsx";
@@ -120,12 +121,25 @@ describe("the rest of the catalogue", () => {
       note: "",
       summary: "",
       subjects: [],
-      lcClass: "",
-      lcCutter: "",
+      lcClass: "BS1",
+      lcCutter: ".A1",
       dewey: "",
     }), { now: now.toISOString(), actor: "test", source: "staff edit" });
+    await insertItem(db, {
+      recordId: empty,
+      homeBranch: "NORTH",
+      currentBranch: "NORTH",
+      barcode: "2026-0099",
+      callNumber: "",
+      itemType: "BOOK",
+      now: now.toISOString(),
+      actor: "test",
+    });
     const missing = await app.request("http://example.org.nz/staff/call-numbers", { headers: { cookie: staff.cookie } });
-    expect(await missing.text()).toContain("Empty title");
+    const missingText = await missing.text();
+    expect(missingText).toContain("2026-0099");
+    expect(missingText).not.toContain("Empty title");
+    await db.run("delete from items where barcode = ?", ["2026-0099"]);
     const removed = await app.request(`http://example.org.nz/staff/records/${empty}/delete`, {
       method: "POST",
       headers: { cookie: staff.cookie, "content-type": "application/x-www-form-urlencoded" },
@@ -172,6 +186,11 @@ describe("the rest of the catalogue", () => {
     const scanText = await scan.text();
     expect(scanText).toContain("/vendor/barcode-detector.js");
     expect(scanText).not.toContain("cdn");
+    const detector = readFileSync(fileURLToPath(new URL("../../public/vendor/barcode-detector.js", import.meta.url)), "utf8");
+    expect(detector).toContain("zxing_reader.wasm");
+    expect(detector).toContain("prepareZXingModule");
+    expect(detector).not.toMatch(/async detect\(\)\s*\{\s*return \[\];/);
+    expect(workerText).toContain("/vendor/zxing_reader.wasm");
   });
 
   it("ADM-1 saves a setting, ADM-2 adds staff, ADM-3 filters the audit, AUTH-5 opens the name file, BR-5 lists items away, BR-6 filters a report, COPY-5 starts from an ISBN, NOTE-3 saves a template, NOTE-4 lists a failed send, LBL-8 shows a ruler, REP-6 records a search, REP-7 lists it, and CIRC-9 shows the audit", async () => {

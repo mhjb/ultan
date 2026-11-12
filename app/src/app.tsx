@@ -1028,7 +1028,7 @@ export function createApp(db: Database, options: AppOptions = {}) {
         others.map((row) => ({ id: row.id, title: row.title, author: row.author, isbns: JSON.parse(row.isbns) as string[] })),
         { id, title: extracted.title, author: extracted.author, isbns: extracted.isbns },
       ),
-      extracted.callNumber ? lcShapeWarning(extracted.callNumber) : "needs LC call number",
+      extracted.callNumber ? lcShapeWarning(extracted.callNumber) : "",
       nearHeadingMatches(extracted.author, authorities.map((row) => ({ id: row.id, heading: row.heading, headingNorm: row.heading_norm })))
         .map((match) => `Near match: ${match.heading}`)
         .join(" "),
@@ -1530,7 +1530,7 @@ export function createApp(db: Database, options: AppOptions = {}) {
 
   app.get("/app", (c) =>
     c.html(
-      <Layout title="App" csrf={c.get("csrf")}>
+      <Layout title="App" csrf={c.get("csrf")} app>
         <h1>Borrow with the app</h1>
         <p><a href="/auth">Sign in</a></p>
         <p>On iPhone or iPad, use Share, then Add to Home Screen. On Android, install the app from the browser menu.</p>

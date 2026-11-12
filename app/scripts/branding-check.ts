@@ -1,4 +1,4 @@
-import { readdirSync, readFileSync, statSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -38,5 +38,30 @@ if (hits.length > 0) {
   console.error("Instance strings found in tracked-looking files:");
   for (const hit of hits) console.error(`  ${hit}`);
   process.exit(1);
+}
+
+const houseTokens = join(root, "..", "house-style", "tokens.json");
+if (existsSync(houseTokens)) {
+  const tokensText = readFileSync(houseTokens, "utf8");
+  const allowed = new Set(
+    [...tokensText.matchAll(/"(?:\$value|tint)":\s*"(#[0-9A-Fa-f]{3,8})"/g)].map((match) => match[1]!.toUpperCase()),
+  );
+  for (const name of ["house-tokens.css", "site.css"]) {
+    const path = join(root, "app", "public", name);
+    if (!existsSync(path)) continue;
+    const text = readFileSync(path, "utf8");
+    for (const match of text.matchAll(/#([0-9a-fA-F]{3,8})\b/g)) {
+      const raw = match[0]!;
+      const normalized = raw.length === 4
+        ? `#${raw[1]}${raw[1]}${raw[2]}${raw[2]}${raw[3]}${raw[3]}`.toUpperCase()
+        : raw.toUpperCase();
+      if (!allowed.has(normalized)) hits.push(`${relative(root, path)}:${raw}`);
+    }
+  }
+  if (hits.length > 0) {
+    console.error("HOUSE-3: CSS hex values missing from tokens.json:");
+    for (const hit of hits) console.error(`  ${hit}`);
+    process.exit(1);
+  }
 }
 console.log("Branding check passed.");
