@@ -48,17 +48,46 @@ export function emptyMarc(): MarcRecord {
   return { leader: EMPTY_LEADER, fields: [] };
 }
 
+function decodeXml(value: string): string {
+  return value
+    .replace(/&#(\d+);/g, (_, digits: string) => String.fromCodePoint(Number(digits)))
+    .replace(/&#x([0-9a-fA-F]+);/g, (_, digits: string) => String.fromCodePoint(parseInt(digits, 16)))
+    .replaceAll("&lt;", "<")
+    .replaceAll("&gt;", ">")
+    .replaceAll("&quot;", "\"")
+    .replaceAll("&apos;", "'")
+    .replaceAll("&amp;", "&");
+}
+
 export function marcXmlToRecord(xml: string): MarcRecord {
-  const leader = xml.match(/<leader>([^<]*)<\/leader>/)?.[1] ?? EMPTY_LEADER;
+  const leader = decodeXml(xml.match(/<leader>([^<]*)<\/leader>/)?.[1] ?? EMPTY_LEADER);
   const fields: MarcField[] = [];
-  for (const match of xml.matchAll(/<datafield tag="([^"]+)" ind1="([^"]*)" ind2="([^"]*)">([\s\S]*?)<\/datafield>/g)) {
-    const subfieldList: MarcSubfield[] = [];
-    for (const sub of match[4]!.matchAll(/<subfield code="([^"]+)">([^<]*)<\/subfield>/g)) {
-      subfieldList.push({ [sub[1] ?? ""]: sub[2] ?? "" });
+  for (const match of xml.matchAll(/<(controlfield|datafield)\s+tag="([^"]+)"([^>]*)>([\s\S]*?)<\/\1>/g)) {
+    const tag = match[2] ?? "";
+    const body = match[4] ?? "";
+    if (match[1] === "controlfield") {
+      fields.push({ [tag]: decodeXml(body) });
+      continue;
     }
-    fields.push({ [match[1] ?? ""]: { ind1: match[2] || " ", ind2: match[3] || " ", subfields: subfieldList } });
+    const attrs = match[3] ?? "";
+    const subfieldList: MarcSubfield[] = [];
+    for (const sub of body.matchAll(/<subfield code="([^"]+)">([^<]*)<\/subfield>/g)) {
+      subfieldList.push({ [sub[1] ?? ""]: decodeXml(sub[2] ?? "") });
+    }
+    fields.push({
+      [tag]: {
+        ind1: attrs.match(/ind1="([^"]*)"/)?.[1] || " ",
+        ind2: attrs.match(/ind2="([^"]*)"/)?.[1] || " ",
+        subfields: subfieldList,
+      },
+    });
   }
   return { leader, fields };
+}
+
+/** Every MARCXML record in a collection, bibliographic and authority alike. */
+export function marcXmlCollection(xml: string): MarcRecord[] {
+  return xml.split(/<record\b/).slice(1).map((chunk) => marcXmlToRecord(`<record${chunk.split("</record>")[0] ?? ""}</record>`));
 }
 
 export function subfields(field: MarcField): MarcSubfield[] {
@@ -143,11 +172,12 @@ export function extractRecord(record: MarcRecord): ExtractedRecord {
   };
 }
 
+/** Koha stores an authid in $9 on name, subject, and series fields. 952 $9 is an item number, so 9xx stays out. */
 export function authorityLinks(record: MarcRecord): AuthorityLink[] {
   const links: AuthorityLink[] = [];
   record.fields.forEach((field, fieldIndex) => {
     const tag = tagOf(field);
-    if (!/^(1|6|7)\d\d$/.test(tag)) return;
+    if (!/^(1|4|6|7|8)\d\d$/.test(tag)) return;
     const authorityId = subfield(field, "9").trim();
     if (authorityId) links.push({ tag, fieldIndex, authorityId });
   });

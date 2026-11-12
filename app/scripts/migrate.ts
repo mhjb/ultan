@@ -1,5 +1,7 @@
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { formatMarcImport, kohaMarcImport, type ImportedAuthority, type ImportedItem, type ImportedRecord, type MarcImportReport } from "../src/domain/koha-import.ts";
+import { marcXmlCollection } from "../src/domain/marc.ts";
 
 type Row = Record<string, unknown>;
 
@@ -25,7 +27,65 @@ function text(row: Row, key: string): string {
   return value == null ? "" : String(value);
 }
 
-export function transformDirectory(input: string, output: string): void {
+function recordRow(row: ImportedRecord) {
+  const extracted = row.extracted;
+  return {
+    koha_biblionumber: row.kohaBiblionumber,
+    title: extracted.title,
+    title_sort: extracted.titleSort,
+    author: extracted.author,
+    author_sort: extracted.authorSort,
+    publisher: extracted.publisher,
+    pub_year: extracted.pubYear,
+    edition: extracted.edition,
+    isbns: extracted.isbns,
+    lccn: extracted.lccn,
+    lc_class: extracted.lcClass,
+    dewey: extracted.dewey,
+    subjects: extracted.subjects,
+    series: extracted.series,
+    notes: extracted.notes,
+    authorityIds: row.authorityIds,
+    marc: row.marc,
+  };
+}
+
+function itemRow(item: ImportedItem) {
+  return {
+    koha_itemnumber: item.kohaItemnumber,
+    koha_biblionumber: item.kohaBiblionumber,
+    barcode: item.barcode,
+    home_branch: item.homeBranch,
+    current_branch: item.currentBranch,
+    call_number: item.callNumber,
+    call_number_sort: item.callNumberSort,
+    item_type: item.itemType,
+    collection: item.collection,
+    location: item.location,
+    enumchron: item.enumchron,
+    copy_number: item.copyNumber,
+    not_for_loan: item.notForLoan,
+    lost: item.lost,
+    withdrawn: item.withdrawn,
+    damaged: item.damaged,
+    public_note: item.publicNote,
+    staff_note: item.staffNote,
+    date_acquired: item.dateAcquired,
+    total_loans: item.totalLoans,
+  };
+}
+
+function authorityRow(authority: ImportedAuthority) {
+  return {
+    koha_authid: authority.kohaAuthid,
+    type: authority.type,
+    heading: authority.heading,
+    heading_norm: authority.headingNorm,
+    marc: authority.marc,
+  };
+}
+
+export function transformDirectory(input: string, output: string): MarcImportReport | null {
   mkdirSync(output, { recursive: true });
   const borrowers = readJsonl(input, "borrowers.jsonl");
   writeJsonl(output, "patrons.jsonl", borrowers.map((row) => ({
@@ -42,15 +102,21 @@ export function transformDirectory(input: string, output: string): void {
     restriction_note: text(row, "debarredcomment"),
     restricted_until: text(row, "debarred"),
   })));
-  writeJsonl(output, "items.jsonl", readJsonl(input, "items.jsonl").map((row) => ({
-    koha_itemnumber: Number(row.itemnumber),
-    koha_biblionumber: Number(row.biblionumber),
-    barcode: text(row, "barcode"),
-    home_branch: text(row, "homebranch"),
-    current_branch: text(row, "holdingbranch"),
-    call_number: text(row, "itemcallnumber"),
-    item_type: text(row, "itype"),
-  })));
+  const xmlNames = readdirSync(input).filter((name) => name.endsWith(".xml")).sort();
+  const imported = xmlNames.length === 0
+    ? null
+    : kohaMarcImport(xmlNames.flatMap((name) => marcXmlCollection(readFileSync(join(input, name), "utf8"))));
+  writeJsonl(output, "items.jsonl", imported
+    ? imported.items.map(itemRow)
+    : readJsonl(input, "items.jsonl").map((row) => ({
+      koha_itemnumber: Number(row.itemnumber),
+      koha_biblionumber: Number(row.biblionumber),
+      barcode: text(row, "barcode"),
+      home_branch: text(row, "homebranch"),
+      current_branch: text(row, "holdingbranch"),
+      call_number: text(row, "itemcallnumber"),
+      item_type: text(row, "itype"),
+    })));
   const issues = readJsonl(input, "issues.jsonl").map((row) => ({
     koha_issue_id: String(row.issue_id),
     koha_itemnumber: Number(row.itemnumber),
@@ -80,13 +146,18 @@ export function transformDirectory(input: string, output: string): void {
   }));
   writeJsonl(output, "holds.jsonl", [...reserves, ...oldReserves]);
   writeJsonl(output, "statistics.jsonl", readJsonl(input, "statistics.jsonl").map((row) => ({ at: text(row, "datetime") })));
-  writeJsonl(output, "authorities.jsonl", readJsonl(input, "auth_header.jsonl").map((row) => ({ koha_authid: Number(row.authid) })));
-  writeJsonl(output, "records.jsonl", readJsonl(input, "records.jsonl").map((row) => ({
-    koha_biblionumber: Number(row.biblionumber),
-    title: text(row, "title"),
-    author: text(row, "author"),
-    authorityIds: Array.isArray(row.authorityIds) ? row.authorityIds.map(String) : [],
-  })));
+  writeJsonl(output, "authorities.jsonl", imported
+    ? imported.authorities.map(authorityRow)
+    : readJsonl(input, "auth_header.jsonl").map((row) => ({ koha_authid: Number(row.authid) })));
+  writeJsonl(output, "records.jsonl", imported
+    ? imported.records.map(recordRow)
+    : readJsonl(input, "records.jsonl").map((row) => ({
+      koha_biblionumber: Number(row.biblionumber),
+      title: text(row, "title"),
+      author: text(row, "author"),
+      authorityIds: Array.isArray(row.authorityIds) ? row.authorityIds.map(String) : [],
+    })));
+  return imported?.report ?? null;
 }
 
 const inputFlag = process.argv.indexOf("--in");
@@ -95,5 +166,6 @@ if (inputFlag > 0 && outputFlag > 0 && process.argv[1]?.endsWith("migrate.ts")) 
   const input = process.argv[inputFlag + 1];
   const output = process.argv[outputFlag + 1];
   if (!input || !output) throw new Error("migrate.ts needs --in and --out directories");
-  transformDirectory(input, output);
+  const report = transformDirectory(input, output);
+  if (report) process.stdout.write(formatMarcImport(report));
 }

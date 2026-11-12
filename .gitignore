@@ -1,4 +1,5 @@
 local/
+*-koha-export/
 app/node_modules/
 app/wrangler.jsonc
 app/.dev.vars
