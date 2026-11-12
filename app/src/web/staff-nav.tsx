@@ -10,7 +10,7 @@ const desk = [
   { href: "/staff/checkin", label: "Check in" },
   { href: "/staff/holds", label: "Holds" },
   { href: "/staff/patrons", label: "Borrowers" },
-  { href: "/staff/patrons?status=pending", label: "Registrations to approve", match: "/staff/patrons" },
+  { href: "/staff/patrons?status=pending", label: "Registrations to approve" },
 ];
 
 const catalogue = [
@@ -46,21 +46,31 @@ const setup = [
   { href: "/staff/koha", label: "Koha consumers" },
 ];
 
-function current(path: string | undefined, href: string, match?: string) {
+function current(path: string | undefined, href: string) {
   if (!path) return false;
-  const target = match ?? href.split("?")[0]!;
-  if (href.includes("?")) return path === href || path.startsWith(href.split("?")[0]!);
+  if (href.includes("?")) return path === href || path.startsWith(href);
+  const target = href.split("?")[0]!;
   if (target === "/staff") return path === "/staff";
+  if (target === "/staff/patrons" && (path.includes("status=pending") || path.startsWith("/staff/patrons?"))) {
+    return path === "/staff/patrons" || /^\/staff\/patrons\/\d+/.test(path);
+  }
+  if (target === "/staff/patrons") {
+    return path === "/staff/patrons" || /^\/staff\/patrons\/\d+/.test(path);
+  }
   return path === target || path.startsWith(`${target}/`);
 }
 
-function Group(props: { title: string; open?: boolean; items: { href: string; label: string; match?: string }[]; path?: string }) {
+function Group(props: { title: string; open?: boolean; items: { href: string; label: string }[]; path?: string }) {
+  const matches = props.items
+    .map((item) => ({ item, on: current(props.path, item.href) }))
+    .filter((row) => row.on);
+  const best = matches.sort((a, b) => b.item.href.length - a.item.href.length)[0]?.item.href;
   return (
     <details class="fold" open={props.open ?? true}>
       <summary>{props.title}</summary>
       <nav aria-label={props.title}>
         {props.items.map((item) => (
-          <a href={item.href} aria-current={current(props.path, item.href, item.match) ? "page" : undefined}>
+          <a href={item.href} aria-current={item.href === best ? "page" : undefined}>
             {item.label}
           </a>
         ))}

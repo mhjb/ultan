@@ -18,3 +18,14 @@ export function sortKey(value: string): string {
     .replace(/\s+/g, " ")
     .trim();
 }
+
+/** Clean ISBD punctuation for catalogue display (UX-74). */
+export function displayTitle(raw: string): string {
+  return raw
+    .replace(/\s+([:;])/g, "$1")
+    .replace(/\s+\/\s*$/g, "")
+    .replace(/\s+:\s*$/g, "")
+    .replace(/\s+\[[^\]]*\]\s*$/g, "")
+    .replace(/\s{2,}/g, " ")
+    .trim();
+}

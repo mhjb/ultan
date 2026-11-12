@@ -7,7 +7,7 @@ describe("application version", () => {
   it("matches package.json and formats the footer label", () => {
     const pkg = JSON.parse(readFileSync(fileURLToPath(new URL("../../package.json", import.meta.url)), "utf8")) as { version: string };
     expect(APP_VERSION).toBe(pkg.version);
-    expect(APP_VERSION).toBe("0.2.2");
-    expect(appVersionLabel()).toBe("v0.2.2");
+    expect(APP_VERSION).toBe("0.3.0");
+    expect(appVersionLabel()).toBe("v0.3.0");
   });
 });

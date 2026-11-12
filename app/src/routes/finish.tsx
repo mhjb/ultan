@@ -49,6 +49,7 @@ type Vars = {
 const SETTING_KEYS = [
   "library_name",
   "library_short_name",
+  "main_branch",
   "contact_email",
   "library_address",
   "opening_hours",
@@ -62,6 +63,7 @@ const SETTING_KEYS = [
   "phone_circ_open",
   "auto_lc_subjects",
   "copy_sources",
+  "desk_sound",
 ] as const;
 
 export function registerFinish(
@@ -693,30 +695,74 @@ export function registerFinish(
     const labels: Record<string, string> = {
       library_name: "Library name",
       library_short_name: "Short name",
+      main_branch: "Main branch",
       contact_email: "Contact email",
       library_address: "Address",
       opening_hours: "Opening hours",
       timezone: "Time zone",
       card_prefix: "Card number prefix",
-      due_soon_days: "Days before due for a reminder",
-      overdue_days: "Days overdue before a notice",
+      due_soon_days: "Reminder days before due",
+      overdue_days: "Overdue notice days",
       auto_approve_domains: "Auto-approve email domains",
       retention_years: "Years to keep history",
       analytics_token: "Analytics token",
       phone_circ_open: "Phone circulation open",
+      desk_sound: "Desk sound",
       auto_lc_subjects: "Auto LC subjects",
       copy_sources: "Copy sources",
     };
+    const hints: Record<string, string> = {
+      library_name: "Shown in the band, emails and labels",
+      library_short_name: "Short form in titles and the PWA",
+      main_branch: "Default for returns, new copies and pickup",
+      contact_email: "Public contact address",
+      library_address: "Shown on the home page",
+      opening_hours: "Shown on the home page and account",
+      timezone: "Used for due dates and notices",
+      card_prefix: "Prefix for new card numbers",
+      due_soon_days: "Days before due for a reminder",
+      overdue_days: "Comma-separated days overdue for each notice, e.g. 1,14,28",
+      desk_sound: "Set to 1 to play a tone on desk scan success or error",
+    };
+    const groups: { legend: string; keys: (typeof SETTING_KEYS)[number][] }[] = [
+      { legend: "Library", keys: ["library_name", "library_short_name", "main_branch", "contact_email", "library_address", "opening_hours", "timezone"] },
+      { legend: "Cards and borrowers", keys: ["card_prefix", "auto_approve_domains", "retention_years"] },
+      { legend: "Notices", keys: ["due_soon_days", "overdue_days"] },
+      { legend: "Desk and phone", keys: ["phone_circ_open", "desk_sound", "auto_lc_subjects", "analytics_token", "copy_sources"] },
+    ];
+    const { branchOptions } = await import("../services/lookups.ts");
+    const branches = await branchOptions(db);
     return c.html(
       <Layout title="Settings" {...staffShell(c, "/staff/settings")} flash={takeFlash(c)}>
         <h1>Settings</h1>
         <form class="stack" method="post" action="/staff/settings">
           {csrfField(c.get("csrf"))}
-          {SETTING_KEYS.map((key) => (
-            <label class="field">
-              {labels[key] ?? key}
-              <input class="medium" name={key} value={values[key] ?? ""} />
-            </label>
+          {groups.map((group) => (
+            <fieldset>
+              <legend class="label">{group.legend}</legend>
+              {group.keys.map((key) => (
+                <label class="field">
+                  {labels[key] ?? key}
+                  {key === "main_branch" ? (
+                    <select class="medium" name={key}>
+                      <option value="">—</option>
+                      {branches.map((branch) => (
+                        <option value={branch.code} selected={values[key] === branch.code}>{branch.label}</option>
+                      ))}
+                    </select>
+                  ) : key === "timezone" ? (
+                    <select class="medium" name={key}>
+                      {["Pacific/Auckland", "UTC", "Australia/Sydney", "Pacific/Chatham"].map((zone) => (
+                        <option value={zone} selected={(values[key] || "Pacific/Auckland") === zone}>{zone}</option>
+                      ))}
+                    </select>
+                  ) : (
+                    <input class="medium" name={key} value={values[key] ?? ""} />
+                  )}
+                  {hints[key] ? <span class="field-hint">{hints[key]}</span> : null}
+                </label>
+              ))}
+            </fieldset>
           ))}
           <button class="btn primary" type="submit">Save</button>
         </form>
@@ -1065,7 +1111,9 @@ const KIOSK_JS = `(() => {
       const input = document.querySelector("#kiosk-q");
       if (!(input instanceof HTMLInputElement)) return;
       const key = button.getAttribute("data-key") || "";
-      input.value = key === "back" ? input.value.slice(0, -1) : input.value + key;
+      if (key === "clear") input.value = "";
+      else if (key === "back") input.value = input.value.slice(0, -1);
+      else input.value = input.value + key;
       input.focus();
     });
   });

@@ -25,7 +25,7 @@ async function session(db: Database, input: { token: string; email?: string; rol
   return { cookie: `session=${input.token}` };
 }
 
-describe("UX-50 accessibility landmarks", () => {
+describe("UX-50 / UX-100 accessibility landmarks", () => {
   it("OPAC home, record, staff home, and checkout expose lang, skip link, and main", async () => {
     const db = await database();
     const recordId = await insertRecord(db, marcFromQuickForm({

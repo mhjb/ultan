@@ -18,9 +18,23 @@ export type Facet = { name: string; value: string; count: number };
 export async function searchRecords(
   db: Database,
   rawQuery: string,
-  filters: { branch?: string; available?: boolean; itemType?: string; collection?: string; decade?: string; lcc?: string; sort?: string },
-): Promise<{ hits: SearchHit[]; parsed: ReturnType<typeof parseQuery>; facets: Facet[] }> {
+  filters: {
+    branch?: string;
+    available?: boolean;
+    itemType?: string;
+    collection?: string;
+    decade?: string;
+    lcc?: string;
+    sort?: string;
+    author?: string;
+    subject?: string;
+    offset?: number;
+    limit?: number;
+  },
+): Promise<{ hits: SearchHit[]; parsed: ReturnType<typeof parseQuery>; facets: Facet[]; total: number }> {
   const parsed = parseQuery(rawQuery);
+  const limit = filters.limit ?? 50;
+  const offset = filters.offset ?? 0;
   if (parsed.kind === "isbn" || parsed.kind === "barcode") {
     const hit = parsed.kind === "isbn"
       ? await db.get<SearchHit>(
@@ -34,7 +48,8 @@ export async function searchRecords(
            from items i join records r on r.id = i.record_id where i.barcode = ?`,
           [parsed.value],
         );
-    return { hits: hit ? [await withAvailability(db, hit)] : [], parsed, facets: [] };
+    const hits = hit ? [await withAvailability(db, hit)] : [];
+    return { hits, parsed, facets: [], total: hits.length };
   }
   const where: string[] = [];
   const params: (string | number | null)[] = [];
@@ -60,9 +75,17 @@ export async function searchRecords(
     where.push("substr(r.pub_year, 1, 3) = ?");
     params.push(filters.decade);
   }
-  if (filters.lcc && /^[A-Za-z]$/.test(filters.lcc)) {
-    where.push("r.lc_class like ?");
+  if (filters.lcc && /^[A-Za-z]{1,3}$/.test(filters.lcc)) {
+    where.push("exists (select 1 from items i where i.record_id = r.id and upper(i.call_number) like ?)");
     params.push(`${filters.lcc.toUpperCase()}%`);
+  }
+  if (filters.author) {
+    where.push("r.author like ?");
+    params.push(`%${filters.author}%`);
+  }
+  if (filters.subject) {
+    where.push("r.subjects like ?");
+    params.push(`%${filters.subject}%`);
   }
   if (filters.available) {
     where.push(`exists (
@@ -81,17 +104,19 @@ export async function searchRecords(
         : parsed.kind === "match"
           ? "rank"
           : "r.title_sort";
+  const whereSql = where.length ? `where ${where.join(" and ")}` : "";
+  const totalRow = await db.get<{ n: number }>(`select count(*) as n from ${from} ${whereSql}`, params);
   const sql = `select r.id, r.title, r.author, r.pub_year as pubYear,
       coalesce((select call_number from items where record_id = r.id order by id limit 1), '') as callNumber
       ${rank}
     from ${from}
-    ${where.length ? `where ${where.join(" and ")}` : ""}
+    ${whereSql}
     order by ${order}
-    limit 50`;
-  const rawHits = await db.all<SearchHit>(sql, params);
+    limit ? offset ?`;
+  const rawHits = await db.all<SearchHit>(sql, [...params, limit, offset]);
   const hits = await Promise.all(rawHits.map((hit) => withAvailability(db, hit)));
   const facets = await facetsFor(db, from, where, params);
-  return { hits, parsed, facets };
+  return { hits, parsed, facets, total: totalRow?.n ?? hits.length };
 }
 
 async function withAvailability(db: Database, hit: SearchHit): Promise<SearchHit> {
@@ -142,7 +167,7 @@ async function withAvailability(db: Database, hit: SearchHit): Promise<SearchHit
         ...hit,
         itemType,
         availability: where ? `Available · ${where}` : "Available",
-        availabilityKind: "good",
+        availabilityKind: "good" as const,
       };
     }
   }
@@ -168,20 +193,20 @@ async function withAvailability(db: Database, hit: SearchHit): Promise<SearchHit
     null,
   );
   if (status.name === "not_for_loan") {
-    return { ...hit, itemType, availability: "Reference only", availabilityKind: "warning" };
+    return { ...hit, itemType, availability: "Reference only · use in the library", availabilityKind: "warning" };
   }
   if (status.name === "on_loan" && status.until) {
     return {
       ...hit,
       itemType,
-      availability: `On loan · due ${status.until.slice(0, 10)}`,
+      availability: `On loan · due ${status.until.slice(0, 10)} · Reserve`,
       availabilityKind: "critical",
     };
   }
   return {
     ...hit,
     itemType,
-    availability: status.name.replaceAll("_", " "),
+    availability: status.name === "lost" ? "Missing" : status.name.replaceAll("_", " "),
     availabilityKind: "critical",
   };
 }

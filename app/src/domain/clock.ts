@@ -77,3 +77,18 @@ export function dueInstant(
   }
   return zonedTimeToUtc(due, "23:59:59", timeZone).toISOString();
 }
+
+/** Human date for UI (UX-78). Keep ISO in CSV and datetime attributes. */
+export function formatDate(iso: string, timeZone: string, now = new Date()): string {
+  const instant = new Date(iso.length <= 10 ? `${iso}T12:00:00.000Z` : iso);
+  if (Number.isNaN(instant.getTime())) return iso.slice(0, 10);
+  const year = new Intl.DateTimeFormat("en-NZ", { timeZone, year: "numeric" }).format(instant);
+  const thisYear = new Intl.DateTimeFormat("en-NZ", { timeZone, year: "numeric" }).format(now);
+  return new Intl.DateTimeFormat("en-NZ", {
+    timeZone,
+    weekday: "short",
+    day: "numeric",
+    month: "short",
+    ...(year === thisYear ? {} : { year: "numeric" as const }),
+  }).format(instant);
+}

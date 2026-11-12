@@ -112,7 +112,7 @@ describe("UI review behaviours", () => {
     expect(home).not.toContain("facet-groups");
     const search = await (await app.request("http://example.org.nz/?q=example")).text();
     expect(search).toContain("North Branch");
-    expect(search).toContain("result for");
+    expect(search).toMatch(/of 1 for|1–1 of 1/);
   });
 
   it("UX-13 subjects are separate links and UX-34 confirm anonymise", async () => {
@@ -150,7 +150,7 @@ describe("UI review behaviours", () => {
     expect(html).toContain('class="status good"');
   });
 
-  it("UX-32 suggests borrowers for checkout", async () => {
+  it("UX-32 / UX-62 suggests borrowers as a listbox", async () => {
     const db = await database();
     await catalogue(db);
     const staff = await session(db, { token: "staff-suggest", email: "staff@example.org.nz", role: "admin" });
@@ -159,7 +159,83 @@ describe("UI review behaviours", () => {
       headers: { cookie: staff.cookie },
     })).text();
     expect(html).toContain("C0001");
-    expect(html).toContain("<option");
+    expect(html).toContain('role="listbox"');
+    expect(html).toContain('id="patron-results"');
+    expect(html).not.toContain("<html");
+  });
+
+  it("UX-60 HTMX checkout returns a fragment", async () => {
+    const db = await database();
+    await catalogue(db);
+    const staff = await session(db, { token: "staff-htmx", email: "staff@example.org.nz", role: "admin" });
+    const app = createApp(db, { now: () => now });
+    const lookup = await app.request("http://example.org.nz/staff/checkout", {
+      method: "POST",
+      headers: {
+        cookie: staff.cookie,
+        "content-type": "application/x-www-form-urlencoded",
+        "HX-Request": "true",
+      },
+      body: `csrf=${staff.csrf}&patron=C0001`,
+    });
+    expect(lookup.status).toBe(200);
+    const html = await lookup.text();
+    expect(html).toContain('id="desk"');
+    expect(html).not.toContain("<html");
+    expect(html).not.toContain("<header");
+    expect(html).not.toContain('class="pane');
+  });
+
+  it("UX-61 returns 422 with an alert for an unknown borrower", async () => {
+    const db = await database();
+    await catalogue(db);
+    const staff = await session(db, { token: "staff-422", email: "staff@example.org.nz", role: "admin" });
+    const app = createApp(db, { now: () => now });
+    const miss = await app.request("http://example.org.nz/staff/checkout", {
+      method: "POST",
+      headers: {
+        cookie: staff.cookie,
+        "content-type": "application/x-www-form-urlencoded",
+        "HX-Request": "true",
+      },
+      body: `csrf=${staff.csrf}&patron=nobody-matches-this`,
+    });
+    expect(miss.status).toBe(422);
+    const html = await miss.text();
+    expect(html).toContain('role="alert"');
+    expect(html).not.toContain("<html");
+  });
+
+  it("UX-63 facets refine and stay in the DOM", async () => {
+    const db = await database();
+    await catalogue(db);
+    const app = createApp(db, { now: () => now });
+    const html = await (await app.request("http://example.org.nz/?q=example")).text();
+    expect(html).toContain('id="facets"');
+    expect(html).toContain('class="facets"');
+    expect(html).toContain("href=\"/?q=example");
+    expect(html).toMatch(/su=|au=|branch=/);
+  });
+
+  it("UX-65 kiosk keyboard uses rows", async () => {
+    const db = await database();
+    const app = createApp(db, { now: () => now });
+    const html = await (await app.request("http://example.org.nz/kiosk")).text();
+    expect(html).toContain("keys-row");
+    expect(html).toContain("indent-half");
+    expect(html).toContain("Point your phone");
+    expect(html).not.toContain("Open the app");
+  });
+
+  it("UX-64 check-in defaults to main_branch", async () => {
+    const db = await database();
+    await catalogue(db);
+    await db.run("insert into settings (key, value) values ('main_branch', 'NORTH') on conflict(key) do update set value = excluded.value");
+    await db.run("insert into branches (code, name) values ('SOUTH', 'South') on conflict(code) do update set name = excluded.name");
+    const staff = await session(db, { token: "staff-branch", email: "staff@example.org.nz", role: "admin" });
+    const app = createApp(db, { now: () => now });
+    const html = await (await app.request("http://example.org.nz/staff/checkin", { headers: { cookie: staff.cookie } })).text();
+    expect(html).toMatch(/<option[^>]*value="NORTH"[^>]*selected/);
   });
 
   it("UX-6 lays out a missing borrower as an error page", async () => {

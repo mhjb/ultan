@@ -33,8 +33,14 @@ export function Layout(props: {
         <link rel="preload" href="/fonts/ibm-plex-sans-latin-400.woff2" as="font" type="font/woff2" crossorigin="anonymous" />
         <link rel="stylesheet" href="/site.css" />
         <link rel="manifest" href="/manifest.webmanifest" />
+        {props.staff || props.app ? (
+          <meta
+            name="htmx-config"
+            content='{"responseHandling":[{"code":"204","swap":false},{"code":"[23]..","swap":true},{"code":"422","swap":true},{"code":"[45]..","swap":false,"error":true}]}'
+          />
+        ) : null}
         {props.head}
-        {props.staff ? <script src="/vendor/htmx.min.js"></script> : null}
+        {props.staff || props.app ? <script src="/vendor/htmx.min.js"></script> : null}
       </head>
       <body
         class={[dense ? "app" : "", props.kiosk ? "kiosk-body" : ""].filter(Boolean).join(" ") || undefined}

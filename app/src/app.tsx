@@ -17,11 +17,12 @@ import { withLibraryIdentity } from "./lib/brand.ts";
 import { cancelHold, checkinBarcode, checkoutBarcode, placeHold, recordHoldQueue, renewLoan, setItemLost } from "./services/circulation.ts";
 import { recordPage, searchRecords } from "./services/search.ts";
 import { flashRedirect, takeFlash } from "./web/flash.ts";
+import { isHtmx, renderDesk, renderDeskError } from "./web/htmx.ts";
 import { csrfField, Layout } from "./web/layout.tsx";
 import { staffShell } from "./web/staff-context.ts";
 import { dumpDatabase } from "./jobs/backup.ts";
 import { previewNotices } from "./jobs/notices.ts";
-import { coverIsbnKey, coverPlaceholder, coverRecordKey, fetchCover } from "./services/covers.ts";
+import { coverIsbnKey, coverRecordKey, fetchCover } from "./services/covers.ts";
 import { fetchOpenLibrary } from "./services/openlibrary.ts";
 import { registerFinish } from "./routes/finish.tsx";
 import { fetchGooglePicture } from "./services/patron-photo.ts";
@@ -36,18 +37,39 @@ import {
   ConfirmPage,
   DeskCheckinPage,
   DeskCheckoutPage,
+  DeskCheckoutWorkspace,
   ErrorPage,
   HomePage,
   MessagePage,
   PatronEditPage,
   PatronListPage,
+  PatronSuggestList,
   RecordPage,
   RegisterPage,
   StaffHome,
+  type DeskPatron,
   type PatronFields,
+  type SearchState,
   B_SUBCLASSES,
   LC_CLASSES,
 } from "./web/pages.tsx";
+
+function searchStateHref(state: SearchState): string {
+  const params = new URLSearchParams();
+  if (state.q) params.set("q", state.q);
+  if (state.sort && state.sort !== "relevance") params.set("sort", state.sort);
+  if (state.branch) params.set("branch", state.branch);
+  if (state.type) params.set("type", state.type);
+  if (state.collection) params.set("collection", state.collection);
+  if (state.decade) params.set("decade", state.decade);
+  if (state.lcc) params.set("lcc", state.lcc);
+  if (state.au) params.set("au", state.au);
+  if (state.su) params.set("su", state.su);
+  if (state.available) params.set("available", state.available);
+  if (state.offset) params.set("offset", String(state.offset));
+  const qs = params.toString();
+  return qs ? `/?${qs}` : "/";
+}
 
 export type AppOptions = {
   now?: () => Date;
@@ -133,25 +155,70 @@ async function storeGooglePhoto(db: Database, bucket: ObjectBucket, patronId: nu
   }
 }
 
-async function resolvePatron(db: Database, raw: string): Promise<number | null> {
+async function resolvePatron(db: Database, raw: string): Promise<{ id: number | null; matchCount: number }> {
   const query = raw.trim();
-  if (!query) return null;
+  if (!query) return { id: null, matchCount: 0 };
   if (/^\d+$/.test(query)) {
     const byId = await db.get<{ id: number }>("select id from patrons where id = ? and anonymised_at is null", [Number(query)]);
-    if (byId) return byId.id;
+    if (byId) return { id: byId.id, matchCount: 1 };
   }
   const byCard = await db.get<{ id: number }>("select id from patrons where card_number = ? and anonymised_at is null", [query]);
-  if (byCard) return byCard.id;
+  if (byCard) return { id: byCard.id, matchCount: 1 };
   const lowered = query.toLowerCase();
   const byEmail = await db.all<{ id: number }>("select id from patrons where lower(email) = ? and anonymised_at is null", [lowered]);
-  if (byEmail.length === 1) return byEmail[0]!.id;
+  if (byEmail.length === 1) return { id: byEmail[0]!.id, matchCount: 1 };
+  if (byEmail.length > 1) return { id: null, matchCount: byEmail.length };
+  const like = `%${lowered}%`;
   const byName = await db.all<{ id: number }>(
     `select id from patrons where anonymised_at is null and (
-       lower(surname) = ? or lower(first_name) = ? or lower(first_name || ' ' || surname) = ? or lower(surname || ', ' || first_name) = ?
-     ) limit 2`,
-    [lowered, lowered, lowered, lowered],
+       lower(surname) = ? or lower(first_name) = ? or lower(preferred_name) = ?
+       or lower(first_name || ' ' || surname) = ? or lower(surname || ', ' || first_name) = ?
+       or lower(surname) like ? or lower(first_name) like ? or lower(preferred_name) like ?
+       or lower(email) like ? or card_number like ?
+     ) limit 8`,
+    [lowered, lowered, lowered, lowered, lowered, like, like, like, like, `%${query}%`],
   );
-  return byName.length === 1 ? byName[0]!.id : null;
+  if (byName.length === 1) return { id: byName[0]!.id, matchCount: 1 };
+  return { id: null, matchCount: byName.length };
+}
+
+async function deskPatronCard(db: Database, patronId: number): Promise<DeskPatron | null> {
+  const patron = await db.get<{
+    id: number;
+    surname: string;
+    first_name: string;
+    preferred_name: string;
+    card_number: string;
+    category: string;
+    photo_key: string | null;
+    expiry: string | null;
+    restricted_until: string | null;
+    restriction_note: string;
+  }>(
+    `select id, surname, first_name, preferred_name, card_number, category, photo_key, expiry, restricted_until, restriction_note
+     from patrons where id = ? and anonymised_at is null`,
+    [patronId],
+  );
+  if (!patron) return null;
+  const onLoan = await db.get<{ n: number }>("select count(*) as n from loans where patron_id = ? and returned_at is null", [patronId]);
+  const overdue = await db.get<{ n: number }>(
+    "select count(*) as n from loans where patron_id = ? and returned_at is null and due_at < ?",
+    [patronId, new Date().toISOString()],
+  );
+  const categories = await lookupOptions(db, "patron_category");
+  const categoryLabel = categories.find((row) => row.code === patron.category)?.label ?? patron.category;
+  return {
+    id: patron.id,
+    name: patron.preferred_name || [patron.first_name, patron.surname].filter(Boolean).join(" ") || patron.card_number,
+    card: patron.card_number,
+    category: categoryLabel,
+    photo: Boolean(patron.photo_key),
+    expiry: patron.expiry ?? undefined,
+    restrictedUntil: patron.restricted_until ?? undefined,
+    restrictionNote: patron.restriction_note || undefined,
+    onLoan: onLoan?.n ?? 0,
+    overdue: overdue?.n ?? 0,
+  };
 }
 
 const PHOTO_TYPES = new Set(["image/jpeg", "image/png", "image/webp", "image/gif"]);
@@ -402,25 +469,45 @@ export function createApp(db: Database, options: AppOptions = {}) {
   });
 
   app.get("/", async (c) => {
-    const advanced = ["ti", "au", "su", "isbn", "cn"].flatMap((name) => {
+    const advanced = ["ti", "isbn", "cn"].flatMap((name) => {
       const value = (c.req.query(name) ?? "").trim();
       return value ? [`${name}:${value}`] : [];
     });
     const query = z.string().max(200).catch("").parse([c.req.query("q") ?? "", ...advanced].filter((part) => part.trim()).join(" "));
     const decade = (c.req.query("decade") ?? "").replace(/0s$/, "").slice(0, 3);
-    const result = await searchRecords(db, query, {
+    const au = (c.req.query("au") ?? "").trim() || undefined;
+    const su = (c.req.query("su") ?? "").trim() || undefined;
+    const offset = Math.max(0, Number(c.req.query("offset") || "0") || 0);
+    const state = {
+      q: query,
+      sort: c.req.query("sort") || undefined,
       branch: c.req.query("branch") || undefined,
-      itemType: c.req.query("type") || undefined,
+      type: c.req.query("type") || undefined,
       collection: c.req.query("collection") || undefined,
       decade: /^\d{3}$/.test(decade) ? decade : undefined,
-      available: c.req.query("available") === "1",
       lcc: c.req.query("lcc") || undefined,
-      sort: c.req.query("sort"),
+      au,
+      su,
+      available: c.req.query("available") === "1" ? "1" : undefined,
+      offset,
+    };
+    const result = await searchRecords(db, query, {
+      branch: state.branch,
+      itemType: state.type,
+      collection: state.collection,
+      decade: state.decade,
+      available: state.available === "1",
+      lcc: state.lcc && /^[A-Za-z]{1,3}$/.test(state.lcc) ? state.lcc : undefined,
+      sort: state.sort,
+      author: au,
+      subject: su,
+      offset,
+      limit: 50,
     });
-    if ((result.parsed.kind === "isbn" || result.parsed.kind === "barcode") && result.hits.length === 1) {
+    if ((result.parsed.kind === "isbn" || result.parsed.kind === "barcode") && result.hits.length === 1 && offset === 0) {
       return c.redirect(`/records/${result.hits[0]!.id}`);
     }
-    if (query) {
+    if (query && offset === 0) {
       const event = usageEvent({ kind: result.hits.length === 0 ? "zero" : "search", label: query });
       if (event.label) {
         await db.run(
@@ -432,27 +519,48 @@ export function createApp(db: Database, options: AppOptions = {}) {
     }
     const labels = await loadCodeLabels(db);
     const classCounts = await db.all<{ letter: string; n: number }>(
-      `select substr(lc_class, 1, 1) as letter, count(*) as n from records where lc_class != '' group by substr(lc_class, 1, 1)`,
+      `select upper(substr(call_number, 1, 1)) as letter, count(distinct record_id) as n
+       from items where call_number != '' group by upper(substr(call_number, 1, 1))`,
     );
     const countMap = new Map(classCounts.map((row) => [row.letter, row.n]));
+    const bCounts = await db.all<{ code: string; n: number }>(
+      `select upper(substr(call_number, 1, 2)) as code, count(distinct record_id) as n
+       from items where upper(call_number) like 'B%' group by upper(substr(call_number, 1, 2))`,
+    );
+    const bMap = new Map(bCounts.map((row) => [row.code, row.n]));
     const patron = c.get("patronId")
       ? await db.get<{ preferred_name: string; first_name: string }>("select preferred_name, first_name from patrons where id = ?", [c.get("patronId")])
       : null;
     const filtering = Boolean(
-      query ||
-        c.req.query("branch") ||
-        c.req.query("type") ||
-        c.req.query("collection") ||
-        c.req.query("decade") ||
-        c.req.query("lcc") ||
-        c.req.query("available"),
+      query || state.branch || state.type || state.collection || state.decade || state.lcc || state.available || au || su,
     );
+    const clearBase = { q: query, sort: state.sort };
+    const selected = [
+      state.branch ? { name: "Branch", value: labels.branches.get(state.branch) ?? state.branch, clearHref: searchStateHref({ ...state, branch: undefined, offset: 0 }) } : null,
+      state.type ? { name: "Type", value: labels.itemTypes.get(state.type) ?? state.type, clearHref: searchStateHref({ ...state, type: undefined, offset: 0 }) } : null,
+      state.collection ? { name: "Collection", value: labels.collections.get(state.collection) ?? state.collection, clearHref: searchStateHref({ ...state, collection: undefined, offset: 0 }) } : null,
+      state.decade ? { name: "Decade", value: `${state.decade}0s`, clearHref: searchStateHref({ ...state, decade: undefined, offset: 0 }) } : null,
+      state.lcc ? { name: "Class", value: state.lcc, clearHref: searchStateHref({ ...state, lcc: undefined, offset: 0 }) } : null,
+      au ? { name: "Author", value: au, clearHref: searchStateHref({ ...state, au: undefined, offset: 0 }) } : null,
+      su ? { name: "Subject", value: su, clearHref: searchStateHref({ ...state, su: undefined, offset: 0 }) } : null,
+      state.available ? { name: "Availability", value: "Available now", clearHref: searchStateHref({ ...clearBase }) } : null,
+    ].filter(Boolean) as { name: string; value: string; clearHref: string }[];
+    const hours = (await setting(db, "opening_hours")) ?? "";
+    const address = (await setting(db, "library_address")) ?? "";
+    const openingLine = [hours, address].filter(Boolean).join(" · ");
+    const newest = filtering
+      ? []
+      : (await searchRecords(db, "", { sort: "newest", limit: 8, offset: 0 })).hits;
     return c.html(
       <HomePage
         query={query}
         searching={filtering}
         hits={result.hits}
         facets={result.facets}
+        total={result.total}
+        offset={offset}
+        state={state}
+        selected={selected}
         staff={c.get("staffRole") != null}
         csrf={c.get("csrf")}
         signedInName={patron?.preferred_name || patron?.first_name || undefined}
@@ -460,10 +568,17 @@ export function createApp(db: Database, options: AppOptions = {}) {
         collectionLabels={labels.collections}
         itemTypeLabels={labels.itemTypes}
         sort={c.req.query("sort") ?? "relevance"}
+        openingLine={openingLine || undefined}
+        newTitles={newest}
         classCounts={LC_CLASSES.map((row) => ({
           letter: row.letter,
           name: row.name,
           count: countMap.get(row.letter) ?? 0,
+        }))}
+        bSubclasses={B_SUBCLASSES.map((row) => ({
+          code: row.letter,
+          name: row.name,
+          count: bMap.get(row.letter) ?? 0,
         }))}
       />,
     );
@@ -831,10 +946,20 @@ export function createApp(db: Database, options: AppOptions = {}) {
 
   app.get("/staff/patrons/suggest", async (c) => {
     const q = (c.req.query("patron") ?? c.req.query("q") ?? "").trim();
-    if (q.length < 2) return c.html(<datalist id="patron-suggest" />);
+    if (q.length < 2) return c.html(<PatronSuggestList rows={[]} csrf={c.get("csrf")} query={q} />);
     const like = `%${q.toLowerCase()}%`;
-    const rows = await db.all<{ card_number: string; surname: string; first_name: string; preferred_name: string; email: string }>(
-      `select card_number, surname, first_name, preferred_name, email from patrons
+    const rows = await db.all<{
+      id: number;
+      card_number: string;
+      surname: string;
+      first_name: string;
+      preferred_name: string;
+      email: string;
+      category: string;
+      photo_key: string | null;
+      status: string;
+    }>(
+      `select id, card_number, surname, first_name, preferred_name, email, category, photo_key, status from patrons
        where anonymised_at is null and (
          lower(surname) like ? or lower(first_name) like ? or lower(preferred_name) like ?
          or lower(email) like ? or card_number like ?
@@ -842,14 +967,21 @@ export function createApp(db: Database, options: AppOptions = {}) {
        order by surname, first_name limit 8`,
       [like, like, like, like, `%${q}%`],
     );
+    const categories = await lookupOptions(db, "patron_category");
+    const label = (code: string) => categories.find((row) => row.code === code)?.label ?? code;
     return c.html(
-      <datalist id="patron-suggest">
-        {rows.map((row) => {
-          const name = row.preferred_name || [row.first_name, row.surname].filter(Boolean).join(" ") || row.email;
-          const label = `${name} · ${row.card_number}`;
-          return <option value={row.card_number}>{label}</option>;
-        })}
-      </datalist>,
+      <PatronSuggestList
+        csrf={c.get("csrf")}
+        query={q}
+        rows={rows.map((row) => ({
+          id: row.id,
+          name: row.preferred_name || [row.first_name, row.surname].filter(Boolean).join(" ") || row.email,
+          card: row.card_number,
+          category: label(row.category),
+          photo: Boolean(row.photo_key),
+          status: row.status === "pending" ? "Pending" : undefined,
+        }))}
+      />,
     );
   });
 
@@ -1046,60 +1178,55 @@ export function createApp(db: Database, options: AppOptions = {}) {
 
   app.post("/staff/checkout", async (c) => {
     const form = c.get("form");
-    const patronId = form.patron_id
-      ? Number(form.patron_id)
-      : await resolvePatron(db, form.patron ?? "");
-    if (patronId == null || Number.isNaN(patronId)) {
-      return c.html(
-        <DeskCheckoutPage
-          csrf={c.get("csrf")}
-          path="/staff/checkout"
-          staffEmail={c.get("email")}
-          error="No single borrower matches that name, card, or email."
-        />,
-        400,
-      );
+    let patronId = form.patron_id ? Number(form.patron_id) : NaN;
+    let matchCount = 0;
+    if (!form.patron_id) {
+      const resolved = await resolvePatron(db, form.patron ?? "");
+      patronId = resolved.id ?? NaN;
+      matchCount = resolved.matchCount;
     }
-    const patron = await db.get<{ id: number; surname: string; first_name: string; preferred_name: string; card_number: string; category: string }>(
-      "select id, surname, first_name, preferred_name, card_number, category from patrons where id = ?",
-      [patronId],
+    const page = (extra: {
+      patron?: DeskPatron | null;
+      rows?: { title: string; barcode: string; callNumber?: string; dueAt: string; ok: boolean; message?: string }[];
+      error?: string;
+      override?: boolean;
+      matchCount?: number;
+    }) => (
+      <DeskCheckoutPage
+        csrf={c.get("csrf")}
+        path="/staff/checkout"
+        staffEmail={c.get("email")}
+        {...extra}
+      />
     );
-    const patronCard = patron
-      ? {
-          id: patron.id,
-          name: patron.preferred_name || [patron.first_name, patron.surname].filter(Boolean).join(" ") || patron.card_number,
-          card: patron.card_number,
-          category: patron.category,
-        }
-      : null;
-    if (!form.barcode) {
-      return c.html(
-        <DeskCheckoutPage
+    if (Number.isNaN(patronId) || patronId == null) {
+      const fragment = (
+        <DeskCheckoutWorkspace
           csrf={c.get("csrf")}
-          path="/staff/checkout"
-          staffEmail={c.get("email")}
-          patron={patronCard}
-        />,
+          error={matchCount > 1 ? undefined : "No single borrower matches that name, card, or email."}
+          matchCount={matchCount > 1 ? matchCount : undefined}
+        />
       );
+      return renderDeskError(c, fragment, page({
+        error: matchCount > 1 ? undefined : "No single borrower matches that name, card, or email.",
+        matchCount: matchCount > 1 ? matchCount : undefined,
+      }));
+    }
+    const patronCard = await deskPatronCard(db, patronId);
+    if (!form.barcode) {
+      const fragment = <DeskCheckoutWorkspace csrf={c.get("csrf")} patron={patronCard} />;
+      return renderDesk(c, fragment, page({ patron: patronCard }));
     }
     const barcode = z.string().min(1).parse(form.barcode);
     const limited = await db.get<{ branch_code: string | null }>("select branch_code from staff_users where email = ?", [c.get("email")]);
-    const located = await db.get<{ current_branch: string; title?: string }>(
-      `select i.current_branch, r.title from items i join records r on r.id = i.record_id where i.barcode = ?`,
+    const located = await db.get<{ current_branch: string; title?: string; call_number?: string }>(
+      `select i.current_branch, i.call_number, r.title from items i join records r on r.id = i.record_id where i.barcode = ?`,
       [barcode],
     );
     if (located && !staffMayUseBranch(limited?.branch_code ?? null, located.current_branch)) {
-      const body = (
-        <DeskCheckoutPage
-          csrf={c.get("csrf")}
-          path="/staff/checkout"
-          staffEmail={c.get("email")}
-          patron={patronCard}
-          error="This copy is at another branch."
-        />
-      );
-      if (c.req.header("HX-Request")) return c.html(<p class="error">This copy is at another branch.</p>, 400);
-      return c.html(body, 400);
+      const err = "This copy is at another branch.";
+      const fragment = <DeskCheckoutWorkspace csrf={c.get("csrf")} patron={patronCard} error={err} />;
+      return renderDeskError(c, fragment, page({ patron: patronCard, error: err }));
     }
     const result = await checkoutBarcode(db, {
       patronId,
@@ -1114,35 +1241,44 @@ export function createApp(db: Database, options: AppOptions = {}) {
     const row = {
       title: located?.title ?? barcode,
       barcode,
+      callNumber: located?.call_number,
       dueAt: result.ok ? result.dueAt : "",
       ok: result.ok,
       message: result.ok ? undefined : result.message,
     };
-    if (c.req.header("HX-Request")) {
+    if (isHtmx(c)) {
       return c.html(
-        <p class={result.ok ? "banner good" : "error"}>
-          {result.ok ? <>Lent <cite class="work">{row.title}</cite> · due {row.dueAt.slice(0, 10)}</> : result.message}
-        </p>,
-        result.ok ? 200 : 400,
+        <li class={row.ok ? "status good" : "status critical"}>
+          {row.ok ? (
+            <>✓ <cite>{row.title}</cite>{row.callNumber ? <> · <span class="call">{row.callNumber}</span></> : null} · due {row.dueAt.slice(0, 10)}</>
+          ) : (
+            <>✗ {row.message}</>
+          )}
+        </li>,
+        result.ok ? 200 : 422,
       );
     }
     return c.html(
-      <DeskCheckoutPage
-        csrf={c.get("csrf")}
-        path="/staff/checkout"
-        staffEmail={c.get("email")}
-        patron={patronCard}
-        rows={[row]}
-        error={result.ok ? undefined : result.message}
-        override={!result.ok}
-      />,
-      result.ok ? 200 : 400,
+      page({
+        patron: patronCard,
+        rows: [row],
+        error: result.ok ? undefined : result.message,
+        override: !result.ok,
+      }),
+      result.ok ? 200 : 422,
     );
   });
 
   app.get("/staff/checkin", async (c) => {
     const branches = await branchOptions(db);
-    const remembered = getCookie(c, "checkin_branch") ?? branches[0]?.code ?? "";
+    const main = (await setting(db, "main_branch")) ?? "";
+    const staffBranch = await db.get<{ branch_code: string | null }>("select branch_code from staff_users where email = ?", [c.get("email")]);
+    const remembered =
+      getCookie(c, "checkin_branch") ||
+      staffBranch?.branch_code ||
+      (branches.some((b) => b.code === main) ? main : "") ||
+      branches[0]?.code ||
+      "";
     return c.html(
       <DeskCheckinPage
         csrf={c.get("csrf")}
@@ -1157,8 +1293,14 @@ export function createApp(db: Database, options: AppOptions = {}) {
   app.post("/staff/checkin", async (c) => {
     const form = c.get("form");
     const limited = await db.get<{ branch_code: string | null }>("select branch_code from staff_users where email = ?", [c.get("email")]);
+    const branches = await branchOptions(db);
     if (!staffMayUseBranch(limited?.branch_code ?? null, form.branch ?? "")) {
-      return c.html(<MessagePage title="Check in" message="This session is limited to one branch." staff />, 400);
+      const message = "This session is limited to one branch.";
+      return renderDeskError(
+        c,
+        <p class="error" role="alert">{message}</p>,
+        <MessagePage title="Check in" message={message} staff />,
+      );
     }
     const branch = z.string().min(1).max(20).parse(form.branch);
     setCookie(c, "checkin_branch", branch, { path: "/", maxAge: 60 * 60 * 24 * 30, httpOnly: true });
@@ -1169,11 +1311,32 @@ export function createApp(db: Database, options: AppOptions = {}) {
       now: now(),
       channel: "desk",
     });
-    const row = { barcode: form.barcode ?? "", message: result.message, ok: result.ok };
-    if (c.req.header("HX-Request")) {
-      return c.html(<p class={result.ok ? "banner good" : "error"}>{row.barcode}: {row.message}</p>, result.ok ? 200 : 400);
+    const action = result.ok
+      ? (result.holdFor ? `Hold for ${result.holdFor}: holds shelf` : result.message.includes("transit") || result.message.includes("Send")
+        ? result.message
+        : "Shelve")
+      : result.message;
+    const title = await db.get<{ title: string }>(
+      `select r.title from items i join records r on r.id = i.record_id where i.barcode = ?`,
+      [form.barcode],
+    );
+    const row = {
+      barcode: form.barcode ?? "",
+      title: title?.title,
+      message: result.message,
+      ok: result.ok,
+      action,
+    };
+    if (isHtmx(c)) {
+      return c.html(
+        <li class={row.ok ? (row.action.startsWith("Hold") || row.action.startsWith("Send") ? "status warning" : "status good") : "status critical"}>
+          <span class="call">{row.barcode}</span>
+          {row.title ? <> · <cite>{row.title}</cite></> : null}
+          <strong class="desk-action">{row.action}</strong>
+        </li>,
+        result.ok ? 200 : 422,
+      );
     }
-    const branches = await branchOptions(db);
     return c.html(
       <DeskCheckinPage
         csrf={c.get("csrf")}
@@ -1183,7 +1346,7 @@ export function createApp(db: Database, options: AppOptions = {}) {
         branch={branch}
         rows={[row]}
       />,
-      result.ok ? 200 : 400,
+      result.ok ? 200 : 422,
     );
   });
 
@@ -1277,7 +1440,7 @@ export function createApp(db: Database, options: AppOptions = {}) {
     const collections = await lookupOptions(db, "collection");
     return c.html(
       <Layout title={page.record.title} {...staffShell(c, "/staff/records")}>
-        <h1 class="work">{page.record.title}</h1>
+        <h1>{page.record.title}</h1>
         {c.req.query("warning") ? <p class="banner">{c.req.query("warning")}</p> : null}
         <p>{page.record.author}</p>
         <p><a href={`/records/${page.record.id}`}>Catalogue page</a> · <a href={`/staff/records/${page.record.id}/history`}>History</a></p>
@@ -1467,11 +1630,8 @@ export function createApp(db: Database, options: AppOptions = {}) {
     const id = Number(c.req.param("id"));
     const record = await db.get<{ title: string; author: string; isbns: string }>("select title, author, isbns from records where id = ?", [id]);
     if (!record) return c.text("Record not found.", 404);
-    const placeholder = () => c.body(coverPlaceholder(record.title, record.author), 200, {
-      "content-type": "image/svg+xml; charset=utf-8",
-      "cache-control": "no-store",
-    });
-    if (!options.bucket) return placeholder();
+    // UX-12: no generated text covers — fall through to the HTML receipt fallback.
+    if (!options.bucket) return c.text("No cover.", 404);
     const uploaded = await options.bucket.get(coverRecordKey(id));
     if (uploaded) return imageResponse(uploaded);
     const isbn = (JSON.parse(record.isbns) as string[])[0] ?? "";
@@ -1486,7 +1646,7 @@ export function createApp(db: Database, options: AppOptions = {}) {
         }
       }
     }
-    return placeholder();
+    return c.text("No cover.", 404);
   });
 
   app.get("/staff/authorities", async (c) => {
@@ -1746,18 +1906,23 @@ export function createApp(db: Database, options: AppOptions = {}) {
             <tbody>
               {rules.map((rule) => (
                 <tr>
-                  <td>{rule.patron_category}</td>
-                  <td>{rule.item_type}</td>
-                  <td>
-                    <form method="post" action={`/staff/rules/${rule.id}`}>
+                  <td>{rule.patron_category === "*" ? "Any" : rule.patron_category}</td>
+                  <td>{rule.item_type === "*" ? "Any" : rule.item_type}</td>
+                  <td colspan={4}>
+                    <form class="inline-form" method="post" action={`/staff/rules/${rule.id}`}>
                       {csrfField(c.get("csrf"))}
-                      <input class="short" name="loan_days" value={String(rule.loan_days)} />
+                      <label class="field">Loan days
+                        <input class="short" name="loan_days" value={String(rule.loan_days)} />
+                      </label>
+                      <label class="field">Renewals
+                        <input class="short" name="renewals" value={String(rule.renewals)} />
+                      </label>
+                      <label class="field">Max loans
+                        <input class="short" name="max_loans" value={rule.max_loans == null ? "" : String(rule.max_loans)} />
+                      </label>
                       <button class="btn secondary" type="submit">Save</button>
                     </form>
                   </td>
-                  <td>{rule.renewals}</td>
-                  <td>{rule.max_loans ?? "—"}</td>
-                  <td></td>
                 </tr>
               ))}
             </tbody>
@@ -1768,9 +1933,29 @@ export function createApp(db: Database, options: AppOptions = {}) {
   });
 
   app.post("/staff/rules/:id", async (c) => {
-    const days = z.coerce.number().int().min(0).max(365).parse(c.get("form").loan_days);
-    await db.run("update loan_rules set loan_days = ? where id = ?", [days, Number(c.req.param("id"))]);
-    return c.redirect("/staff/rules");
+    const id = Number(c.req.param("id"));
+    const form = c.get("form");
+    const existing = await db.get<{ loan_days: number; renewals: number; max_loans: number | null }>(
+      "select loan_days, renewals, max_loans from loan_rules where id = ?",
+      [id],
+    );
+    const days = form.loan_days != null && form.loan_days !== ""
+      ? z.coerce.number().int().min(0).max(365).parse(form.loan_days)
+      : existing?.loan_days ?? 0;
+    const renewals = form.renewals != null && form.renewals !== ""
+      ? z.coerce.number().int().min(0).max(20).parse(form.renewals)
+      : existing?.renewals ?? 0;
+    const maxRaw = form.max_loans;
+    const maxLoans = maxRaw === undefined
+      ? existing?.max_loans ?? null
+      : maxRaw.trim() === ""
+        ? null
+        : z.coerce.number().int().min(0).max(200).parse(maxRaw);
+    await db.run(
+      "update loan_rules set loan_days = ?, renewals = ?, max_loans = ? where id = ?",
+      [days, renewals, maxLoans, id],
+    );
+    return flashRedirect(c, "/staff/rules", `Saved · loan days ${days}, renewals ${renewals}`);
   });
 
   app.get("/staff/branches", async (c) => {
@@ -2060,54 +2245,60 @@ export function createApp(db: Database, options: AppOptions = {}) {
 
   app.get("/kiosk", async (c) => {
     const query = c.req.query("q") ?? "";
-    const result = query ? await searchRecords(db, query, {}) : { hits: [], facets: [] };
+    const result = query ? await searchRecords(db, query, {}) : { hits: [], facets: [], total: 0 };
     const rows = [
-      ["Q", "W", "E", "R", "T", "Y", "U", "I", "O", "P"],
-      ["A", "S", "D", "F", "G", "H", "J", "K", "L"],
-      ["Z", "X", "C", "V", "B", "N", "M"],
+      { keys: ["Q", "W", "E", "R", "T", "Y", "U", "I", "O", "P"], className: "keys-row" },
+      { keys: ["A", "S", "D", "F", "G", "H", "J", "K", "L"], className: "keys-row indent-half" },
+      { keys: ["Z", "X", "C", "V", "B", "N", "M"], className: "keys-row indent-full" },
     ];
     return c.html(
       <Layout title="Catalogue" kiosk kicker="Kiosk">
-        <p><strong>Borrow with your phone</strong>: scan the code on the book.</p>
-        <p><img src="/app-qr.svg" width="120" height="120" alt="QR code for the phone app" /></p>
-        <p><a class="btn primary" href="/app">Open the app</a></p>
-        <p><strong>No phone?</strong> Ask at the desk.</p>
-        <form class="search" action="/kiosk" method="get" role="search">
-          <label class="visually-hidden" for="kiosk-q">Search</label>
-          <input id="kiosk-q" type="search" name="q" value={query} placeholder="Search" />
-          <button class="btn primary" type="submit">Search</button>
-        </form>
-        <div class="keys" aria-label="Keyboard">
-          {rows.flatMap((row, index) =>
-            row.map((key) => <button type="button" data-key={key}>{key}</button>).concat(
-              index === 2
-                ? [
-                    <button type="button" data-key=" ">space</button>,
-                    <button type="button" data-key="back">delete</button>,
-                  ]
-                : [],
-            ),
-          )}
+        <div class="kiosk-split">
+          <section>
+            <h1>{query ? "Results" : "Find a book"}</h1>
+            <form class="search" action="/kiosk" method="get" role="search">
+              <label class="visually-hidden" for="kiosk-q">Search</label>
+              <input id="kiosk-q" type="search" name="q" value={query} placeholder={query ? "Search" : "Touch to search the library"} />
+              <button class="btn primary" type="submit">Search</button>
+            </form>
+            <div class="keys" aria-label="Keyboard">
+              {rows.map((row) => (
+                <div class={row.className}>
+                  {row.keys.map((key) => <button type="button" data-key={key}>{key}</button>)}
+                </div>
+              ))}
+              <div class="keys-row">
+                <button type="button" class="wide" data-key=" ">space</button>
+                <button type="button" data-key="back">⌫ Delete</button>
+                <button type="button" data-key="clear">Clear</button>
+              </div>
+            </div>
+            <ul class="hits">
+              {result.hits.map((hit) => (
+                <li>
+                  <a href={`/kiosk/records/${hit.id}`}>{hit.title}</a>
+                  <div class="muted">Find it at <span class="call">{hit.callNumber || "—"}</span>{hit.availability ? ` · ${hit.availability}` : ""}</div>
+                </li>
+              ))}
+            </ul>
+          </section>
+          <section class="kiosk-qr">
+            <h2>Borrow with your phone</h2>
+            <p><img src="/app-qr.svg" width="200" height="200" alt="QR code for the phone app" /></p>
+            <p>Point your phone's camera here</p>
+          </section>
         </div>
         <script src="/kiosk.js" />
-        <ul class="hits">
-          {result.hits.map((hit) => (
-            <li>
-              <a class="title" href={`/kiosk/records/${hit.id}`}>{hit.title}</a>
-              <span class="call">Find it on the shelf at {hit.callNumber}</span>
-            </li>
-          ))}
-        </ul>
       </Layout>,
     );
   });
 
   app.post("/staff/holds", async (c) => {
-    const patronId = await resolvePatron(db, c.get("form").patron ?? "");
-    if (patronId == null) return c.html(<MessagePage title="Hold" message="No single borrower matches." staff />, 400);
+    const resolved = await resolvePatron(db, c.get("form").patron ?? "");
+    if (resolved.id == null) return c.html(<MessagePage title="Hold" message="No single borrower matches." staff />, 400);
     const result = await placeHold(db, {
       recordId: z.coerce.number().parse(c.get("form").record),
-      patronId,
+      patronId: resolved.id,
       pickupBranch: z.string().min(1).max(20).parse(c.get("form").pickup),
       actor: c.get("email"),
       now: now(),

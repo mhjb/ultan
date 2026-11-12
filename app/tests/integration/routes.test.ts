@@ -319,7 +319,7 @@ describe("catalogue and lending", () => {
     const staff = await session(db, { token: "staff-token", email: "staff@example.org.nz", role: "admin" });
     const app = createApp(db, { now: () => now });
     const page = await app.request("http://example.org.nz/staff/patrons/1", { headers: { cookie: staff.cookie } });
-    expect(await page.text()).toContain("returned 2026-01-20");
+    expect(await page.text()).toMatch(/[Rr]eturned 2026-01-20/);
     const anonymised = await app.request("http://example.org.nz/staff/patrons/1/anonymise", {
       method: "POST",
       headers: { cookie: staff.cookie, "content-type": "application/x-www-form-urlencoded" },
@@ -519,7 +519,7 @@ describe("catalogue and lending", () => {
     const elsewhere = await app.request("http://example.org.nz/?branch=WEST");
     expect(await elsewhere.text()).not.toContain("Example title");
     const kiosk = await app.request("http://example.org.nz/kiosk");
-    expect(await kiosk.text()).toContain("Ask at the desk");
+    expect(await kiosk.text()).toContain("Point your phone");
   });
 
   it("CAT-2 edits MARC, CAT-7 refuses to delete a record with a copy, AUTH-1 stores a heading, and OPAC-7 serves a stored cover", async () => {
@@ -558,8 +558,7 @@ describe("catalogue and lending", () => {
       },
     });
     const plain = await app.request("http://example.org.nz/covers/record/1");
-    expect(plain.headers.get("content-type")).toContain("image/svg+xml");
-    expect(await plain.text()).toContain("Example title");
+    expect(plain.status).toBe(404);
     expect(fetches).toBe(0);
     const fetched = await app.request("http://example.org.nz/covers/record/1?fetch=1");
     expect(fetched.headers.get("content-type")).toBe("image/jpeg");
@@ -606,7 +605,7 @@ describe("catalogue and lending", () => {
     const app = createApp(db, { now: () => now });
     const html = await (await app.request("http://example.org.nz/")).text();
     expect(html).toContain("Library");
-    expect(html).toContain("v0.2.2");
+    expect(html).toContain("v0.3.0");
   });
 });
 

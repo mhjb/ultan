@@ -178,7 +178,7 @@ describe("the rest of the catalogue", () => {
     const screenText = await screen.text();
     expect(screenText).toContain("Borrow with your phone");
     expect(screenText).toContain("data-key");
-    expect(screenText).toContain("Ask at the desk");
+    expect(screenText).toContain("Point your phone");
     const worker = await app.request("http://example.org.nz/sw.js");
     const workerText = await worker.text();
     expect(workerText).toContain("/account");
