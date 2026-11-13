@@ -132,9 +132,9 @@ function joined(record: MarcRecord, tags: string[], codes: string[]): string {
 }
 
 export function extractRecord(record: MarcRecord): ExtractedRecord {
-  const titleProper = first(record, "245", "a").replace(/[:/]\s*$/, "");
-  const subtitle = first(record, "245", "b").replace(/[:/]\s*$/, "");
-  const title = [titleProper, subtitle].filter(Boolean).join(" : ");
+  const titleProper = first(record, "245", "a").replace(/[:/]\s*$/, "").trim();
+  const subtitle = first(record, "245", "b").replace(/[:/]\s*$/, "").trim();
+  const title = [titleProper, subtitle].filter(Boolean).join(": ");
   const author = first(record, "100", "a").replace(/[,.]\s*$/, "") || first(record, "110", "a");
   const publisher = first(record, "264", "b") || first(record, "260", "b");
   const yearSource = first(record, "264", "c") || first(record, "260", "c");

@@ -69,6 +69,7 @@ export function Layout(props: {
                 {props.staff ? (
                   <>
                     <a href="/staff">Staff</a>
+                    <a href="/">Catalogue</a>
                     {props.staffEmail ? <span class="muted">{props.staffEmail}</span> : null}
                     {props.csrf ? (
                       <form method="post" action="/auth/sign-out">

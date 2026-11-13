@@ -367,7 +367,9 @@ export function registerFinish(
       { sql: "delete from authorities where id = ?", params: [loser] },
       revisionStatement("authorities", String(loser), "delete", "authority relink", c.get("email"), now().toISOString(), String(loser), String(winner)),
     ]);
-    return c.redirect("/staff/authorities");
+    const next = c.get("form").next;
+    const dest = next === "/staff/cleanup" || next === "/staff/authorities" ? next : "/staff/authorities";
+    return flashRedirect(c, dest, "Headings merged.");
   });
 
   app.post("/staff/authorities/:id", async (c) => {

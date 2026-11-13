@@ -141,20 +141,54 @@ export function authorStringClusters(
     .map(([key, values]) => ({ key, values: [...values].sort() }));
 }
 
-/** Replace 245 $a title text; leaves other subfields alone. */
+/**
+ * Write a display title into 245 $a / $b.
+ * Split on the first ": " so extractRecord's `$a : $b` join does not duplicate the subtitle.
+ */
 export function replaceTitle245(marc: MarcRecord, title: string): MarcRecord {
-  const aValue = /[:/]\s*$/.test(title) ? title : `${title} `;
+  const trimmed = title.trim();
+  const colon = trimmed.indexOf(": ");
+  const proper = (colon >= 0 ? trimmed.slice(0, colon) : trimmed).trim();
+  const subtitle = (colon >= 0 ? trimmed.slice(colon + 2) : "").trim();
+  const aValue = subtitle ? `${proper} : ` : /[:/]\s*$/.test(proper) ? proper : `${proper} `;
   let found = false;
   const fields = marc.fields.map((field) => {
     if (tagOf(field) !== "245") return field;
     found = true;
     const data = field["245"] as MarcDataField;
-    const subfields = data.subfields.map((sub) => ("a" in sub ? { a: aValue } : sub));
-    if (!subfields.some((sub) => "a" in sub)) subfields.unshift({ a: aValue });
+    const subfields: MarcDataField["subfields"] = [];
+    let wroteA = false;
+    let wroteB = false;
+    for (const sub of data.subfields) {
+      if ("a" in sub) {
+        subfields.push({ a: aValue });
+        wroteA = true;
+        if (subtitle && !wroteB) {
+          subfields.push({ b: subtitle });
+          wroteB = true;
+        }
+        continue;
+      }
+      if ("b" in sub) {
+        if (subtitle && !wroteB) {
+          subfields.push({ b: subtitle });
+          wroteB = true;
+        }
+        continue;
+      }
+      subfields.push(sub);
+    }
+    if (!wroteA) subfields.unshift({ a: aValue });
+    if (subtitle && !wroteB) {
+      const aIndex = subfields.findIndex((sub) => "a" in sub);
+      subfields.splice(aIndex + 1, 0, { b: subtitle });
+    }
     return { "245": { ind1: data.ind1 ?? "1", ind2: data.ind2 ?? "0", subfields } };
   });
   if (!found) {
-    fields.push({ "245": { ind1: "1", ind2: "0", subfields: [{ a: aValue }] } });
+    const subfields: MarcDataField["subfields"] = [{ a: aValue }];
+    if (subtitle) subfields.push({ b: subtitle });
+    fields.push({ "245": { ind1: "1", ind2: "0", subfields } });
   }
   return { leader: marc.leader, fields };
 }

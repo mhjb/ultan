@@ -1876,7 +1876,9 @@ export function createApp(db: Database, options: AppOptions = {}) {
       });
       await updateRecord(db, row.id, { ...marc, fields }, { now: now().toISOString(), actor: c.get("email"), source: "authority relink" });
     }
-    return flashRedirect(c, "/staff/authorities", `Rewrote ${rows.length} records to ${to}.`);
+    const next = c.get("form").next;
+    const dest = next === "/staff/cleanup" || next === "/staff/authorities" ? next : "/staff/authorities";
+    return flashRedirect(c, dest, `Rewrote ${rows.length} records to ${to}.`);
   });
 
   app.post("/staff/authorities", async (c) => {
@@ -1899,10 +1901,26 @@ export function createApp(db: Database, options: AppOptions = {}) {
       .filter((row) => titleNeedsCleanup(row.title))
       .slice(0, 40)
       .map((row) => ({ id: row.id, title: row.title, proposed: proposeTitleCase(row.title) }));
+    const authorityRows = await db.all<{ id: number; heading: string; type: string; n: number }>(
+      `select a.id, a.heading, a.type, count(r.record_id) as n
+       from authorities a left join record_authorities r on r.authority_id = a.id
+       where a.type in ('personal', 'corporate')
+       group by a.id order by n desc, a.heading limit 400`,
+    );
+    const clusters = authorClusterGroups(authorityRows);
+    const byId = new Map(authorityRows.map((row) => [row.id, row]));
+    const authorRows = await db.all<{ author: string }>("select distinct author from records where trim(author) != '' order by author limit 2000");
+    const stringClusters = authorStringClusters(authorRows.map((row) => row.author)).slice(0, 20);
     return c.html(
-      <Layout title="Catalogue clean-up" {...staffShell(c, "/staff/cleanup")}>
+      <Layout title="Catalogue clean-up" {...staffShell(c, "/staff/cleanup")} flash={takeFlash(c)}>
         <h1>Catalogue clean-up</h1>
-        <p class="muted">Title capitalisation suggestions. Nothing is changed until you apply it.</p>
+        <p class="muted">
+          Confirm each suggestion. Full heading import and browse stay on{" "}
+          <a href="/staff/authorities">Authorities</a>.
+        </p>
+
+        <p class="label">Titles</p>
+        <p class="muted">Title capitalisation. Nothing is changed until you apply it.</p>
         {queue.length === 0 ? <p class="empty">No title issues found in the latest scan.</p> : (
           <ul class="cleanup-queue hits">
             {queue.map((row) => (
@@ -1920,6 +1938,71 @@ export function createApp(db: Database, options: AppOptions = {}) {
             ))}
           </ul>
         )}
+
+        <p class="label">Authors</p>
+        <p class="muted">Near-duplicate names and mismatched author strings. Merge only after you check the winner.</p>
+        {clusters.length === 0 && stringClusters.length === 0 ? (
+          <p class="empty">No author merges suggested right now.</p>
+        ) : null}
+        {clusters.length > 0 ? (
+          <ul class="cleanup-queue hits">
+            {clusters.map((group) => (
+              <li>
+                <div>
+                  <p class="muted">{group.key}</p>
+                  <ul class="squares">
+                    {group.ids.map((id, index) => {
+                      const row = byId.get(id);
+                      return (
+                        <li>
+                          #{id} {row?.heading ?? group.headings[index]} ({row?.n ?? 0})
+                        </li>
+                      );
+                    })}
+                  </ul>
+                  {group.ids.length >= 2 ? (
+                    <form class="stack" method="post" action="/staff/authorities/merge">
+                      {csrfField(c.get("csrf"))}
+                      <input type="hidden" name="next" value="/staff/cleanup" />
+                      <input type="hidden" name="winner" value={String(group.ids[0])} />
+                      <input type="hidden" name="loser" value={String(group.ids[1])} />
+                      <button class="btn secondary" type="submit">
+                        Merge into #{group.ids[0]}
+                      </button>
+                    </form>
+                  ) : null}
+                </div>
+              </li>
+            ))}
+          </ul>
+        ) : null}
+        {stringClusters.length > 0 ? (
+          <ul class="cleanup-queue hits">
+            {stringClusters.map((group) => (
+              <li>
+                <div>
+                  <p class="muted">Record author strings · {group.key}</p>
+                  {group.values.map((value) => (
+                    <div>{value}</div>
+                  ))}
+                  <form class="stack" method="post" action="/staff/authorities/harmonise-author">
+                    {csrfField(c.get("csrf"))}
+                    <input type="hidden" name="next" value="/staff/cleanup" />
+                    <input type="hidden" name="from" value={group.values[1]!} />
+                    <label class="field">Rewrite to
+                      <select class="medium" name="to">
+                        {group.values.map((value) => (
+                          <option value={value}>{value}</option>
+                        ))}
+                      </select>
+                    </label>
+                    <button class="btn secondary" type="submit">Rewrite</button>
+                  </form>
+                </div>
+              </li>
+            ))}
+          </ul>
+        ) : null}
       </Layout>,
     );
   });

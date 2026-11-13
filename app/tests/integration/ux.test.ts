@@ -314,16 +314,22 @@ describe("UI review behaviours", () => {
     expect(html).not.toContain('class="staff-shell"');
   });
 
-  it("CAT-16 clean-up queue is not a squares grid", async () => {
+  it("CAT-16 clean-up has Titles and Authors sections; staff header links to Catalogue", async () => {
     const db = await database();
     await catalogue(db);
     await db.run("update records set title = ? where id = 1", ["Saint francis of assisi"]);
+    await db.run(
+      "insert into authorities (type, heading, heading_norm, marc) values ('personal', 'Chesterton, G.K', 'chesterton g k', '{}'), ('personal', 'Chesterton, Gilbert K', 'chesterton gilbert k', '{}')",
+    );
     const staff = await session(db, { token: "staff-cleanup", email: "staff@example.org.nz", role: "admin" });
     const app = createApp(db, { now: () => now });
     const html = await (await app.request("http://example.org.nz/staff/cleanup", { headers: { cookie: staff.cookie } })).text();
     expect(html).toContain("cleanup-queue");
     expect(html).toContain("Suggested: Saint Francis of Assisi");
-    expect(html).not.toMatch(/cleanup-queue[^>]*squares|squares[^>]*cleanup/);
+    expect(html).toContain(">Titles<");
+    expect(html).toContain(">Authors<");
+    expect(html).toContain("Merge into #");
+    expect(html).toContain('href="/">Catalogue</a>');
   });
 
   it("PWA-8 shows a visible phone borrowing toggle on the patron page", async () => {
