@@ -54,7 +54,7 @@ function CoverSlot(props: { recordId: number; callNumber?: string; large?: boole
         alt=""
         loading="lazy"
         decoding="async"
-        onerror="this.hidden=true;this.removeAttribute('src')"
+        onerror="this.hidden=true"
       />
     </span>
   );
@@ -333,6 +333,7 @@ export function HomePage(props: {
     <Layout
       title="Catalogue"
       staff={false}
+      showStaff={props.staff}
       signedInName={props.signedInName}
       csrf={props.csrf}
       kicker="Catalogue"
@@ -384,7 +385,7 @@ export function BrowsePage(props: {
   staff?: boolean;
 }) {
   return (
-    <Layout title={`Browse ${props.letter}`} staff={props.staff} kicker="Catalogue">
+    <Layout title={`Browse ${props.letter}`} staff={false} showStaff={props.staff} kicker="Catalogue">
       <h1>Browse {props.letter}</h1>
       <ul class="browse-classes">
         {props.rows.map((row) => (
@@ -440,7 +441,7 @@ export function RecordPage(props: {
     </>
   );
   return (
-    <Layout title={props.record.title} head={head} staff={false} csrf={props.csrf} signedInName={props.signedInName} kicker="Catalogue">
+    <Layout title={props.record.title} head={head} staff={false} showStaff={props.staff} csrf={props.csrf} signedInName={props.signedInName} kicker="Catalogue">
       <article class="record-layout">
         <div class="record-side">
           <CoverSlot recordId={props.record.id} callNumber={props.holdings[0]?.callNumber} large />
@@ -925,7 +926,7 @@ export function AccountPage(props: {
 }) {
   const name = props.contact.preferred_name || props.signedInName || "";
   return (
-    <Layout title="My account" csrf={props.csrf} staff={false} app signedInName={name || props.signedInName} kicker="My account" flash={props.flash}>
+    <Layout title="My account" csrf={props.csrf} staff={false} app showStaff={props.staff} signedInName={name || props.signedInName} kicker="My account" flash={props.flash}>
       <h1>{name ? `Kia ora, ${name}` : "Kia ora"}</h1>
       <p class="muted call">
         {[props.contact.card_number, props.contact.category].filter(Boolean).join(" · ")}
@@ -1053,10 +1054,11 @@ export function AppHomePage(props: {
   csrf: string;
   signedIn: boolean;
   signedInName?: string;
+  staff?: boolean;
   loans: { id: number; title: string; due_at: string; barcode: string }[];
 }) {
   return (
-    <Layout title="App" csrf={props.csrf} app signedInName={props.signedInName} kicker="My account">
+    <Layout title="App" csrf={props.csrf} app showStaff={props.staff} signedInName={props.signedInName} kicker="My account">
       {props.signedIn ? (
         <>
           <h1>Borrow with the app</h1>

@@ -572,6 +572,13 @@ cite, .work cite { font-style: italic; font-weight: 400; }
 .how-to-borrow { margin: 32px 0; max-width: 36rem; }
 .how-to-borrow ol { padding-left: 1.25rem; margin: 12px 0; }
 .how-to-borrow li { margin: 8px 0; }
+.cleanup-queue { list-style: none; padding: 0; margin: 16px 0; max-width: 40rem; }
+.cleanup-queue > li {
+  display: block;
+  padding: 16px 0;
+  border-top: 1px solid var(--concrete);
+}
+.cleanup-queue .stack { max-width: none; margin-top: 8px; }
 .browse-aside { min-width: 0; }
 .home-main { min-width: 0; }
 

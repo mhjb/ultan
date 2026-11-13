@@ -26,34 +26,63 @@ const SMALL_WORDS = new Set([
   "with",
 ]);
 
-/** Propose sentence/title case with small-word exceptions (not first/last). */
-export function proposeTitleCase(title: string): string {
-  const words = title.trim().split(/\s+/).filter(Boolean);
+/** Normalise MARC-ish title punctuation before casing. */
+function normaliseTitlePunctuation(title: string): string {
+  return title
+    .trim()
+    .replace(/\s*;\s*:\s*/g, ": ")
+    .replace(/\s+:\s*/g, ": ")
+    .replace(/(\d)\s*[-‐‑‒−]\s*(\d)/g, "$1–$2")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function letterCore(word: string): string {
+  return word.replace(/[^A-Za-z]/g, "").toLowerCase();
+}
+
+function capitalizeWord(word: string): string {
+  if (word === "&") return "&";
+  if (/^\d/.test(word)) return word.replace(/(\d)\s*[-‐‑‒−]\s*(\d)/g, "$1–$2");
+  return word.replace(/[A-Za-z]+/g, (chunk) => chunk.charAt(0)!.toUpperCase() + chunk.slice(1).toLowerCase());
+}
+
+function titleCaseSegment(segment: string): string {
+  const words = segment.trim().split(/\s+/).filter(Boolean);
   return words
     .map((word, index) => {
-      const lower = word.toLowerCase();
-      if (index > 0 && index < words.length - 1 && SMALL_WORDS.has(lower)) return lower;
-      if (/^[A-Z0-9]{2,}$/.test(word) && word.length <= 5) return word;
-      const match = /^([^A-Za-z]*)([A-Za-z])(.*)$/.exec(word);
-      if (!match) return word;
-      return `${match[1]}${match[2]!.toUpperCase()}${match[3]!.toLowerCase()}`;
+      const forceCap = index === 0 || index === words.length - 1;
+      const core = letterCore(word);
+      if (!forceCap && SMALL_WORDS.has(core)) {
+        return word.replace(/[A-Za-z]+/g, (chunk) => chunk.toLowerCase());
+      }
+      if (/^[A-Z0-9]{2,}$/.test(core) && core.length <= 5 && word === word.toUpperCase()) return word;
+      return capitalizeWord(word);
     })
     .join(" ");
 }
 
-/** True when the stored title looks ALL CAPS or oddly lowercase. */
+/**
+ * Bibliographic title case: small words stay lower mid-phrase; first word of
+ * the title and of each subtitle (after `:`) is capitalised; tidy `:` / `; :`
+ * and use an en-dash in digit ranges (1868–82).
+ */
+export function proposeTitleCase(title: string): string {
+  const normalised = normaliseTitlePunctuation(title);
+  if (!normalised) return "";
+  return normalised
+    .split(": ")
+    .map((segment) => titleCaseSegment(segment))
+    .join(": ");
+}
+
+/** True when apply would change the stored title (casing or punctuation). */
 export function titleNeedsCleanup(title: string): boolean {
   const trimmed = title.trim();
   if (!trimmed) return false;
   const letters = trimmed.replace(/[^A-Za-z]/g, "");
   if (letters.length < 4) return false;
-  const upper = (letters.match(/[A-Z]/g) ?? []).length;
-  const lower = (letters.match(/[a-z]/g) ?? []).length;
-  if (upper >= 4 && lower === 0) return true;
-  const proposed = proposeTitleCase(trimmed);
-  if (proposed === trimmed) return false;
-  if (lower > upper * 2) return true;
-  return false;
+  return proposeTitleCase(trimmed) !== trimmed;
 }
 
 /**

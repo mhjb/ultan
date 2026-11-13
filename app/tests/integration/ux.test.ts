@@ -280,7 +280,8 @@ describe("UI review behaviours", () => {
     expect(home).toContain('rel="icon"');
     expect(home).toContain("browse-aside");
     expect(home).toContain("cover-fallback");
-    expect(home).toContain("this.hidden=true");
+    expect(home).toMatch(/onerror="this\.hidden=true"/);
+    expect(home).not.toMatch(/onerror="[^"]*&#39;/);
     const results = await (await app.request("http://example.org.nz/?q=Example")).text();
     expect(results).toContain(`href="/?au=${encodeURIComponent("A. Example")}"`);
     expect(results).toContain("cn%3ABS2095");
@@ -301,6 +302,28 @@ describe("UI review behaviours", () => {
     const icon = await app.request("http://example.org.nz/favicon.svg");
     expect(icon.status).toBe(200);
     expect(icon.headers.get("content-type")).toContain("image/svg+xml");
+  });
+
+  it("staff see a Staff link on the public catalogue header", async () => {
+    const db = await database();
+    await catalogue(db);
+    const staff = await session(db, { token: "staff-nav", email: "staff@example.org.nz", role: "admin" });
+    const app = createApp(db, { now: () => now });
+    const html = await (await app.request("http://example.org.nz/", { headers: { cookie: staff.cookie } })).text();
+    expect(html).toContain('href="/staff"');
+    expect(html).not.toContain('class="staff-shell"');
+  });
+
+  it("CAT-16 clean-up queue is not a squares grid", async () => {
+    const db = await database();
+    await catalogue(db);
+    await db.run("update records set title = ? where id = 1", ["Saint francis of assisi"]);
+    const staff = await session(db, { token: "staff-cleanup", email: "staff@example.org.nz", role: "admin" });
+    const app = createApp(db, { now: () => now });
+    const html = await (await app.request("http://example.org.nz/staff/cleanup", { headers: { cookie: staff.cookie } })).text();
+    expect(html).toContain("cleanup-queue");
+    expect(html).toContain("Suggested: Saint Francis of Assisi");
+    expect(html).not.toMatch(/cleanup-queue[^>]*squares|squares[^>]*cleanup/);
   });
 
   it("PWA-8 shows a visible phone borrowing toggle on the patron page", async () => {

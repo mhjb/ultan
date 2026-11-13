@@ -1904,16 +1904,18 @@ export function createApp(db: Database, options: AppOptions = {}) {
         <h1>Catalogue clean-up</h1>
         <p class="muted">Title capitalisation suggestions. Nothing is changed until you apply it.</p>
         {queue.length === 0 ? <p class="empty">No title issues found in the latest scan.</p> : (
-          <ul class="squares">
+          <ul class="cleanup-queue hits">
             {queue.map((row) => (
               <li>
-                <a href={`/staff/records/${row.id}`}><cite class="work">{row.title}</cite></a>
-                <div class="muted">Suggested: {row.proposed}</div>
-                <form class="inline-form" method="post" action={`/staff/cleanup/titles/${row.id}`}>
-                  {csrfField(c.get("csrf"))}
-                  <input type="hidden" name="title" value={row.proposed} />
-                  <button class="btn primary" type="submit">Apply</button>
-                </form>
+                <div>
+                  <a href={`/staff/records/${row.id}`}><cite class="work">{row.title}</cite></a>
+                  <p class="muted">Suggested: {row.proposed}</p>
+                  <form class="stack" method="post" action={`/staff/cleanup/titles/${row.id}`}>
+                    {csrfField(c.get("csrf"))}
+                    <input type="hidden" name="title" value={row.proposed} />
+                    <button class="btn primary" type="submit">Apply</button>
+                  </form>
+                </div>
               </li>
             ))}
           </ul>
@@ -2492,6 +2494,7 @@ export function createApp(db: Database, options: AppOptions = {}) {
         csrf={c.get("csrf")}
         signedIn={patronId != null}
         signedInName={patron?.preferred_name || patron?.first_name || undefined}
+        staff={c.get("staffRole") != null}
         loans={loans}
       />,
     );

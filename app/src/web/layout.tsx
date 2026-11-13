@@ -18,6 +18,8 @@ export function Layout(props: {
   flash?: string;
   head?: Child;
   noindex?: boolean;
+  /** Public catalogue/account: show Staff nav when the session has a staff role. */
+  showStaff?: boolean;
   children: Child;
 }) {
   const name = libraryName();
@@ -79,6 +81,7 @@ export function Layout(props: {
                   <>
                     <a href="/">Search</a>
                     <a href="/account">My account</a>
+                    {props.showStaff ? <a href="/staff">Staff</a> : null}
                     {props.signedInName ? (
                       <>
                         <span>{props.signedInName}</span>

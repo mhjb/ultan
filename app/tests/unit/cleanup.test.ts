@@ -7,8 +7,17 @@ import {
 } from "../../src/domain/cleanup.ts";
 
 describe("CAT-16 catalogue clean-up", () => {
-  it("CAT-16 proposes title case for oddly capitalised titles", () => {
+  it("CAT-16 proposes bibliographic title case, colons, and en-dashes", () => {
     expect(proposeTitleCase("Saint francis of assisi")).toBe("Saint Francis of Assisi");
+    expect(
+      proposeTitleCase("Jesus & the rise of early Christianity : a history of New Testament times"),
+    ).toBe("Jesus & the Rise of Early Christianity: A History of New Testament Times");
+    expect(proposeTitleCase("The legacy of guilt; : a life of Thomas Kendall")).toBe(
+      "The Legacy of Guilt: A Life of Thomas Kendall",
+    );
+    expect(proposeTitleCase("The Thames Journals of Vicesimus Lush, 1868-82")).toBe(
+      "The Thames Journals of Vicesimus Lush, 1868–82",
+    );
     expect(titleNeedsCleanup("Saint francis of assisi")).toBe(true);
     expect(titleNeedsCleanup("Jesus and the Victory of God")).toBe(false);
   });
