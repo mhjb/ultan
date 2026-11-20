@@ -10,6 +10,13 @@ describe("UX-74 displayTitle", () => {
     expect(displayTitle("A title /")).toBe("A title");
     expect(displayTitle("Series title [series]")).toBe("Series title");
   });
+
+  it("collapses a duplicated subtitle in denormalised titles", () => {
+    expect(displayTitle("Faith and reason: an introduction: an introduction")).toBe(
+      "Faith and reason: an introduction",
+    );
+    expect(displayTitle("Title : Sub : Sub")).toBe("Title: Sub");
+  });
 });
 
 describe("UX-78 formatDate", () => {

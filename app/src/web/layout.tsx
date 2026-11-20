@@ -34,10 +34,11 @@ export function Layout(props: {
     <html lang="en-NZ">
       <head>
         <meta charset="utf-8" />
-        <meta name="viewport" content="width=device-width, initial-scale=1" />
+        <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+        <meta name="theme-color" content="#F5C400" />
         <title>{props.title ? `${props.title} — ${shortName}` : name}</title>
         <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
-        <link rel="apple-touch-icon" href="/favicon.svg" />
+        <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
         <link rel="preload" href="/fonts/ibm-plex-sans-latin-400.woff2" as="font" type="font/woff2" crossorigin="anonymous" />
         <link rel="stylesheet" href="/site.css" />
         <link rel="manifest" href="/manifest.webmanifest" />
@@ -50,6 +51,7 @@ export function Layout(props: {
         {privateSurface ? <meta name="robots" content="noindex,nofollow" /> : null}
         {props.head}
         {loadHtmx ? <script src="/vendor/htmx.min.js"></script> : null}
+        {props.kiosk ? null : <script src="/covers.js" defer />}
       </head>
       <body
         class={[dense ? "app" : "", props.kiosk ? "kiosk-body" : ""].filter(Boolean).join(" ") || undefined}
@@ -68,34 +70,19 @@ export function Layout(props: {
               <nav class="nav" aria-label="Site">
                 {props.staff ? (
                   <>
-                    <a href="/staff">Staff</a>
                     <a href="/">Catalogue</a>
-                    {props.staffEmail ? <span class="muted">{props.staffEmail}</span> : null}
-                    {props.csrf ? (
-                      <form method="post" action="/auth/sign-out">
-                        {csrfField(props.csrf)}
-                        <button class="linkish" type="submit">Sign out</button>
-                      </form>
-                    ) : null}
+                    <a href="/account">Account</a>
+                  </>
+                ) : props.signedInName || props.showStaff ? (
+                  <>
+                    <a href="/">Search</a>
+                    {props.signedInName ? <a href="/account">Account</a> : null}
+                    {props.showStaff ? <a href="/staff">Staff</a> : null}
                   </>
                 ) : (
                   <>
                     <a href="/">Search</a>
-                    <a href="/account">My account</a>
-                    {props.showStaff ? <a href="/staff">Staff</a> : null}
-                    {props.signedInName ? (
-                      <>
-                        <span>{props.signedInName}</span>
-                        {props.csrf ? (
-                          <form method="post" action="/auth/sign-out">
-                            {csrfField(props.csrf)}
-                            <button class="linkish" type="submit">Sign out</button>
-                          </form>
-                        ) : null}
-                      </>
-                    ) : (
-                      <a href="/auth">Sign in</a>
-                    )}
+                    <a href="/auth">Sign in</a>
                   </>
                 )}
               </nav>
@@ -114,7 +101,7 @@ export function Layout(props: {
               Menu
             </button>
             <div id="staff-pane">
-              <StaffPane path={props.path} isAdmin={props.isAdmin !== false} />
+              <StaffPane path={props.path} isAdmin={props.isAdmin !== false} csrf={props.csrf} />
             </div>
             <div class="staff-content">
               <main class="wrap" id="main">
@@ -122,6 +109,27 @@ export function Layout(props: {
                 {props.children}
               </main>
             </div>
+            <nav class="staff-bottom-bar" aria-label="Staff shortcuts">
+              <a href="/staff">Desk</a>
+              <a href="/staff/checkout">Check out</a>
+              <a href="/staff/checkin">Check in</a>
+              <a href="/staff/search">Find</a>
+              <button type="button" data-menu-toggle="1" aria-controls="staff-pane" aria-expanded="false">More</button>
+            </nav>
+            <dialog class="desk-scan-sheet" id="desk-scan-sheet" aria-label="Scan barcode">
+              <div class="scan-sheet-head">
+                <p class="label" style="margin:0">Scan barcode</p>
+                <button type="button" class="btn secondary" data-desk-scan-close>Close</button>
+              </div>
+              <div class="scan-frame" id="desk-scan-frame">
+                <video id="desk-camera" playsinline muted />
+                <div class="scan-guide" aria-hidden="true" />
+                <button type="button" class="btn primary" id="desk-scan-start">Start camera</button>
+                <button type="button" class="btn secondary scan-torch" id="desk-torch" hidden>Torch</button>
+              </div>
+              <p id="desk-scan-status" class="muted" role="status" aria-live="polite">Point at the barcode</p>
+              <input type="hidden" id="desk-scan-code" />
+            </dialog>
             <script src="/staff-shell.js" />
           </div>
         ) : (

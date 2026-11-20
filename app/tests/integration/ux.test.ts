@@ -91,6 +91,73 @@ describe("UI review behaviours", () => {
     expect(html).not.toContain('href="/auth">Sign in</a>');
   });
 
+  it("UX-113 signed-in account band has no Sign in link", async () => {
+    const db = await database();
+    await catalogue(db);
+    const patron = await session(db, { token: "patron-band", email: "ada@example.org.nz", patronId: 1 });
+    const app = createApp(db, { now: () => now });
+    const html = await (await app.request("http://example.org.nz/account", { headers: { cookie: patron.cookie } })).text();
+    const band = html.slice(html.indexOf('<header class="band">'), html.indexOf("</header>"));
+    expect(band).not.toContain('href="/auth"');
+    expect(band).toContain("Account");
+    expect(html).toContain("Kia ora");
+  });
+
+  it("UX-111 record page puts the title before copies", async () => {
+    const db = await database();
+    await catalogue(db);
+    const app = createApp(db, { now: () => now });
+    const html = await (await app.request("http://example.org.nz/records/1")).text();
+    expect(html).toContain("record-layout");
+    expect(html).toContain('class="copies"');
+    expect(html.indexOf("<h1")).toBeLessThan(html.indexOf('class="copies"'));
+  });
+
+  it("UX-112 cover img fades in and removes on error", async () => {
+    const db = await database();
+    await catalogue(db);
+    const app = createApp(db, { now: () => now });
+    const html = await (await app.request("http://example.org.nz/")).text();
+    expect(html).toContain('data-cover="1"');
+    expect(html).toContain('src="/covers.js"');
+    expect(html).not.toMatch(/onload="[^"]*&#39;/);
+    const missing = await app.request("http://example.org.nz/covers/record/1");
+    expect(missing.status).toBe(404);
+  });
+
+  it("UX-121 search placeholder is short on phones", async () => {
+    const db = await database();
+    const app = createApp(db, { now: () => now });
+    const html = await (await app.request("http://example.org.nz/")).text();
+    expect(html).toContain('placeholder="Search the library"');
+    expect(html).toContain("Borrow with your phone");
+  });
+
+  it("UX-126 manifest starts at /app with PNG icons", async () => {
+    const db = await database();
+    const app = createApp(db, { now: () => now });
+    const manifest = await (await app.request("http://example.org.nz/manifest.webmanifest")).json() as {
+      start_url: string;
+      icons: { src: string; type: string }[];
+    };
+    expect(manifest.start_url).toBe("/app");
+    expect(manifest.icons.some((icon) => icon.src.includes("icon-192.png"))).toBe(true);
+    expect(manifest.icons.some((icon) => icon.src.includes("icon-maskable-512.png"))).toBe(true);
+    const { existsSync } = await import("node:fs");
+    const { fileURLToPath } = await import("node:url");
+    expect(existsSync(fileURLToPath(new URL("../../public/apple-touch-icon.png", import.meta.url)))).toBe(true);
+  });
+
+  it("UX-127 register fields have autocomplete tokens", async () => {
+    const db = await database();
+    const app = createApp(db, { now: () => now });
+    const html = await (await app.request("http://example.org.nz/register")).text();
+    expect(html).toContain('autocomplete="family-name"');
+    expect(html).toContain('autocomplete="given-name"');
+    expect(html).toContain('autocomplete="email"');
+    expect(html).toContain('autocomplete="tel"');
+  });
+
   it("UX-19 kiosk is QWERTY", async () => {
     const db = await database();
     const app = createApp(db, { now: () => now });
@@ -108,7 +175,9 @@ describe("UI review behaviours", () => {
     await catalogue(db);
     const app = createApp(db, { now: () => now });
     const home = await (await app.request("http://example.org.nz/")).text();
-    expect(home).toContain("Browse by class");
+    expect(home).toContain(">Browse</");
+    expect(home).toContain("How to borrow");
+    expect(home.indexOf("How to borrow")).toBeLessThan(home.indexOf(">Browse</"));
     expect(home).not.toContain("facet-groups");
     const search = await (await app.request("http://example.org.nz/?q=example")).text();
     expect(search).toContain("North Branch");
@@ -148,6 +217,82 @@ describe("UI review behaviours", () => {
     const html = await (await app.request("http://example.org.nz/?q=example")).text();
     expect(html).toContain("Available");
     expect(html).toContain('class="status good"');
+  });
+
+  it("UX-12 home and search use a non-empty call number or lc_class for LoC letters", async () => {
+    const db = await database();
+    const blankFirst = await insertRecord(db, marcFromQuickForm({
+      title: "Blank first copy",
+      author: "B. Example",
+      isbn: "",
+      edition: "",
+      publisher: "Example Press",
+      pubYear: "2018",
+      extent: "",
+      series: "",
+      note: "",
+      summary: "",
+      subjects: ["Theology"],
+      lcClass: "BT",
+      lcCutter: ".A1",
+      dewey: "",
+    }), { now: now.toISOString(), actor: "test", source: "staff edit" });
+    await insertItem(db, {
+      recordId: blankFirst,
+      homeBranch: "NORTH",
+      currentBranch: "NORTH",
+      barcode: "2026-loc-1",
+      callNumber: "",
+      itemType: "BOOK",
+      now: now.toISOString(),
+      actor: "test",
+    });
+    await insertItem(db, {
+      recordId: blankFirst,
+      homeBranch: "NORTH",
+      currentBranch: "NORTH",
+      barcode: "2026-loc-2",
+      callNumber: "BT100 .A1 2018",
+      itemType: "BOOK",
+      now: now.toISOString(),
+      actor: "test",
+    });
+    await db.run("insert into branches (code, name) values ('NORTH', 'North Branch')");
+    const classOnly = await insertRecord(db, marcFromQuickForm({
+      title: "Class only title",
+      author: "C. Example",
+      isbn: "",
+      edition: "",
+      publisher: "Example Press",
+      pubYear: "2019",
+      extent: "",
+      series: "",
+      note: "",
+      summary: "",
+      subjects: ["Theology"],
+      lcClass: "BV",
+      lcCutter: "",
+      dewey: "",
+    }), { now: "2026-11-12T00:00:00.000Z", actor: "test", source: "staff edit" });
+    await insertItem(db, {
+      recordId: classOnly,
+      homeBranch: "NORTH",
+      currentBranch: "NORTH",
+      barcode: "2026-loc-3",
+      callNumber: "",
+      itemType: "BOOK",
+      now: "2026-11-12T00:00:00.000Z",
+      actor: "test",
+    });
+    const app = createApp(db, { now: () => now });
+    const home = await (await app.request("http://example.org.nz/")).text();
+    expect(home).toContain("cover-fallback");
+    expect(home).toContain(">BT<");
+    expect(home).toContain("BT100 .A1 2018");
+    expect(home).toContain(">BV<");
+    const results = await (await app.request("http://example.org.nz/?q=Blank")).text();
+    expect(results).toContain("BT100 .A1 2018");
+    expect(results).toContain(">BT<");
   });
 
   it("UX-32 / UX-62 suggests borrowers as a listbox", async () => {
@@ -273,15 +418,23 @@ describe("UI review behaviours", () => {
     const app = createApp(db, { now: () => now });
     const home = await (await app.request("http://example.org.nz/")).text();
     expect(home).toContain("How to borrow");
+    expect(home).toContain('href="/auth">Sign in</a>');
     expect(home).toContain('href="/?sort=newest"');
-    expect(home).toContain("More new titles");
+    expect(home).toContain("More recently added");
     expect(home).toContain('hx-get="/"');
     expect(home).toContain("og:title");
     expect(home).toContain('rel="icon"');
     expect(home).toContain("browse-aside");
     expect(home).toContain("cover-fallback");
-    expect(home).toMatch(/onerror="this\.hidden=true"/);
-    expect(home).not.toMatch(/onerror="[^"]*&#39;/);
+    expect(home).toContain(">BS<");
+    expect(home).toContain("BS2095 .H86 2017");
+    expect(home).toContain('data-cover="1"');
+    expect(home).toContain('src="/covers.js"');
+    const patron = await session(db, { token: "patron-opac9", email: "ada@example.org.nz", patronId: 1 });
+    const signedInHome = await (await app.request("http://example.org.nz/", { headers: { cookie: patron.cookie } })).text();
+    const how = signedInHome.slice(signedInHome.indexOf("how-to-borrow"), signedInHome.indexOf(">Browse<"));
+    expect(how).toContain("Scan to borrow");
+    expect(how).not.toContain('href="/auth"');
     const results = await (await app.request("http://example.org.nz/?q=Example")).text();
     expect(results).toContain(`href="/?au=${encodeURIComponent("A. Example")}"`);
     expect(results).toContain("cn%3ABS2095");
@@ -304,20 +457,41 @@ describe("UI review behaviours", () => {
     expect(icon.headers.get("content-type")).toContain("image/svg+xml");
   });
 
-  it("staff see a Staff link on the public catalogue header", async () => {
+  it("UX-113 staff on public pages get a Staff band link without the staff shell", async () => {
     const db = await database();
     await catalogue(db);
     const staff = await session(db, { token: "staff-nav", email: "staff@example.org.nz", role: "admin" });
     const app = createApp(db, { now: () => now });
     const html = await (await app.request("http://example.org.nz/", { headers: { cookie: staff.cookie } })).text();
-    expect(html).toContain('href="/staff"');
+    const band = html.slice(html.indexOf('<header class="band">'), html.indexOf("</header>"));
+    expect(band).toContain("Search");
+    expect(band).toContain('href="/staff">Staff</a>');
+    expect(band).not.toContain('href="/auth"');
     expect(html).not.toContain('class="staff-shell"');
   });
 
-  it("CAT-16 clean-up has Titles and Authors sections; staff header links to Catalogue", async () => {
+  it("UX-110 / CAT-16 clean-up finds duplicated subtitles, not title case; staff header links to Catalogue", async () => {
     const db = await database();
     await catalogue(db);
-    await db.run("update records set title = ? where id = 1", ["Saint francis of assisi"]);
+    const marc = JSON.stringify({
+      leader: "00000nam a2200000 i 4500",
+      fields: [
+        {
+          "245": {
+            ind1: "1",
+            ind2: "0",
+            subfields: [
+              { a: "The Legacy of Guilt: A Life of Thomas Kendall : " },
+              { b: "a life of Thomas Kendall" },
+            ],
+          },
+        },
+      ],
+    });
+    await db.run("update records set title = ?, marc = ? where id = 1", [
+      "The Legacy of Guilt: A Life of Thomas Kendall: a life of Thomas Kendall",
+      marc,
+    ]);
     await db.run(
       "insert into authorities (type, heading, heading_norm, marc) values ('personal', 'Chesterton, G.K', 'chesterton g k', '{}'), ('personal', 'Chesterton, Gilbert K', 'chesterton gilbert k', '{}')",
     );
@@ -325,7 +499,9 @@ describe("UI review behaviours", () => {
     const app = createApp(db, { now: () => now });
     const html = await (await app.request("http://example.org.nz/staff/cleanup", { headers: { cookie: staff.cookie } })).text();
     expect(html).toContain("cleanup-queue");
-    expect(html).toContain("Suggested: Saint Francis of Assisi");
+    expect(html).toContain("Will become:");
+    expect(html).toContain("The Legacy of Guilt: a life of Thomas Kendall");
+    expect(html).not.toContain("Suggested: Saint Francis");
     expect(html).toContain(">Titles<");
     expect(html).toContain(">Authors<");
     expect(html).toContain("Merge into #");
@@ -340,7 +516,37 @@ describe("UI review behaviours", () => {
     const html = await (await app.request("http://example.org.nz/staff/patrons/1", { headers: { cookie: staff.cookie } })).text();
     expect(html).toContain("May check out and return with own phone");
     expect(html).toContain("phone-circ-toggle");
+    expect(html).toContain('hx-post="/staff/patrons/1/phone-circ"');
+    expect(html).not.toContain(">Update</");
     expect(html).not.toContain("<summary>Details</summary>");
+  });
+
+  it("UX-98 reports use labelled tables and UX-99 sticky MARC save", async () => {
+    const db = await database();
+    await catalogue(db);
+    const staff = await session(db, { token: "staff-polish", email: "staff@example.org.nz", role: "admin" });
+    const app = createApp(db, { now: () => now });
+    const reports = await (await app.request("http://example.org.nz/staff/reports", { headers: { cookie: staff.cookie } })).text();
+    expect(reports).toContain("reports-table");
+    expect(reports).toContain("Download CSV");
+    expect(reports).toContain(">Book<");
+    expect(reports).toContain(">Total<");
+    expect(reports).not.toContain("Download counts");
+    const editor = await (await app.request("http://example.org.nz/staff/records/1", { headers: { cookie: staff.cookie } })).text();
+    expect(editor).toContain("sticky-actions");
+    expect(editor).toContain("data-unsaved");
+    expect(editor).toContain("data-cover-auto");
+    expect(editor).toContain("copies-table");
+    expect(editor).toContain("+ Add a copy");
+    expect(editor).toContain('type="checkbox" name="notForLoan"');
+    expect(editor).not.toContain("Upload cover");
+    await db.run("update items set call_number = '' where barcode = '2026-0001'");
+    const callNumbers = await (await app.request("http://example.org.nz/staff/call-numbers", { headers: { cookie: staff.cookie } })).text();
+    expect(callNumbers).toContain("call-number-worklist");
+    expect(callNumbers).toContain("2026-0001");
+    const checkout = await (await app.request("http://example.org.nz/staff/checkout", { headers: { cookie: staff.cookie } })).text();
+    expect(checkout).toContain("desk-scan-sheet");
+    expect(checkout).toContain("data-desk-scan");
   });
 
   it("newest sort prefers date_acquired", async () => {
@@ -407,5 +613,91 @@ describe("UI review behaviours", () => {
     expect(newerAt).toBeGreaterThan(-1);
     expect(olderAt).toBeGreaterThan(-1);
     expect(newerAt).toBeLessThan(olderAt);
+  });
+
+  it("OPAC-7 staff needs-a-cover queue suggests and accepts an Open Library cover", async () => {
+    const db = await database();
+    const recordId = await insertRecord(db, marcFromQuickForm({
+      title: "Archaeology and the old testament world",
+      author: "Gray, John",
+      isbn: "",
+      edition: "",
+      publisher: "Example Press",
+      pubYear: "1962",
+      extent: "",
+      series: "",
+      note: "",
+      summary: "",
+      subjects: ["Bible"],
+      lcClass: "BS",
+      lcCutter: "621",
+      dewey: "",
+    }), { now: now.toISOString(), actor: "test", source: "staff edit" });
+    await insertItem(db, {
+      recordId,
+      homeBranch: "NORTH",
+      currentBranch: "NORTH",
+      barcode: "2026-cover-1",
+      callNumber: "BS621",
+      itemType: "BOOK",
+      now: now.toISOString(),
+      actor: "test",
+    });
+    const stored = new Map<string, { body: Uint8Array; type: string }>();
+    const bucket = {
+      async put(key: string, value: string | ArrayBuffer | Uint8Array, putOptions?: { httpMetadata?: { contentType?: string } }) {
+        const bytes = typeof value === "string" ? new TextEncoder().encode(value) : new Uint8Array(value);
+        stored.set(key, { body: bytes, type: putOptions?.httpMetadata?.contentType ?? "" });
+      },
+      async get(key: string) {
+        const hit = stored.get(key);
+        if (!hit) return null;
+        return {
+          arrayBuffer: async () => hit.body.buffer.slice(hit.body.byteOffset, hit.body.byteOffset + hit.body.byteLength) as ArrayBuffer,
+          httpMetadata: { contentType: hit.type },
+        };
+      },
+      async delete(key: string) {
+        stored.delete(key);
+      },
+    };
+    const jpeg = Uint8Array.of(0xff, 0xd8, 0xff);
+    const staff = await session(db, { token: "staff-cover", email: "staff@example.org.nz", role: "admin" });
+    const app = createApp(db, {
+      now: () => now,
+      bucket,
+      fetch: async (input) => {
+        const url = String(input);
+        if (url.includes("openlibrary.org/search.json")) {
+          return Response.json({
+            docs: [{ title: "Archaeology and the Old Testament world", author_name: ["John Gray"], cover_i: 6638730 }],
+          });
+        }
+        if (url.includes("covers.openlibrary.org/b/id/6638730")) {
+          return new Response(jpeg, { headers: { "content-type": "image/jpeg" } });
+        }
+        return new Response("no", { status: 404 });
+      },
+    });
+    const queue = await (await app.request("http://example.org.nz/staff/covers", { headers: { cookie: staff.cookie } })).text();
+    expect(queue).toContain("Needs a cover");
+    expect(queue).toContain("Archaeology");
+    expect(queue).toContain(`/staff/records/${recordId}/cover/suggest`);
+    const suggest = await (await app.request(`http://example.org.nz/staff/records/${recordId}/cover/suggest?next=covers`, {
+      headers: { cookie: staff.cookie },
+    })).text();
+    expect(suggest).toContain("Use this");
+    expect(suggest).toContain("/staff/covers/ol/6638730");
+    const accept = await app.request(`http://example.org.nz/staff/records/${recordId}/cover/suggest`, {
+      method: "POST",
+      headers: { cookie: staff.cookie, "content-type": "application/x-www-form-urlencoded" },
+      body: `csrf=${staff.csrf}&coverId=6638730&next=${encodeURIComponent("/staff/covers")}`,
+      redirect: "manual",
+    });
+    expect(accept.status).toBe(302);
+    expect(accept.headers.get("location")).toContain("/staff/covers");
+    expect(stored.get(`covers/record/${recordId}`)?.type).toBe("image/jpeg");
+    const after = await (await app.request("http://example.org.nz/staff/covers", { headers: { cookie: staff.cookie } })).text();
+    expect(after).toContain("No covers needed on this page");
   });
 });

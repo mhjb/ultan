@@ -10,6 +10,7 @@ import { openSqlite } from "../../src/db/sqlite.ts";
 import { marcFromQuickForm, marcToLines } from "../../src/domain/marc.ts";
 import { insertItem, insertRecord } from "../../src/db/queries.ts";
 import type { ObjectBucket } from "../../src/storage.ts";
+import { appVersionLabel } from "../../src/lib/version.ts";
 
 const migrations = fileURLToPath(new URL("../../migrations", import.meta.url));
 const now = new Date("2026-11-11T00:00:00.000Z");
@@ -605,7 +606,7 @@ describe("catalogue and lending", () => {
     const app = createApp(db, { now: () => now });
     const html = await (await app.request("http://example.org.nz/")).text();
     expect(html).toContain("Library");
-    expect(html).toContain("v0.3.4");
+    expect(html).toContain(appVersionLabel());
   });
 });
 

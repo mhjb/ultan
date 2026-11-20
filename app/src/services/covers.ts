@@ -16,7 +16,27 @@ const googleBooksSchema = z.object({
   })).optional(),
 });
 
+const openLibrarySearchSchema = z.object({
+  docs: z.array(z.object({
+    title: z.string().optional(),
+    author_name: z.array(z.string()).optional(),
+    cover_i: z.number().optional(),
+  })).optional(),
+});
+
 export type CoverBytes = { bytes: Uint8Array; contentType: string };
+
+export type CoverSuggestion = {
+  coverId: number;
+  title: string;
+  author: string;
+  thumbUrl: string;
+};
+
+export type FetchCoverOptions = {
+  googleApiKey?: string;
+  fetchImpl?: typeof fetch;
+};
 
 export function coverRecordKey(recordId: number): string {
   return `covers/record/${recordId}`;
@@ -38,17 +58,110 @@ export function coverPlaceholder(title: string, author: string): string {
 </svg>`;
 }
 
-/** Look up a cover image: Google Books, then Open Library. */
-export async function fetchCover(isbn: string, fetchImpl: typeof fetch = fetch): Promise<CoverBytes | null> {
+/** Look up a cover image by ISBN: Google Books, then Open Library. */
+export async function fetchCover(
+  isbn: string,
+  fetchImplOrOptions: typeof fetch | FetchCoverOptions = fetch,
+): Promise<CoverBytes | null> {
+  const options = typeof fetchImplOrOptions === "function"
+    ? { fetchImpl: fetchImplOrOptions }
+    : fetchImplOrOptions;
+  const fetchImpl = options.fetchImpl ?? fetch;
   const digits = isbn.replace(/[^0-9Xx]/g, "");
   if (digits.length < 10) return null;
-  const google = await readJson(fetchImpl, `https://www.googleapis.com/books/v1/volumes?q=isbn:${encodeURIComponent(digits)}`);
+  const googleUrl = new URL("https://www.googleapis.com/books/v1/volumes");
+  googleUrl.searchParams.set("q", `isbn:${digits}`);
+  if (options.googleApiKey) googleUrl.searchParams.set("key", options.googleApiKey);
+  const google = await readJson(fetchImpl, googleUrl.toString());
   const thumbnail = googleImage(google);
   if (thumbnail) {
     const image = await readImage(fetchImpl, thumbnail);
     if (image) return image;
   }
   return readImage(fetchImpl, `https://covers.openlibrary.org/b/isbn/${encodeURIComponent(digits)}-M.jpg?default=false`);
+}
+
+/** Try each ISBN, then Open Library by title and author. */
+export async function fetchCoverForRecord(input: {
+  isbns: string[];
+  title: string;
+  author: string;
+  googleApiKey?: string;
+  fetchImpl?: typeof fetch;
+}): Promise<{ cover: CoverBytes; via: "isbn" | "title"; isbn?: string } | null> {
+  const fetchImpl = input.fetchImpl ?? fetch;
+  const seen = new Set<string>();
+  for (const raw of input.isbns) {
+    const digits = raw.replace(/[^0-9Xx]/g, "");
+    if (digits.length < 10 || seen.has(digits)) continue;
+    seen.add(digits);
+    const cover = await fetchCover(digits, { googleApiKey: input.googleApiKey, fetchImpl });
+    if (cover) return { cover, via: "isbn", isbn: digits };
+  }
+  const byTitle = await fetchCoverByTitleAuthor(input.title, input.author, fetchImpl);
+  if (byTitle) return { cover: byTitle, via: "title" };
+  return null;
+}
+
+/** Open Library search suggestions for staff to pick a cover. */
+export async function suggestOpenLibraryCovers(
+  title: string,
+  author: string,
+  fetchImpl: typeof fetch = fetch,
+  limit = 3,
+): Promise<CoverSuggestion[]> {
+  const docs = await openLibraryDocs(title, author, fetchImpl, Math.max(limit, 5));
+  const out: CoverSuggestion[] = [];
+  for (const doc of docs) {
+    if (doc.cover_i == null) continue;
+    out.push({
+      coverId: doc.cover_i,
+      title: doc.title ?? title,
+      author: doc.author_name?.[0] ?? author,
+      thumbUrl: `https://covers.openlibrary.org/b/id/${doc.cover_i}-M.jpg`,
+    });
+    if (out.length >= limit) break;
+  }
+  return out;
+}
+
+export async function fetchOpenLibraryCoverById(
+  coverId: number,
+  fetchImpl: typeof fetch = fetch,
+): Promise<CoverBytes | null> {
+  if (!Number.isInteger(coverId) || coverId <= 0) return null;
+  return readImage(fetchImpl, `https://covers.openlibrary.org/b/id/${coverId}-M.jpg`);
+}
+
+async function fetchCoverByTitleAuthor(
+  title: string,
+  author: string,
+  fetchImpl: typeof fetch,
+): Promise<CoverBytes | null> {
+  const docs = await openLibraryDocs(title, author, fetchImpl, 5);
+  for (const doc of docs) {
+    if (doc.cover_i == null) continue;
+    const image = await fetchOpenLibraryCoverById(doc.cover_i, fetchImpl);
+    if (image) return image;
+  }
+  return null;
+}
+
+async function openLibraryDocs(
+  title: string,
+  author: string,
+  fetchImpl: typeof fetch,
+  limit: number,
+): Promise<{ title?: string; author_name?: string[]; cover_i?: number }[]> {
+  const qTitle = title.trim();
+  if (!qTitle) return [];
+  const url = new URL("https://openlibrary.org/search.json");
+  url.searchParams.set("title", qTitle);
+  if (author.trim()) url.searchParams.set("author", author.trim());
+  url.searchParams.set("limit", String(limit));
+  const payload = await readJson(fetchImpl, url.toString());
+  const parsed = openLibrarySearchSchema.safeParse(payload);
+  return parsed.success ? (parsed.data.docs ?? []) : [];
 }
 
 function googleImage(payload: unknown): string | null {

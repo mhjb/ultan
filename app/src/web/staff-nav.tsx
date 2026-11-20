@@ -8,7 +8,7 @@ export type StaffNavProps = {
 const desk = [
   { href: "/staff/checkout", label: "Check out" },
   { href: "/staff/checkin", label: "Check in" },
-  { href: "/staff/holds", label: "Holds" },
+  { href: "/staff/reports/holds", label: "Holds" },
   { href: "/staff/patrons", label: "Borrowers" },
   { href: "/staff/patrons?status=pending", label: "Registrations to approve" },
 ];
@@ -17,6 +17,7 @@ const catalogue = [
   { href: "/staff/records/new", label: "Add a record" },
   { href: "/staff/copy", label: "Copy a record" },
   { href: "/staff/call-numbers", label: "Needs a call number" },
+  { href: "/staff/covers", label: "Needs a cover" },
   { href: "/staff/authorities", label: "Authorities" },
   { href: "/staff/cleanup", label: "Clean-up" },
   { href: "/staff/topics", label: "Topics" },
@@ -80,7 +81,7 @@ function Group(props: { title: string; open?: boolean; items: { href: string; la
   );
 }
 
-export function StaffPane(props: StaffNavProps) {
+export function StaffPane(props: StaffNavProps & { csrf?: string }) {
   const path = props.path ?? "";
   return (
     <aside class="pane staff-nav" aria-label="Staff">
@@ -96,6 +97,12 @@ export function StaffPane(props: StaffNavProps) {
       <Group title="Catalogue" items={catalogue} path={path} />
       <Group title="Reports" items={reports} path={path} />
       {props.isAdmin ? <Group title="Setup" items={setup} path={path} /> : null}
+      {props.csrf ? (
+        <form class="stack pane-sign-out" method="post" action="/auth/sign-out">
+          <input type="hidden" name="csrf" value={props.csrf} />
+          <button class="btn secondary" type="submit">Sign out</button>
+        </form>
+      ) : null}
     </aside>
   );
 }

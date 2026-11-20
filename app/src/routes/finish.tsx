@@ -29,6 +29,7 @@ import {
   weeklySummary,
 } from "../domain/finish.ts";
 import { normaliseHeading, subfields, tagOf, type MarcRecord } from "../domain/marc.ts";
+import { displayTitle } from "../domain/text.ts";
 import { checkinBarcode } from "../services/circulation.ts";
 import { searchNameAuthorities } from "../services/sru.ts";
 import { BarChart } from "../web/charts.tsx";
@@ -102,7 +103,7 @@ export function registerFinish(
           <button class="btn primary" type="submit">Search</button>
           <a href="/search">Clear</a>
         </form>
-        <p class="label">Browse by class</p>
+        <p class="label">Browse</p>
         <ul class="browse-classes">
           {LC_CLASSES.map((row) => (
             <li>
@@ -145,19 +146,57 @@ export function registerFinish(
     );
   });
 
-  app.get("/account/scan", (c) => {
+  app.get("/account/scan", async (c) => {
     if (c.get("patronId") == null) return c.redirect("/auth");
+    const modeRaw = (c.req.query("mode") ?? "").trim();
+    const mode = modeRaw === "borrow" || modeRaw === "return" ? modeRaw : "search";
+    const patronId = c.get("patronId");
+    const patron = await db.get<{ extra: string; preferred_name: string; first_name: string }>(
+      "select extra, preferred_name, first_name from patrons where id = ?",
+      [patronId],
+    );
+    const returnBranch = jsonField(patron?.extra, "return_branch") || (await setting(db, "main_branch")) || "";
+    const branches = mode === "return"
+      ? await db.all<{ code: string; name: string }>("select code, name from branches order by name")
+      : [];
+    const action = mode === "borrow" ? "/app/checkout" : mode === "return" ? "/app/checkin" : "/";
+    const method = mode === "search" ? "get" : "post";
+    const fieldName = mode === "search" ? "q" : "barcode";
+    const heading = mode === "borrow" ? "Scan to borrow" : mode === "return" ? "Scan to return" : "Scan";
+    const signedInName = patron?.preferred_name || patron?.first_name || "Account";
     return c.html(
-      <Layout title="Scan" csrf={c.get("csrf")}>
-        <h1>Scan</h1>
-        <p>The camera is used only after you tap Scan. If it was refused, turn it back on in Settings.</p>
-        <video id="camera" playsinline />
-        <form method="get" action="/">
-          <label>Barcode or ISBN <input id="code" name="q" /></label>
-          <button type="button" id="scan">Scan</button>
-          <button type="submit">Type it instead</button>
+      <Layout title={heading} csrf={c.get("csrf")} app signedInName={signedInName} showStaff={c.get("staffRole") != null} kicker="App">
+        <h1>{heading}</h1>
+        <div class="scan-frame" id="scan-frame">
+          <video id="camera" playsinline muted />
+          <div class="scan-guide" aria-hidden="true" />
+          <button type="button" class="btn primary" id="scan">Start camera</button>
+          <button type="button" class="btn secondary scan-torch" id="torch" hidden>Torch</button>
+        </div>
+        <p id="scan-status" class="muted" role="status" aria-live="polite">Point at the barcode on the back of the book</p>
+        <div id="scan-result" class="scan-result" hidden />
+        <p><a href="#type-barcode" id="type-toggle">Can't scan? Type the barcode</a></p>
+        <form method={method} action={action} id="scan-form" class="scan-type" hidden>
+          {mode !== "search" ? csrfField(c.get("csrf")) : null}
+          {mode === "return" ? (
+            <label class="field">Where are you returning it?
+              <select class="medium" name="branch" required>
+                {branches.map((branch) => (
+                  <option value={branch.code} selected={branch.code === returnBranch}>{branch.name}</option>
+                ))}
+              </select>
+            </label>
+          ) : null}
+          <label class="field" id="type-barcode">Barcode
+            <input id="code" name={fieldName} autocomplete="off" autocapitalize="characters" enterkeyhint="go" />
+          </label>
+          <button class="btn secondary" type="submit">Go</button>
         </form>
-        <p><button type="button" id="torch">Torch</button></p>
+        <p class="scan-actions" id="scan-actions" hidden>
+          <button type="button" class="btn primary" id="scan-another">Scan another</button>
+          {" "}
+          <a class="btn secondary" href="/account">Done</a>
+        </p>
         <script src="/scan.js" />
       </Layout>,
     );
@@ -280,30 +319,24 @@ export function registerFinish(
         <h1>Needs an LC call number</h1>
         <p class="muted">{total?.n ?? 0} copies</p>
         {(rows.length === 0) ? <p class="empty">Every copy has a call number.</p> : (
-          <table>
-            <thead>
-              <tr><th>Barcode</th><th>Title</th><th>Call number</th></tr>
-            </thead>
-            <tbody>
-              {rows.map((row) => (
-                <tr>
-                  <td class="call"><a href={`/staff/records/${row.record_id}`}>{row.barcode}</a></td>
-                  <td><cite class="work">{row.title}</cite></td>
-                  <td>
-                    <form
-                      hx-post={`/staff/items/${row.id}/call-number`}
-                      hx-target="closest tr"
-                      hx-swap="outerHTML"
-                    >
-                      {csrfField(c.get("csrf"))}
-                      <input class="short" name="call_number" required />
-                      <button class="btn secondary" type="submit">Save</button>
-                    </form>
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
+          <ul class="call-number-worklist">
+            {rows.map((row) => (
+              <li>
+                <a class="call" href={`/staff/records/${row.record_id}`}>{row.barcode}</a>
+                <cite class="work">{displayTitle(row.title)}</cite>
+                <form
+                  class="inline-form"
+                  hx-post={`/staff/items/${row.id}/call-number`}
+                  hx-target="closest li"
+                  hx-swap="outerHTML"
+                >
+                  {csrfField(c.get("csrf"))}
+                  <input class="short" name="call_number" required aria-label="Call number" />
+                  <button class="btn secondary" type="submit">Save</button>
+                </form>
+              </li>
+            ))}
+          </ul>
         )}
         {page > 1 ? <p><a href={`/staff/call-numbers?page=${page - 1}`}>Previous</a></p> : null}
         {(total?.n ?? 0) > page * pageSize ? <p><a href={`/staff/call-numbers?page=${page + 1}`}>Next</a></p> : null}
@@ -315,7 +348,7 @@ export function registerFinish(
     const id = Number(c.req.param("id"));
     const callNumber = z.string().min(1).max(80).parse(c.get("form").call_number);
     await db.run("update items set call_number = ?, call_number_sort = ? where id = ?", [callNumber, callNumber, id]);
-    if (c.req.header("HX-Request")) return c.html(<tr><td colspan={3} class="muted">Saved {callNumber}</td></tr>);
+    if (c.req.header("HX-Request")) return c.html(<li class="muted">Saved {callNumber}</li>);
     return c.redirect("/staff/call-numbers");
   });
 
@@ -605,10 +638,11 @@ export function registerFinish(
     if (c.req.query("format") === "csv") {
       return c.text(["item_type,count", ...counts.map((row) => `${row.item_type},${row.n}`)].join("\n"), 200, { "content-type": "text/csv; charset=utf-8" });
     }
+    const typeTotal = counts.reduce((sum, row) => sum + row.n, 0);
     return c.html(
       <Layout title="Reports" {...staffShell(c, "/staff/reports")}>
         <h1>Reports</h1>
-        <form class="stack" method="get">
+        <form class="inline-form" method="get">
           <label class="field">Branch
             <select class="medium" name="branch">
               <option value="">All branches</option>
@@ -617,20 +651,53 @@ export function registerFinish(
               ))}
             </select>
           </label>
-          <button class="btn secondary" type="submit">Filter</button>
+          <button class="btn secondary" type="submit">Apply</button>
         </form>
-        <p><a class="btn secondary" href={`/staff/reports?format=csv${branch ? `&branch=${encodeURIComponent(branch)}` : ""}`}>Download counts</a></p>
-        <p class="label">Copies by type</p>
+        <div class="section-toolbar">
+          <p class="label">Copies by type</p>
+          <a class="btn secondary" href={`/staff/reports?format=csv${branch ? `&branch=${encodeURIComponent(branch)}` : ""}`}>Download CSV</a>
+        </div>
         {counts.length === 0 ? <p class="empty">No copies yet.</p> : (
-          <ul class="squares">{counts.map((row) => <li>{displayCode(row.item_type, labels.itemTypes)}: {row.n}</li>)}</ul>
+          <table class="reports-table">
+            <thead><tr><th>Type</th><th class="num">Count</th></tr></thead>
+            <tbody>
+              {counts.map((row) => (
+                <tr>
+                  <td>{displayCode(row.item_type, labels.itemTypes)}</td>
+                  <td class="num">{row.n}</td>
+                </tr>
+              ))}
+            </tbody>
+            <tfoot><tr><th>Total</th><td class="num">{typeTotal}</td></tr></tfoot>
+          </table>
         )}
         <p class="label">Loans per month</p>
         {months.length === 0 ? <p class="empty">No loans yet.</p> : (
-          <ul class="squares">{months.map((row) => <li>{row.month}: {row.n}</li>)}</ul>
+          <table class="reports-table">
+            <thead><tr><th>Month</th><th class="num">Loans</th></tr></thead>
+            <tbody>
+              {months.map((row) => (
+                <tr>
+                  <td>{row.month}</td>
+                  <td class="num">{row.n}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
         )}
         <p class="label">Expiring soon</p>
         {expiring.length === 0 ? <p class="empty">No cards expiring in the next 30 days.</p> : (
-          <ul class="squares">{expiring.map((row) => <li class="call">{row.card_number} {row.expiry}</li>)}</ul>
+          <table class="reports-table">
+            <thead><tr><th>Card</th><th>Expiry</th></tr></thead>
+            <tbody>
+              {expiring.map((row) => (
+                <tr>
+                  <td class="call">{row.card_number}</td>
+                  <td>{row.expiry}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
         )}
       </Layout>,
     );
@@ -774,6 +841,7 @@ export function registerFinish(
       { legend: "Notices", keys: ["due_soon_days", "overdue_days"] },
       { legend: "Desk and phone", keys: ["phone_circ_open", "desk_sound", "auto_lc_subjects", "analytics_token", "copy_sources"] },
     ];
+    const booksKeySet = Boolean(values.google_books_api_key);
     const { branchOptions } = await import("../services/lookups.ts");
     const branches = await branchOptions(db);
     return c.html(
@@ -808,6 +876,13 @@ export function registerFinish(
               ))}
             </fieldset>
           ))}
+          <fieldset>
+            <legend class="label">Covers</legend>
+            <label class="field">Google Books API key
+              <input class="medium" type="password" name="google_books_api_key" autocomplete="off" placeholder={booksKeySet ? "Set — leave blank to keep" : ""} />
+              <span class="field-hint">Optional. Raises the Google Books quota for cover lookups (OPAC-7).</span>
+            </label>
+          </fieldset>
           <button class="btn primary" type="submit">Save</button>
         </form>
       </Layout>,
@@ -836,6 +911,13 @@ export function registerFinish(
         return c.html(<MessagePage title="Settings" message="That token is not valid." staff />, 400);
       }
       await db.run("insert into settings (key, value) values (?, ?) on conflict(key) do update set value = excluded.value", [key, value]);
+    }
+    const booksKey = (form.google_books_api_key ?? "").trim();
+    if (booksKey) {
+      await db.run(
+        "insert into settings (key, value) values (?, ?) on conflict(key) do update set value = excluded.value",
+        ["google_books_api_key", z.string().max(200).parse(booksKey)],
+      );
     }
     return flashRedirect(c, "/staff/settings", "Settings saved.");
   });
@@ -1164,11 +1246,10 @@ const KIOSK_JS = `(() => {
 })();
 `;
 
-const SW_JS = `const VERSION = "library-shell-1";
+const SW_JS = `const VERSION = "library-shell-3";
 self.addEventListener("install", (event) => {
   event.waitUntil(caches.open(VERSION).then((cache) => cache.addAll([
     "/", "/site.css", "/house-tokens.css", "/house-components.css", "/account", "/app",
-    "/vendor/barcode-detector.js", "/vendor/zxing-exported.js", "/vendor/zxing_reader.wasm",
   ])));
 });
 self.addEventListener("activate", (event) => {
@@ -1176,6 +1257,9 @@ self.addEventListener("activate", (event) => {
 });
 self.addEventListener("fetch", (event) => {
   if (event.request.method !== "GET") return;
+  const path = new URL(event.request.url).pathname;
+  // SCAN-2: never cache WASM or the detector modules — Safari fails compileStreaming from SW cache.
+  if (path.endsWith(".wasm") || path.startsWith("/vendor/") || path === "/scan-detector.js" || path === "/scan.js") return;
   event.respondWith(fetch(event.request).then((response) => {
     if (response.ok && new URL(event.request.url).origin === location.origin) {
       const copy = response.clone();
@@ -1219,36 +1303,149 @@ const SCAN_JS = `(() => {
   const formats = ["qr_code", "code_128", "code_39", "ean_13"];
   let last = "";
   let lastAt = 0;
-  document.querySelector("#scan")?.addEventListener("click", async () => {
+  let stream = null;
+  let scanning = false;
+  const status = (message) => {
+    const el = document.querySelector("#scan-status");
+    if (el) el.textContent = message;
+  };
+  const showResult = (value) => {
+    const box = document.querySelector("#scan-result");
+    const actions = document.querySelector("#scan-actions");
+    const start = document.querySelector("#scan");
+    if (box) {
+      box.hidden = false;
+      box.innerHTML = "<p><span class=\\"status good\\">✓</span> Read <span class=\\"call\\">" + value + "</span></p>";
+    }
+    if (actions) actions.hidden = false;
+    if (start) start.hidden = true;
+    try {
+      const ctx = new (window.AudioContext || window.webkitAudioContext)();
+      const o = ctx.createOscillator();
+      const g = ctx.createGain();
+      o.connect(g); g.connect(ctx.destination);
+      o.frequency.value = 880; g.gain.value = 0.05;
+      o.start(); setTimeout(() => { o.stop(); ctx.close(); }, 80);
+    } catch {}
+    if (navigator.vibrate) navigator.vibrate(50);
+  };
+  document.querySelector("#type-toggle")?.addEventListener("click", (event) => {
+    event.preventDefault();
+    const form = document.querySelector("#scan-form");
+    if (!(form instanceof HTMLFormElement)) return;
+    form.hidden = false;
+    form.querySelector("#code")?.focus();
+  });
+  document.querySelector("#scan-another")?.addEventListener("click", () => {
+    last = "";
+    document.querySelector("#scan-result")?.setAttribute("hidden", "");
+    document.querySelector("#scan-actions")?.setAttribute("hidden", "");
+    const start = document.querySelector("#scan");
+    if (start) start.hidden = false;
+    status("Point at the barcode on the back of the book");
+    void startCamera();
+  });
+  async function startCamera() {
     const video = document.querySelector("#camera");
     const input = document.querySelector("#code");
-    if (!video || !input) return;
-    let Detector = window.BarcodeDetector;
-    if (!Detector) {
-      try { Detector = (await import("/vendor/barcode-detector.js")).BarcodeDetector; }
-      catch { input.focus(); return; }
+    const startBtn = document.querySelector("#scan");
+    const torch = document.querySelector("#torch");
+    if (!(video instanceof HTMLVideoElement) || !(input instanceof HTMLInputElement)) return;
+    if (scanning) return;
+    scanning = true;
+    video.setAttribute("playsinline", "");
+    video.setAttribute("webkit-playsinline", "");
+    video.muted = true;
+    let Detector;
+    try {
+      status("Loading scanner…");
+      const load = (await import("/scan-detector.js")).loadBarcodeDetector;
+      Detector = await load();
+    } catch (err) {
+      console.error("scan detector", err);
+      const detail = err && err.message ? String(err.message) : "";
+      status(
+        /wasm|WebAssembly|CSP|compile|instantiate/i.test(detail)
+          ? "Scanner engine failed to load. Type the code instead."
+          : "Camera scanning is unavailable. Type the code instead."
+      );
+      document.querySelector("#scan-form")?.removeAttribute("hidden");
+      scanning = false;
+      return;
     }
-    const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "environment" } });
+    if (!navigator.mediaDevices?.getUserMedia) {
+      status("This browser cannot open the camera. Type the code instead.");
+      document.querySelector("#scan-form")?.removeAttribute("hidden");
+      scanning = false;
+      return;
+    }
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: { ideal: "environment" } },
+        audio: false,
+      });
+    } catch {
+      status("Camera permission is off. Turn it on in Settings, or type the code.");
+      document.querySelector("#scan-form")?.removeAttribute("hidden");
+      scanning = false;
+      return;
+    }
     video.srcObject = stream;
-    await video.play();
+    try { await video.play(); } catch {
+      status("Could not start the camera preview. Type the code instead.");
+      scanning = false;
+      return;
+    }
+    if (startBtn) startBtn.hidden = true;
+    status("Point at the barcode on the back of the book");
     const track = stream.getVideoTracks()[0];
-    document.querySelector("#torch")?.addEventListener("click", () => {
-      track.applyConstraints({ advanced: [{ torch: true }] }).catch(() => {});
-    });
-    const detector = new Detector({ formats });
+    const caps = track.getCapabilities ? track.getCapabilities() : {};
+    if (torch instanceof HTMLElement) {
+      if (caps.torch) {
+        torch.hidden = false;
+        torch.onclick = () => track.applyConstraints({ advanced: [{ torch: true }] }).catch(() => {});
+      } else {
+        torch.hidden = true;
+      }
+    }
+    let detector;
+    try { detector = new Detector({ formats }); }
+    catch {
+      status("Camera scanning is unavailable. Type the code instead.");
+      scanning = false;
+      return;
+    }
     const tick = async () => {
-      const codes = await detector.detect(video).catch(() => []);
+      if (!video.srcObject) { scanning = false; return; }
+      let codes = [];
+      try { codes = await detector.detect(video); }
+      catch (err) {
+        const message = err && err.message ? String(err.message) : "";
+        if (/unavailable|wasm|WebAssembly|CSP/i.test(message)) {
+          status("Camera scanning is unavailable. Type the code instead.");
+          scanning = false;
+          return;
+        }
+        codes = [];
+      }
       const value = codes[0] && codes[0].rawValue;
       const at = Date.now();
       if (value && (value !== last || at - lastAt > 2000)) {
         last = value;
         lastAt = at;
         input.value = value;
-        if (input.form) input.form.requestSubmit();
+        showResult(value);
+        if (input.form && !input.form.hidden) input.form.requestSubmit();
+        else if (input.form) {
+          input.form.hidden = false;
+          input.form.requestSubmit();
+        }
+        return;
       }
-      if (video.srcObject) requestAnimationFrame(() => { void tick(); });
+      requestAnimationFrame(() => { void tick(); });
     };
     void tick();
-  });
+  }
+  document.querySelector("#scan")?.addEventListener("click", () => { void startCamera(); });
 })();
 `;

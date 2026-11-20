@@ -11,13 +11,14 @@ import { ownershipTemplate, resolveTemplate, spineTemplate, toLabelHtml, toZpl }
 import {
   authorClusterGroups,
   authorStringClusters,
-  proposeTitleCase,
+  proposeTitleCleanup,
   replaceTitle245,
   titleNeedsCleanup,
 } from "./domain/cleanup.ts";
 import { analyticsToken, copySourceSchema, defaultCopySource, nearDuplicateGroups, nearHeadingMatches, staffMayUseBranch, usageEvent, weeklySummary } from "./domain/finish.ts";
 import { duplicateWarning, extractRecord, linkExactHeadings, marcFromLines, marcFromQuickForm, marcToLines, normaliseHeading, overlayMarc, type MarcRecord } from "./domain/marc.ts";
 import { googleNameFill, loanIdsToAnonymise, nextCardNumber, patronPhotoKey, registrationIsApproved } from "./domain/patrons.ts";
+import { displayTitle } from "./domain/text.ts";
 import type { Database } from "./db/database.ts";
 import { identity, insertItem, insertRecord, revisionStatement, setting, updateRecord } from "./db/queries.ts";
 import { withLibraryIdentity } from "./lib/brand.ts";
@@ -30,7 +31,13 @@ import { absoluteUrl, catalogueDescription, recordDescription, SocialHead } from
 import { staffShell } from "./web/staff-context.ts";
 import { dumpDatabase } from "./jobs/backup.ts";
 import { previewNotices } from "./jobs/notices.ts";
-import { coverIsbnKey, coverRecordKey, fetchCover } from "./services/covers.ts";
+import {
+  coverIsbnKey,
+  coverRecordKey,
+  fetchCoverForRecord,
+  fetchOpenLibraryCoverById,
+  suggestOpenLibraryCovers,
+} from "./services/covers.ts";
 import { fetchOpenLibrary } from "./services/openlibrary.ts";
 import { registerFinish } from "./routes/finish.tsx";
 import { fetchGooglePicture } from "./services/patron-photo.ts";
@@ -52,6 +59,7 @@ import {
   PatronEditPage,
   PatronListPage,
   PatronSuggestList,
+  PhoneCircToggle,
   RecordPage,
   RegisterPage,
   StaffHome,
@@ -244,7 +252,10 @@ async function photoResponse(bucket: ObjectBucket | undefined, key: string | nul
 async function imageResponse(object: StoredObject): Promise<Response> {
   const contentType = object.httpMetadata?.contentType ?? "";
   if (!["image/jpeg", "image/png", "image/webp", "image/gif"].includes(contentType)) return new Response("No cover.", { status: 404 });
-  return new Response(await object.arrayBuffer(), {
+  const bytes = await object.arrayBuffer();
+  // UX-112: empty bodies must 404 so img onerror fires (never a blank 200).
+  if (bytes.byteLength === 0) return new Response("No cover.", { status: 404 });
+  return new Response(bytes, {
     headers: { "content-type": contentType, "cache-control": "public, max-age=86400" },
   });
 }
@@ -438,10 +449,12 @@ export function createApp(db: Database, options: AppOptions = {}) {
           path === "/manifest.webmanifest" ||
           path === "/sw.js" ||
           path === "/scan.js" ||
+          path === "/scan-detector.js" ||
           path === "/pwa.js" ||
           path === "/kiosk.js" ||
           path === "/a2hs.js" ||
-          path === "/app-qr.svg";
+          path === "/app-qr.svg" ||
+          path.startsWith("/vendor/");
         if (!allowed) {
           const record = /^\/records\/(\d+)$/.exec(path);
           if (record) return c.redirect(`/kiosk/records/${record[1]}`);
@@ -479,11 +492,12 @@ export function createApp(db: Database, options: AppOptions = {}) {
     }
     const token = type.includes("text/html") ? await setting(db, "analytics_token") : null;
     const beacon = analyticsToken(token);
+    // SCAN-1: ZXing WASM needs wasm-unsafe-eval; Safari ≤15 also needs unsafe-eval. blob: for decode helpers.
     c.header(
       "Content-Security-Policy",
       beacon
-        ? "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self' https://static.cloudflareinsights.com; connect-src 'self' https://cloudflareinsights.com; frame-ancestors 'none'"
-        : "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'; frame-ancestors 'none'",
+        ? "default-src 'self'; img-src 'self' data: blob:; media-src 'self' blob:; worker-src 'self' blob:; style-src 'self' 'unsafe-inline'; script-src 'self' 'wasm-unsafe-eval' 'unsafe-eval' https://static.cloudflareinsights.com; connect-src 'self' https://cloudflareinsights.com; frame-ancestors 'none'"
+        : "default-src 'self'; img-src 'self' data: blob:; media-src 'self' blob:; worker-src 'self' blob:; style-src 'self' 'unsafe-inline'; script-src 'self' 'wasm-unsafe-eval' 'unsafe-eval'; connect-src 'self'; frame-ancestors 'none'",
     );
     if (!beacon || !type.includes("text/html")) return;
     const html = await c.res.text();
@@ -862,6 +876,7 @@ export function createApp(db: Database, options: AppOptions = {}) {
     const patron = await db.get<{
       photo_key: string | null;
       preferred_name: string;
+      first_name: string;
       phone: string;
       email: string;
       phone_circ_enabled: number;
@@ -869,10 +884,17 @@ export function createApp(db: Database, options: AppOptions = {}) {
       card_number: string;
       category: string;
     }>(
-      "select photo_key, preferred_name, phone, email, phone_circ_enabled, extra, card_number, category from patrons where id = ?",
+      "select photo_key, preferred_name, first_name, phone, email, phone_circ_enabled, extra, card_number, category from patrons where id = ?",
       [patronId],
     );
     const branches = await branchOptions(db);
+    const categories = await db.all<{ code: string; label: string }>(
+      "select code, label from lookups where kind = 'patron_category'",
+    );
+    const categoryLabel = categories.find((row) => row.code === patron?.category)?.label ?? patron?.category ?? "";
+    const mainBranch = (await setting(db, "main_branch")) ?? "";
+    const returnBranch = jsonObject(patron?.extra).return_branch || mainBranch;
+    const signedInName = patron?.preferred_name || patron?.first_name || undefined;
     return c.html(
       <AccountPage
         csrf={c.get("csrf")}
@@ -883,17 +905,18 @@ export function createApp(db: Database, options: AppOptions = {}) {
         holds={holds}
         contact={{
           preferred_name: patron?.preferred_name ?? "",
+          first_name: patron?.first_name ?? "",
           phone: patron?.phone ?? "",
           email: patron?.email ?? "",
           card_number: patron?.card_number ?? "",
-          category: patron?.category ?? "",
+          category: categoryLabel,
         }}
         phoneCirc={patron?.phone_circ_enabled === 1}
         overdue={loans.filter((loan) => loan.due_at < now().toISOString()).length}
         openingHours={(await setting(db, "opening_hours")) ?? ""}
-        returnBranch={jsonObject(patron?.extra).return_branch ?? ""}
+        returnBranch={returnBranch}
         branches={branches}
-        signedInName={patron?.preferred_name || undefined}
+        signedInName={signedInName}
         flash={takeFlash(c)}
       />,
     );
@@ -1135,6 +1158,9 @@ export function createApp(db: Database, options: AppOptions = {}) {
         `insert into audit_log (at, actor_type, actor_id, action, patron_id, details) values (?, 'staff', ?, ?, ?, ?)`,
         [now().toISOString(), c.get("email"), enabled === 1 ? "phone-circ-on" : "phone-circ-off", id, "{}"],
       );
+    }
+    if (isHtmx(c)) {
+      return c.html(<PhoneCircToggle id={id} csrf={c.get("csrf")} enabled={enabled === 1} saved />);
     }
     return flashRedirect(c, `/staff/patrons/${id}`, enabled === 1 ? "Phone borrowing is on." : "Phone borrowing is off.");
   });
@@ -1518,70 +1544,97 @@ export function createApp(db: Database, options: AppOptions = {}) {
     const branches = await branchOptions(db);
     const itemTypes = await lookupOptions(db, "item_type");
     const collections = await lookupOptions(db, "collection");
+    const mainBranch = (await setting(db, "main_branch")) ?? branches[0]?.code ?? "";
+    const hasCover = Boolean(options.bucket && (await options.bucket.get(coverRecordKey(page.record.id))));
     return c.html(
       <Layout title={page.record.title} {...staffShell(c, "/staff/records")}>
         <h1>{page.record.title}</h1>
         {c.req.query("warning") ? <p class="banner">{c.req.query("warning")}</p> : null}
         <p>{page.record.author}</p>
-        <p><a href={`/records/${page.record.id}`}>Catalogue page</a> · <a href={`/staff/records/${page.record.id}/history`}>History</a></p>
-        <form class="stack" method="post" action={`/staff/records/${page.record.id}`}>
+        <form class="stack" method="post" action={`/staff/records/${page.record.id}`} data-marc-form>
           {csrfField(c.get("csrf"))}
           <label class="field">MARC
-            <textarea class="call marc-editor" name="marc" rows={16}>{marcToLines(JSON.parse(page.record.marc) as MarcRecord)}</textarea>
+            <textarea class="call marc-editor" name="marc" rows={16} data-marc-editor>{marcToLines(JSON.parse(page.record.marc) as MarcRecord)}</textarea>
           </label>
           <div class="sticky-actions">
             <button class="btn primary" type="submit">Save record</button>
+            <a href={`/records/${page.record.id}`}>Catalogue page</a>
+            <a href={`/staff/records/${page.record.id}/history`}>History</a>
+            <span class="unsaved" data-unsaved hidden>Unsaved changes</span>
           </div>
         </form>
-        <form class="stack" method="post" action={`/staff/records/${page.record.id}/cover`} enctype="multipart/form-data">
+        <form class="record-cover-pick" method="post" action={`/staff/records/${page.record.id}/cover`} enctype="multipart/form-data">
           {csrfField(c.get("csrf"))}
-          <label class="field">Cover image
-            <input type="file" name="cover" accept="image/jpeg,image/png,image/webp,image/gif" />
+          {hasCover ? (
+            <img class="cover-thumb" src={`/covers/record/${page.record.id}`} alt="" />
+          ) : (
+            <span class="cover-thumb placeholder" aria-hidden="true" />
+          )}
+          <label class="field">Cover
+            <input type="file" name="cover" accept="image/jpeg,image/png,image/webp,image/gif" data-cover-auto />
+            <span class="field-hint">Choosing a file uploads it</span>
           </label>
-          <button class="btn secondary" type="submit">Upload cover</button>
         </form>
+        {!hasCover ? (
+          <p><a href={`/staff/records/${page.record.id}/cover/suggest`}>Find a cover</a></p>
+        ) : null}
         <div class="danger-zone">
           <a class="btn danger" href={`/staff/records/${page.record.id}/delete/confirm`}>Delete record</a>
         </div>
         <p class="label">Copies</p>
         {page.holdings.length === 0 ? <p class="empty">No copies yet.</p> : (
-          <ul class="squares">
-            {page.holdings.map((holding) => (
-              <li>
-                <span class="call">{holding.barcode}</span> {holding.callNumber} {holding.status.replaceAll("_", " ")}
-                <a class="btn danger" href={`/staff/items/${holding.id}/delete/confirm`}>Delete copy</a>
-              </li>
-            ))}
-          </ul>
-        )}
-        <p class="label">Add a copy</p>
-        <form class="stack" method="post" action={`/staff/records/${page.record.id}/items`}>
-          {csrfField(c.get("csrf"))}
-          <label class="field">Barcode <input class="short" name="barcode" value={nextBarcode} /></label>
-          <label class="field">Call number <input class="short" name="callNumber" value={extracted.callNumber} /></label>
-          <label class="field">Home branch
-            <select class="medium" name="branch" required>
-              {branches.map((option) => <option value={option.code}>{option.label}</option>)}
-            </select>
-          </label>
-          <label class="field">Item type
-            <select class="medium" name="itemType">
-              {(itemTypes.length ? itemTypes : [{ code: "BOOK", label: "Book" }]).map((option) => (
-                <option value={option.code} selected={option.code === "BOOK"}>{option.label}</option>
+          <table class="copies-table">
+            <thead>
+              <tr><th>Barcode</th><th>Call number</th><th>Status</th><th></th></tr>
+            </thead>
+            <tbody>
+              {page.holdings.map((holding) => (
+                <tr>
+                  <td class="call">{holding.barcode}</td>
+                  <td class="call">{holding.callNumber}</td>
+                  <td>{holding.status.replaceAll("_", " ")}</td>
+                  <td><a class="btn danger" href={`/staff/items/${holding.id}/delete/confirm`}>Delete</a></td>
+                </tr>
               ))}
-            </select>
-          </label>
-          <label class="field">Collection
-            <select class="medium" name="collection">
-              <option value="">—</option>
-              {collections.map((option) => <option value={option.code}>{option.label}</option>)}
-            </select>
-          </label>
-          <label class="field">Location <input class="short" name="location" /></label>
-          <label class="field">Enumeration <input class="short" name="enumchron" /></label>
-          <label class="field">Not for loan <input class="short" name="notForLoan" value="0" /></label>
-          <button class="btn primary" type="submit">Add copy</button>
-        </form>
+            </tbody>
+          </table>
+        )}
+        <details class="fold">
+          <summary>+ Add a copy</summary>
+          <form class="stack" method="post" action={`/staff/records/${page.record.id}/items`}>
+            {csrfField(c.get("csrf"))}
+            <label class="field">Barcode <input class="short" name="barcode" value={nextBarcode} /></label>
+            <label class="field">Call number <input class="short" name="callNumber" value={extracted.callNumber} /></label>
+            <label class="field">Home branch
+              <select class="medium" name="branch" required>
+                {branches.map((option) => (
+                  <option value={option.code} selected={option.code === mainBranch}>{option.label}</option>
+                ))}
+              </select>
+            </label>
+            <label class="field">Item type
+              <select class="medium" name="itemType">
+                {(itemTypes.length ? itemTypes : [{ code: "BOOK", label: "Book" }]).map((option) => (
+                  <option value={option.code} selected={option.code === "BOOK"}>{option.label}</option>
+                ))}
+              </select>
+            </label>
+            <label class="field">Collection
+              <select class="medium" name="collection">
+                <option value="">—</option>
+                {collections.map((option) => <option value={option.code}>{option.label}</option>)}
+              </select>
+            </label>
+            <label class="field">Location <input class="short" name="location" /></label>
+            <label class="field">Enumeration <input class="short" name="enumchron" /></label>
+            <label class="field inline-check">
+              <input type="checkbox" name="notForLoan" value="1" />
+              Not for loan
+            </label>
+            <button class="btn primary" type="submit">Add copy</button>
+          </form>
+        </details>
+        <script src="/staff-record.js" />
       </Layout>,
     );
   });
@@ -1703,7 +1756,119 @@ export function createApp(db: Database, options: AppOptions = {}) {
     }
     if (!options.bucket) return c.html(<ErrorPage title="Cover" message="Cover storage is not configured." staff action={{ href: "/staff", label: "Staff home" }} />, 404);
     await options.bucket.put(coverRecordKey(id), file.bytes, { httpMetadata: { contentType: type } });
-    return c.redirect(`/staff/records/${id}`);
+    const next = c.get("form").next === "/staff/covers" ? "/staff/covers" : `/staff/records/${id}`;
+    return c.redirect(next);
+  });
+
+  app.get("/staff/covers/ol/:coverId", async (c) => {
+    const coverId = Number(c.req.param("coverId"));
+    const image = await fetchOpenLibraryCoverById(coverId, options.fetch);
+    if (!image) return c.text("No cover.", 404);
+    return new Response(image.bytes, {
+      headers: { "content-type": image.contentType, "cache-control": "public, max-age=86400" },
+    });
+  });
+
+  app.get("/staff/records/:id/cover/suggest", async (c) => {
+    const id = Number(c.req.param("id"));
+    const record = await db.get<{ title: string; author: string }>("select title, author from records where id = ?", [id]);
+    if (!record) {
+      return c.html(<ErrorPage title="Cover" message="Record not found." staff action={{ href: "/staff/covers", label: "Needs a cover" }} />, 404);
+    }
+    const suggestions = await suggestOpenLibraryCovers(record.title, record.author, options.fetch, 3);
+    const next = c.req.query("next") === "covers" ? "/staff/covers" : `/staff/records/${id}`;
+    return c.html(
+      <Layout title="Find a cover" {...staffShell(c, "/staff/covers")}>
+        <h1>Find a cover</h1>
+        <p class="muted"><cite class="work">{displayTitle(record.title) || "Untitled"}</cite>{record.author ? <> · {record.author}</> : null}</p>
+        {suggestions.length === 0 ? <p class="empty">No Open Library covers matched.</p> : (
+          <ul class="cover-suggestions">
+            {suggestions.map((row) => (
+              <li>
+                <img class="cover-thumb" src={`/staff/covers/ol/${row.coverId}`} alt="" />
+                <div>
+                  <p>{row.title}{row.author ? <> · {row.author}</> : null}</p>
+                  <form method="post" action={`/staff/records/${id}/cover/suggest`}>
+                    {csrfField(c.get("csrf"))}
+                    <input type="hidden" name="coverId" value={String(row.coverId)} />
+                    <input type="hidden" name="next" value={next} />
+                    <button class="btn primary" type="submit">Use this</button>
+                  </form>
+                </div>
+              </li>
+            ))}
+          </ul>
+        )}
+        <p><a href={next}>Back</a></p>
+      </Layout>,
+    );
+  });
+
+  app.post("/staff/records/:id/cover/suggest", async (c) => {
+    const id = Number(c.req.param("id"));
+    const coverId = z.coerce.number().int().positive().parse(c.get("form").coverId);
+    if (!options.bucket) {
+      return c.html(<ErrorPage title="Cover" message="Cover storage is not configured." staff action={{ href: "/staff", label: "Staff home" }} />, 404);
+    }
+    const image = await fetchOpenLibraryCoverById(coverId, options.fetch);
+    if (!image) {
+      return c.html(<MessagePage title="Cover" message="That suggested cover could not be fetched." staff />, 400);
+    }
+    await options.bucket.put(coverRecordKey(id), image.bytes, { httpMetadata: { contentType: image.contentType } });
+    const next = c.get("form").next === "/staff/covers" ? "/staff/covers" : `/staff/records/${id}`;
+    return flashRedirect(c, next, "Cover saved.");
+  });
+
+  app.get("/staff/covers", async (c) => {
+    const page = Math.max(1, Number(c.req.query("page") ?? "1") || 1);
+    const pageSize = 25;
+    const noIsbnTotal = await db.get<{ n: number }>(
+      `select count(*) as n from records where isbns = '[]' or isbns = '' or isbns is null`,
+    );
+    const noIsbnRows = await db.all<{ id: number; title: string; author: string; pub_year: string }>(
+      `select id, title, author, pub_year from records
+       where isbns = '[]' or isbns = '' or isbns is null
+       order by id desc limit ? offset ?`,
+      [pageSize, (page - 1) * pageSize],
+    );
+    const candidates: { id: number; title: string; author: string; pub_year: string }[] = [];
+    if (options.bucket) {
+      for (const row of noIsbnRows) {
+        const existing = await options.bucket.get(coverRecordKey(row.id));
+        if (!existing) candidates.push(row);
+      }
+    } else {
+      candidates.push(...noIsbnRows);
+    }
+    return c.html(
+      <Layout title="Needs a cover" {...staffShell(c, "/staff/covers")} flash={takeFlash(c)}>
+        <h1>Needs a cover</h1>
+        <p class="muted">{noIsbnTotal?.n ?? 0} records with no ISBN · showing those without a staff cover</p>
+        {candidates.length === 0 ? <p class="empty">No covers needed on this page.</p> : (
+          <ul class="cover-worklist hits">
+            {candidates.map((row) => (
+              <li class="with-cover">
+                <span class="cover-thumb placeholder" aria-hidden="true" />
+                <div>
+                  <a class="title" href={`/staff/records/${row.id}`}>{displayTitle(row.title) || "Untitled"}</a>
+                  <p class="muted">{row.author}{row.pub_year ? ` · ${row.pub_year}` : ""}</p>
+                  <form class="record-cover-pick" method="post" action={`/staff/records/${row.id}/cover`} enctype="multipart/form-data">
+                    {csrfField(c.get("csrf"))}
+                    <input type="hidden" name="next" value="/staff/covers" />
+                    <label class="field">Upload
+                      <input type="file" name="cover" accept="image/jpeg,image/png,image/webp,image/gif" data-cover-auto />
+                    </label>
+                  </form>
+                  <p><a href={`/staff/records/${row.id}/cover/suggest?next=covers`}>Suggest from Open Library</a></p>
+                </div>
+              </li>
+            ))}
+          </ul>
+        )}
+        {page > 1 ? <p><a href={`/staff/covers?page=${page - 1}`}>Previous</a></p> : null}
+        {(noIsbnTotal?.n ?? 0) > page * pageSize ? <p><a href={`/staff/covers?page=${page + 1}`}>Next</a></p> : null}
+      </Layout>,
+    );
   });
 
   app.get("/covers/record/:id", async (c) => {
@@ -1714,16 +1879,33 @@ export function createApp(db: Database, options: AppOptions = {}) {
     if (!options.bucket) return c.text("No cover.", 404);
     const uploaded = await options.bucket.get(coverRecordKey(id));
     if (uploaded) return imageResponse(uploaded);
-    const isbn = (JSON.parse(record.isbns) as string[])[0] ?? "";
-    if (isbn) {
+    const isbns = JSON.parse(record.isbns) as string[];
+    for (const isbn of isbns) {
       const cached = await options.bucket.get(coverIsbnKey(isbn));
       if (cached) return imageResponse(cached);
-      if (c.req.query("fetch") === "1") {
-        const fetched = await fetchCover(isbn, options.fetch);
-        if (fetched) {
-          await options.bucket.put(coverIsbnKey(isbn), fetched.bytes, { httpMetadata: { contentType: fetched.contentType } });
-          return new Response(fetched.bytes, { headers: { "content-type": fetched.contentType, "cache-control": "public, max-age=86400" } });
+    }
+    if (c.req.query("fetch") === "1") {
+      const googleApiKey = (await setting(db, "google_books_api_key")) ?? undefined;
+      const fetched = await fetchCoverForRecord({
+        isbns,
+        title: record.title,
+        author: record.author,
+        googleApiKey,
+        fetchImpl: options.fetch,
+      });
+      if (fetched) {
+        if (fetched.via === "isbn" && fetched.isbn) {
+          await options.bucket.put(coverIsbnKey(fetched.isbn), fetched.cover.bytes, {
+            httpMetadata: { contentType: fetched.cover.contentType },
+          });
+        } else {
+          await options.bucket.put(coverRecordKey(id), fetched.cover.bytes, {
+            httpMetadata: { contentType: fetched.cover.contentType },
+          });
         }
+        return new Response(fetched.cover.bytes, {
+          headers: { "content-type": fetched.cover.contentType, "cache-control": "public, max-age=86400" },
+        });
       }
     }
     return c.text("No cover.", 404);
@@ -1894,13 +2076,20 @@ export function createApp(db: Database, options: AppOptions = {}) {
   });
 
   app.get("/staff/cleanup", async (c) => {
-    const rows = await db.all<{ id: number; title: string }>(
-      "select id, title from records where title != '' order by id desc limit 400",
+    const rows = await db.all<{ id: number; title: string; marc: string }>(
+      "select id, title, marc from records where title != '' order by id desc limit 400",
     );
-    const queue = rows
-      .filter((row) => titleNeedsCleanup(row.title))
-      .slice(0, 40)
-      .map((row) => ({ id: row.id, title: row.title, proposed: proposeTitleCase(row.title) }));
+    const queue = rows.flatMap((row) => {
+      try {
+        const marc = JSON.parse(row.marc) as MarcRecord;
+        if (!titleNeedsCleanup(marc)) return [];
+        const proposal = proposeTitleCleanup(marc);
+        if (!proposal) return [];
+        return [{ id: row.id, current: proposal.current, proposed: proposal.proposed, applyTitle: proposal.applyTitle }];
+      } catch {
+        return [];
+      }
+    }).slice(0, 40);
     const authorityRows = await db.all<{ id: number; heading: string; type: string; n: number }>(
       `select a.id, a.heading, a.type, count(r.record_id) as n
        from authorities a left join record_authorities r on r.authority_id = a.id
@@ -1920,17 +2109,17 @@ export function createApp(db: Database, options: AppOptions = {}) {
         </p>
 
         <p class="label">Titles</p>
-        <p class="muted">Title capitalisation. Nothing is changed until you apply it.</p>
+        <p class="muted">Duplicated subtitles and stray punctuation. Catalogue case stays; nothing changes until you apply it.</p>
         {queue.length === 0 ? <p class="empty">No title issues found in the latest scan.</p> : (
           <ul class="cleanup-queue hits">
             {queue.map((row) => (
               <li>
                 <div>
-                  <a href={`/staff/records/${row.id}`}><cite class="work">{row.title}</cite></a>
-                  <p class="muted">Suggested: {row.proposed}</p>
+                  <a href={`/staff/records/${row.id}`}><cite class="work">{row.current}</cite></a>
+                  <p class="muted">Will become: <mark class="cleanup-diff">{row.proposed}</mark></p>
                   <form class="stack" method="post" action={`/staff/cleanup/titles/${row.id}`}>
                     {csrfField(c.get("csrf"))}
-                    <input type="hidden" name="title" value={row.proposed} />
+                    <input type="hidden" name="title" value={row.applyTitle} />
                     <button class="btn primary" type="submit">Apply</button>
                   </form>
                 </div>
@@ -2095,12 +2284,14 @@ export function createApp(db: Database, options: AppOptions = {}) {
       id: "/",
       name: library.name,
       short_name: library.shortName,
-      start_url: "/account",
+      start_url: "/app",
       display: "standalone",
       background_color: "#F6F5F1",
       theme_color: "#F5C400",
       icons: [
-        { src: `${origin}/favicon.svg`, sizes: "any", type: "image/svg+xml", purpose: "any" },
+        { src: `${origin}/icon-192.png`, sizes: "192x192", type: "image/png", purpose: "any" },
+        { src: `${origin}/icon-512.png`, sizes: "512x512", type: "image/png", purpose: "any" },
+        { src: `${origin}/icon-maskable-512.png`, sizes: "512x512", type: "image/png", purpose: "maskable" },
       ],
     });
   });
@@ -2295,7 +2486,7 @@ export function createApp(db: Database, options: AppOptions = {}) {
       <Layout title="Loan rules" {...staffShell(c, "/staff/rules")}>
         <h1>Loan rules</h1>
         {rules.length === 0 ? <p class="empty">No loan rules yet.</p> : (
-          <table>
+          <table class="loan-rules">
             <thead>
               <tr><th>Borrower category</th><th>Item type</th><th>Loan days</th><th>Renewals</th><th>Max loans</th><th></th></tr>
             </thead>
@@ -2305,16 +2496,19 @@ export function createApp(db: Database, options: AppOptions = {}) {
                   <td>{rule.patron_category === "*" ? "Any" : rule.patron_category}</td>
                   <td>{rule.item_type === "*" ? "Any" : rule.item_type}</td>
                   <td colspan={4}>
-                    <form class="inline-form" method="post" action={`/staff/rules/${rule.id}`}>
+                    <form class="loan-rule-form" method="post" action={`/staff/rules/${rule.id}`}>
                       {csrfField(c.get("csrf"))}
-                      <label class="field">Loan days
-                        <input class="short" name="loan_days" value={String(rule.loan_days)} />
+                      <label class="field">
+                        <span class="visually-hidden">Loan days</span>
+                        <input class="short" name="loan_days" value={String(rule.loan_days)} aria-label="Loan days" style="width:6rem" />
                       </label>
-                      <label class="field">Renewals
-                        <input class="short" name="renewals" value={String(rule.renewals)} />
+                      <label class="field">
+                        <span class="visually-hidden">Renewals</span>
+                        <input class="short" name="renewals" value={String(rule.renewals)} aria-label="Renewals" style="width:6rem" />
                       </label>
-                      <label class="field">Max loans
-                        <input class="short" name="max_loans" value={rule.max_loans == null ? "" : String(rule.max_loans)} />
+                      <label class="field">
+                        <span class="visually-hidden">Max loans</span>
+                        <input class="short" name="max_loans" value={rule.max_loans == null ? "" : String(rule.max_loans)} aria-label="Max loans" style="width:6rem" />
                       </label>
                       <button class="btn secondary" type="submit">Save</button>
                     </form>
@@ -2324,6 +2518,7 @@ export function createApp(db: Database, options: AppOptions = {}) {
             </tbody>
           </table>
         )}
+        <p><a class="btn secondary" href="/staff/rules?add=1">Add a rule</a></p>
       </Layout>,
     );
   });
@@ -2436,6 +2631,8 @@ export function createApp(db: Database, options: AppOptions = {}) {
       </Layout>,
     );
   });
+
+  app.get("/staff/holds", (c) => c.redirect("/staff/reports/holds", 302));
 
   app.get("/staff/reports/holds", async (c) => {
     const rows = await db.all<{ title: string; status: string }>(

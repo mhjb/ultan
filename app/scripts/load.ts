@@ -212,7 +212,7 @@ const inputFlag = process.argv.indexOf("--in");
 const databaseFlag = process.argv.indexOf("--database");
 if (inputFlag > 0 && process.argv[1]?.endsWith("load.ts")) {
   const input = process.argv[inputFlag + 1];
-  const database = process.argv[databaseFlag + 1];
+  const database = databaseFlag > 0 ? process.argv[databaseFlag + 1] : undefined;
   if (!input) throw new Error("load.ts needs --in");
   const plan = catalogueLoad({ ...readCatalogue(input), now: new Date().toISOString() });
   if (plan.problems.length > 0 || !database || process.argv.includes("--dry-run")) {

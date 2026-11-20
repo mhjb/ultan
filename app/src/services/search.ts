@@ -38,13 +38,19 @@ export async function searchRecords(
   if (parsed.kind === "isbn" || parsed.kind === "barcode") {
     const hit = parsed.kind === "isbn"
       ? await db.get<SearchHit>(
-          `select r.id, r.title, r.author, r.pub_year as pubYear, coalesce(i.call_number, '') as callNumber
-           from records r left join items i on i.record_id = r.id
+          `select r.id, r.title, r.author, r.pub_year as pubYear,
+             coalesce(
+               (select call_number from items where record_id = r.id and trim(call_number) != '' order by id limit 1),
+               nullif(trim(r.lc_class), ''),
+               ''
+             ) as callNumber
+           from records r
            where r.isbns like ? limit 1`,
           [`%${parsed.value}%`],
         )
       : await db.get<SearchHit>(
-          `select r.id, r.title, r.author, r.pub_year as pubYear, i.call_number as callNumber
+          `select r.id, r.title, r.author, r.pub_year as pubYear,
+             coalesce(nullif(trim(i.call_number), ''), nullif(trim(r.lc_class), ''), '') as callNumber
            from items i join records r on r.id = i.record_id where i.barcode = ?`,
           [parsed.value],
         );
@@ -109,8 +115,13 @@ export async function searchRecords(
               : "r.title_sort";
   const whereSql = where.length ? `where ${where.join(" and ")}` : "";
   const totalRow = await db.get<{ n: number }>(`select count(*) as n from ${from} ${whereSql}`, params);
+  // UX-12: prefer a non-empty item call number, else bib lc_class (050 letters).
   const sql = `select r.id, r.title, r.author, r.pub_year as pubYear,
-      coalesce((select call_number from items where record_id = r.id order by id limit 1), '') as callNumber
+      coalesce(
+        (select call_number from items where record_id = r.id and trim(call_number) != '' order by id limit 1),
+        nullif(trim(r.lc_class), ''),
+        ''
+      ) as callNumber
       ${rank}
     from ${from}
     ${whereSql}

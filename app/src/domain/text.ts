@@ -19,13 +19,23 @@ export function sortKey(value: string): string {
     .trim();
 }
 
-/** Clean ISBD punctuation for catalogue display (UX-74). */
+/** Clean ISBD punctuation for catalogue display (UX-74). Collapses a duplicated subtitle. */
 export function displayTitle(raw: string): string {
-  return raw
+  let title = raw
     .replace(/\s+([:;])/g, "$1")
     .replace(/\s+\/\s*$/g, "")
     .replace(/\s+:\s*$/g, "")
     .replace(/\s+\[[^\]]*\]\s*$/g, "")
     .replace(/\s{2,}/g, " ")
     .trim();
+  // "Title: subtitle: subtitle" (denormalised before clean-up Apply) → one subtitle.
+  for (;;) {
+    const parts = title.split(":");
+    if (parts.length < 3) break;
+    const last = parts[parts.length - 1]!.trim();
+    const prior = parts[parts.length - 2]!.trim();
+    if (!last || last.toLowerCase() !== prior.toLowerCase()) break;
+    title = [...parts.slice(0, -2), parts[parts.length - 2]!].join(":").replace(/\s+$/, "").trim();
+  }
+  return title;
 }

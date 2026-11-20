@@ -1,6 +1,8 @@
--- Read-only export for Koha 26.05. Run on the droplet with koha-mysql.
--- Write each result as JSON Lines into a directory outside this workspace.
--- Passwords, secrets, and login tokens are not selected.
+-- Read-only export for Koha 26.05. On the droplet (no Node): scripts/koha-export-droplet.sh
+--   ./koha-export-droplet.sh INSTANCE ~/koha-export/sql
+-- Default export is patrons and circulation only; catalogue came from MARCXML. FULL_CATALOGUE=1 for bib/items/auth.
+-- Transform on a Mac: npx tsx scripts/migrate.ts --in --out (Node is not required on the droplet).
+-- Output stays outside this workspace. Passwords and login tokens are not selected.
 
 -- biblio_metadata. `schema` is a reserved word in MySQL, so it is not selected.
 SELECT m.biblionumber, m.metadata, b.datecreated, b.timestamp

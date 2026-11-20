@@ -1,88 +1,92 @@
-/** Staff catalogue clean-up helpers (title case, author clusters). */
+/** Staff catalogue clean-up helpers (title faults, author clusters). UX-110 / CAT-16 */
 
 import type { MarcDataField, MarcRecord } from "./marc.ts";
-import { tagOf } from "./marc.ts";
+import { extractRecord, fieldsWithTag, subfield, tagOf } from "./marc.ts";
 
-const SMALL_WORDS = new Set([
-  "a",
-  "an",
-  "and",
-  "as",
-  "at",
-  "but",
-  "by",
-  "for",
-  "from",
-  "in",
-  "into",
-  "nor",
-  "of",
-  "on",
-  "or",
-  "the",
-  "to",
-  "vs",
-  "via",
-  "with",
-]);
+export type TitleCleanupProposal = {
+  /** Stored denormalised title (before). */
+  current: string;
+  /** Display title after Apply (Will become). */
+  proposed: string;
+  /** String passed to replaceTitle245. */
+  applyTitle: string;
+};
 
-/** Normalise MARC-ish title punctuation before casing. */
-function normaliseTitlePunctuation(title: string): string {
-  return title
-    .trim()
-    .replace(/\s*;\s*:\s*/g, ": ")
-    .replace(/\s+:\s*/g, ": ")
-    .replace(/(\d)\s*[-‐‑‒−]\s*(\d)/g, "$1–$2")
+function field245(marc: MarcRecord): { a: string; b: string; c: string } {
+  const field = fieldsWithTag(marc, "245")[0];
+  if (!field) return { a: "", b: "", c: "" };
+  return {
+    a: subfield(field, "a"),
+    b: subfield(field, "b"),
+    c: subfield(field, "c"),
+  };
+}
+
+/** Tidy stray ISBD `; :` and spacing around colons without changing word case. */
+function tidyIsbd(value: string): string {
+  return value
+    .replace(/\s*;\s*:\s*/g, " : ")
+    .replace(/\s+:\s*/g, " : ")
     .replace(/\s+/g, " ")
     .trim();
 }
 
-function letterCore(word: string): string {
-  return word.replace(/[^A-Za-z]/g, "").toLowerCase();
-}
-
-function capitalizeWord(word: string): string {
-  if (word === "&") return "&";
-  if (/^\d/.test(word)) return word.replace(/(\d)\s*[-‐‑‒−]\s*(\d)/g, "$1–$2");
-  return word.replace(/[A-Za-z]+/g, (chunk) => chunk.charAt(0)!.toUpperCase() + chunk.slice(1).toLowerCase());
-}
-
-function titleCaseSegment(segment: string): string {
-  const words = segment.trim().split(/\s+/).filter(Boolean);
-  return words
-    .map((word, index) => {
-      const forceCap = index === 0 || index === words.length - 1;
-      const core = letterCore(word);
-      if (!forceCap && SMALL_WORDS.has(core)) {
-        return word.replace(/[A-Za-z]+/g, (chunk) => chunk.toLowerCase());
-      }
-      if (/^[A-Z0-9]{2,}$/.test(core) && core.length <= 5 && word === word.toUpperCase()) return word;
-      return capitalizeWord(word);
-    })
-    .join(" ");
+function stripTrailingPunct(value: string): string {
+  return value.replace(/[:/\s]+$/, "").trim();
 }
 
 /**
- * Bibliographic title case: small words stay lower mid-phrase; first word of
- * the title and of each subtitle (after `:`) is capitalised; tidy `:` / `; :`
- * and use an en-dash in digit ranges (1868–82).
+ * UX-110: find real title faults — duplicated subtitle in $a, stray ISBD, trailing stop.
+ * Never title-cases mid-title words.
  */
-export function proposeTitleCase(title: string): string {
-  const normalised = normaliseTitlePunctuation(title);
-  if (!normalised) return "";
-  return normalised
-    .split(": ")
-    .map((segment) => titleCaseSegment(segment))
-    .join(": ");
+export function proposeTitleCleanup(marc: MarcRecord): TitleCleanupProposal | null {
+  const parts = field245(marc);
+  if (!parts.a.trim() && !parts.b.trim()) return null;
+
+  let a = tidyIsbd(parts.a);
+  let b = tidyIsbd(parts.b);
+  const c = parts.c.trim();
+
+  // 245 $a ends with ": X" and $b equals X (case-insensitive) → drop X from $a, keep $b.
+  const aCore = stripTrailingPunct(a);
+  const bCore = stripTrailingPunct(b);
+  if (bCore) {
+    const colon = aCore.lastIndexOf(": ");
+    if (colon >= 0) {
+      const after = aCore.slice(colon + 2).trim();
+      if (after.toLowerCase() === bCore.toLowerCase()) {
+        a = aCore.slice(0, colon).trim();
+        b = bCore;
+      }
+    }
+  }
+
+  // Trailing full stop on a title with no $c.
+  if (!c) {
+    if (b) {
+      if (/\.$/.test(b) && !/\b[A-Z]\.$/.test(b)) b = b.replace(/\.$/, "");
+    } else if (/\.$/.test(a) && !/\b[A-Z]\.$/.test(a)) {
+      a = a.replace(/\.$/, "");
+    }
+  }
+
+  // Rebuild $a with ISBD trailing " : " when subtitle remains.
+  const proper = stripTrailingPunct(a);
+  const subtitle = stripTrailingPunct(b);
+  const aValue = subtitle ? `${proper} : ` : `${proper} `;
+
+  const next = replaceTitle245Parts(marc, aValue, subtitle);
+  const current = extractRecord(marc).title;
+  const proposed = extractRecord(next).title;
+  if (proposed === current) return null;
+
+  const applyTitle = subtitle ? `${proper}: ${subtitle}` : proper;
+  return { current, proposed, applyTitle };
 }
 
-/** True when apply would change the stored title (casing or punctuation). */
-export function titleNeedsCleanup(title: string): boolean {
-  const trimmed = title.trim();
-  if (!trimmed) return false;
-  const letters = trimmed.replace(/[^A-Za-z]/g, "");
-  if (letters.length < 4) return false;
-  return proposeTitleCase(trimmed) !== trimmed;
+/** True when Apply would change the stored title (structural faults only). */
+export function titleNeedsCleanup(marc: MarcRecord): boolean {
+  return proposeTitleCleanup(marc) !== null;
 }
 
 /**
@@ -141,16 +145,7 @@ export function authorStringClusters(
     .map(([key, values]) => ({ key, values: [...values].sort() }));
 }
 
-/**
- * Write a display title into 245 $a / $b.
- * Split on the first ": " so extractRecord's `$a : $b` join does not duplicate the subtitle.
- */
-export function replaceTitle245(marc: MarcRecord, title: string): MarcRecord {
-  const trimmed = title.trim();
-  const colon = trimmed.indexOf(": ");
-  const proper = (colon >= 0 ? trimmed.slice(0, colon) : trimmed).trim();
-  const subtitle = (colon >= 0 ? trimmed.slice(colon + 2) : "").trim();
-  const aValue = subtitle ? `${proper} : ` : /[:/]\s*$/.test(proper) ? proper : `${proper} `;
+function replaceTitle245Parts(marc: MarcRecord, aValue: string, subtitle: string): MarcRecord {
   let found = false;
   const fields = marc.fields.map((field) => {
     if (tagOf(field) !== "245") return field;
@@ -191,4 +186,18 @@ export function replaceTitle245(marc: MarcRecord, title: string): MarcRecord {
     fields.push({ "245": { ind1: "1", ind2: "0", subfields } });
   }
   return { leader: marc.leader, fields };
+}
+
+/**
+ * Write a display title into 245 $a / $b.
+ * Split on the first ": " so extractRecord's `$a : $b` join does not duplicate the subtitle.
+ * Preserves word case from the proposed string (UX-110).
+ */
+export function replaceTitle245(marc: MarcRecord, title: string): MarcRecord {
+  const trimmed = title.trim();
+  const colon = trimmed.indexOf(": ");
+  const proper = (colon >= 0 ? trimmed.slice(0, colon) : trimmed).trim();
+  const subtitle = (colon >= 0 ? trimmed.slice(colon + 2) : "").trim();
+  const aValue = subtitle ? `${proper} : ` : /[:/]\s*$/.test(proper) ? proper : `${proper} `;
+  return replaceTitle245Parts(marc, aValue, subtitle);
 }

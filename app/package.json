@@ -1,6 +1,6 @@
 {
   "name": "library",
-  "version": "0.3.4",
+  "version": "0.3.20",
   "private": true,
   "type": "module",
   "engines": {
@@ -14,12 +14,14 @@
     "lint": "eslint .",
     "house": "tsx scripts/sync-house-style.ts",
     "vendor:scan": "tsx scripts/sync-barcode-detector.ts",
+    "icons:pwa": "tsx scripts/generate-pwa-icons.ts",
     "branding": "tsx scripts/branding-check.ts",
     "coverage": "tsx scripts/requirement-coverage.ts",
     "test": "vitest run --config vitest.unit.config.ts && vitest run --config vitest.workers.config.ts",
     "test:unit": "vitest run --config vitest.unit.config.ts",
     "test:workers": "vitest run --config vitest.workers.config.ts",
-    "db:generate": "drizzle-kit generate"
+    "db:generate": "drizzle-kit generate",
+    "koha:export": "tsx scripts/koha-export.ts"
   },
   "dependencies": {
     "barcode-detector": "^3.2.3",

@@ -27,6 +27,49 @@ function text(row: Row, key: string): string {
   return value == null ? "" : String(value);
 }
 
+function numberOrNull(row: Row, key: string): number | null {
+  const value = row[key];
+  if (value == null || value === "") return null;
+  return Number(value);
+}
+
+function holdRow(row: Row, open: boolean) {
+  const biblionumber = Number(row.biblionumber);
+  if (!biblionumber) return null;
+  const found = text(row, "found");
+  const status = !open ? "cancelled" : found === "W" || found === "T" ? "waiting" : "queued";
+  const placedAt = text(row, "reservedate")
+    || text(row, "waitingdate")
+    || (!open ? text(row, "cancellationdate") : "");
+  return {
+    koha_reserve_id: String(row.reserve_id),
+    koha_biblionumber: biblionumber,
+    koha_borrowernumber: numberOrNull(row, "borrowernumber"),
+    koha_itemnumber: numberOrNull(row, "itemnumber"),
+    pickup_branch: text(row, "branchcode"),
+    placed_at: placedAt,
+    waiting_since: text(row, "waitingdate"),
+    expires_at: text(row, "expirationdate"),
+    priority: Number(row.priority ?? 0),
+    status,
+    open,
+  };
+}
+
+function loanRow(row: Row, returnedAt: string | null) {
+  const itemnumber = Number(row.itemnumber);
+  if (!itemnumber) return null;
+  return {
+    koha_issue_id: String(row.issue_id),
+    koha_itemnumber: itemnumber,
+    koha_borrowernumber: numberOrNull(row, "borrowernumber"),
+    checked_out_at: text(row, "issuedate"),
+    due_at: text(row, "date_due"),
+    renewals: Number(row.renewals_count ?? 0),
+    returned_at: returnedAt,
+  };
+}
+
 function recordRow(row: ImportedRecord) {
   const extracted = row.extracted;
   return {
@@ -117,34 +160,18 @@ export function transformDirectory(input: string, output: string): MarcImportRep
       call_number: text(row, "itemcallnumber"),
       item_type: text(row, "itype"),
     })));
-  const issues = readJsonl(input, "issues.jsonl").map((row) => ({
-    koha_issue_id: String(row.issue_id),
-    koha_itemnumber: Number(row.itemnumber),
-    koha_borrowernumber: row.borrowernumber == null ? null : Number(row.borrowernumber),
-    due_at: text(row, "date_due"),
-    returned_at: null,
-  }));
-  const oldIssues = readJsonl(input, "old_issues.jsonl").map((row) => ({
-    koha_issue_id: String(row.issue_id),
-    koha_itemnumber: Number(row.itemnumber),
-    koha_borrowernumber: row.borrowernumber == null ? null : Number(row.borrowernumber),
-    due_at: text(row, "date_due"),
-    returned_at: text(row, "returndate") || text(row, "issuedate"),
-  }));
-  writeJsonl(output, "loans.jsonl", [...issues, ...oldIssues]);
-  const reserves = readJsonl(input, "reserves.jsonl").map((row) => ({
-    koha_reserve_id: String(row.reserve_id),
-    biblionumber: Number(row.biblionumber),
-    priority: Number(row.priority),
-    open: true,
-  }));
-  const oldReserves = readJsonl(input, "old_reserves.jsonl").map((row) => ({
-    koha_reserve_id: String(row.reserve_id),
-    biblionumber: Number(row.biblionumber ?? 0),
-    priority: Number(row.priority ?? 0),
-    open: false,
-  }));
-  writeJsonl(output, "holds.jsonl", [...reserves, ...oldReserves]);
+  writeJsonl(output, "loans.jsonl", [
+    ...readJsonl(input, "issues.jsonl").map((row) => loanRow(row, null)),
+    ...readJsonl(input, "old_issues.jsonl").map((row) => loanRow(row, text(row, "returndate") || null)),
+  ].filter((row): row is NonNullable<ReturnType<typeof loanRow>> => row != null));
+  writeJsonl(output, "holds.jsonl", [
+    ...readJsonl(input, "reserves.jsonl").map((row) => holdRow(row, true)),
+    ...readJsonl(input, "old_reserves.jsonl").map((row) => holdRow(row, false)),
+  ].filter((row): row is NonNullable<ReturnType<typeof holdRow>> => row != null));
+  writeJsonl(output, "categories.jsonl", readJsonl(input, "categories.jsonl").map((row) => ({
+    categorycode: text(row, "categorycode"),
+    description: text(row, "description"),
+  })));
   writeJsonl(output, "statistics.jsonl", readJsonl(input, "statistics.jsonl").map((row) => ({ at: text(row, "datetime") })));
   writeJsonl(output, "authorities.jsonl", imported
     ? imported.authorities.map(authorityRow)

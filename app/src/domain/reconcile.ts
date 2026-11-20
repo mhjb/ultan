@@ -15,8 +15,16 @@ export type KohaExport = {
 export type LoadedLibrary = {
   patrons: { koha_borrowernumber: number; card_number: string }[];
   items: { koha_itemnumber: number; barcode: string }[];
-  loans: { koha_issue_id: string; koha_itemnumber: number; koha_borrowernumber: number | null; due_at: string; returned_at: string | null }[];
-  holds: { koha_reserve_id: string; biblionumber: number; priority: number; open: boolean }[];
+  loans: {
+    koha_issue_id: string;
+    koha_itemnumber: number;
+    koha_borrowernumber: number | null;
+    checked_out_at?: string;
+    due_at: string;
+    renewals?: number;
+    returned_at: string | null;
+  }[];
+  holds: { koha_reserve_id: string; koha_biblionumber?: number; biblionumber?: number; priority: number; open: boolean }[];
   records: { koha_biblionumber: number; title: string; author: string; authorityIds: string[] }[];
   authorities: { koha_authid: number }[];
   statistics: { at: string }[];

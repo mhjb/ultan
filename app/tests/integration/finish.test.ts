@@ -56,6 +56,7 @@ async function catalogue(db: Database) {
   await db.run(
     "insert into patrons (card_number, surname, first_name, category, email, expiry, status, phone_circ_enabled) values ('C0001', 'Example', 'Ada', 'STUDENT', 'ada@example.org.nz', '2027-01-01', 'active', 1)",
   );
+  await db.run("insert into branches (code, name) values ('NORTH', 'North Branch') on conflict(code) do update set name = excluded.name");
 }
 
 describe("the rest of the catalogue", () => {
@@ -67,7 +68,7 @@ describe("the rest of the catalogue", () => {
     const browse = await app.request("http://example.org.nz/?lcc=B");
     const browseText = await browse.text();
     expect(browseText).toContain("Example title");
-    expect(browseText).toContain("NORTH");
+    expect(browseText).toContain("North Branch");
     const advanced = await app.request("http://example.org.nz/search");
     expect(await advanced.text()).toContain("Advanced search");
     const ris = await app.request("http://example.org.nz/records/1/citation.ris");
@@ -185,13 +186,26 @@ describe("the rest of the catalogue", () => {
     expect(workerText).toContain("sign-out");
     const scan = await app.request("http://example.org.nz/scan.js");
     const scanText = await scan.text();
-    expect(scanText).toContain("/vendor/barcode-detector.js");
+    expect(scanText).toContain("/scan-detector.js");
+    expect(scanText).toContain("wasm");
     expect(scanText).not.toContain("cdn");
+    const loader = readFileSync(fileURLToPath(new URL("../../public/scan-detector.js", import.meta.url)), "utf8");
+    expect(loader).toContain("Apple");
+    expect(loader).toContain("/vendor/barcode-detector.js");
+    expect(loader).toContain("mod.ready");
     const detector = readFileSync(fileURLToPath(new URL("../../public/vendor/barcode-detector.js", import.meta.url)), "utf8");
     expect(detector).toContain("zxing_reader.wasm");
     expect(detector).toContain("prepareZXingModule");
+    expect(detector).toContain("fireImmediately");
     expect(detector).not.toMatch(/async detect\(\)\s*\{\s*return \[\];/);
-    expect(workerText).toContain("/vendor/zxing_reader.wasm");
+    expect(workerText).toContain(".wasm");
+    expect(workerText).toContain("/vendor/");
+    expect(workerText).not.toContain("/vendor/zxing_reader.wasm");
+    const home = await app.request("http://example.org.nz/");
+    const csp = home.headers.get("content-security-policy") ?? "";
+    expect(csp).toContain("wasm-unsafe-eval");
+    expect(csp).toContain("unsafe-eval");
+    expect(csp).toContain("blob:");
   });
 
   it("ADM-1 saves a setting, ADM-2 adds staff, ADM-3 filters the audit, AUTH-5 opens the name file, BR-5 lists items away, BR-6 filters a report, COPY-5 starts from an ISBN, NOTE-3 saves a template, NOTE-4 lists a failed send, LBL-8 shows a ruler, REP-6 records a search, REP-7 lists it, and CIRC-9 shows the audit", async () => {
@@ -259,12 +273,28 @@ describe("the rest of the catalogue", () => {
     const app = createApp(db, { now: () => now });
     const account = await app.request("http://example.org.nz/account", { headers: { cookie: patron.cookie } });
     const html = await account.text();
-    expect(html).toContain("Scan a barcode");
+    expect(html).toContain("Scan to borrow");
     expect(html).toContain("Turn on reminders");
     expect(html).toContain("Where are you returning it?");
     expect(html).toContain("data-overdue");
+    expect(html).not.toContain('href="/auth"');
     const scan = await app.request("http://example.org.nz/account/scan", { headers: { cookie: patron.cookie } });
-    expect(await scan.text()).toContain("Type it instead");
+    const scanHtml = await scan.text();
+    expect(scanHtml).toContain("Type the barcode");
+    expect(scanHtml).toContain("Start camera");
+    expect(scanHtml).toContain('action="/"');
+    expect(scanHtml).not.toContain('href="/auth"');
+    const borrow = await app.request("http://example.org.nz/account/scan?mode=borrow", { headers: { cookie: patron.cookie } });
+    const borrowHtml = await borrow.text();
+    expect(borrowHtml).toContain('action="/app/checkout"');
+    expect(borrowHtml).toContain('name="barcode"');
+    expect(borrowHtml).toContain("Scan to borrow");
+    expect(borrowHtml).toContain("Start camera");
+    expect(borrow.headers.get("content-security-policy") ?? "").toContain("wasm-unsafe-eval");
+    const ret = await app.request("http://example.org.nz/account/scan?mode=return", { headers: { cookie: patron.cookie } });
+    const retHtml = await ret.text();
+    expect(retHtml).toContain('action="/app/checkin"');
+    expect(retHtml).toContain('name="branch"');
     const push = await app.request("http://example.org.nz/account/push", {
       method: "POST",
       headers: { cookie: patron.cookie, "content-type": "application/x-www-form-urlencoded" },

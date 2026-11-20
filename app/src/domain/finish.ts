@@ -358,8 +358,8 @@ export const KIOSK_IDLE_MS = 120_000;
 /** SCAN-3 */
 export const SCAN_FORMATS = ["qr_code", "code_128", "code_39", "ean_13"] as const;
 
-/** BRAND-2: these never go in the settings table. */
-export const SECRET_SETTING_KEYS = ["google_client_secret", "vapid_private_key", "topic_llm_key"] as const;
+/** BRAND-2: secret keys — stored when set, never echoed back in the settings form. */
+export const SECRET_SETTING_KEYS = ["google_client_secret", "vapid_private_key", "topic_llm_key", "google_books_api_key"] as const;
 
 export function settingIsSecret(key: string): boolean {
   return (SECRET_SETTING_KEYS as readonly string[]).includes(key);

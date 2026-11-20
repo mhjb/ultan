@@ -1,4 +1,5 @@
 import { apa7, chicago, coins, type CitationSource } from "../domain/citations.ts";
+import { displayTitle } from "../domain/text.ts";
 import type { HoldingView, SearchHit, Facet } from "../services/search.ts";
 import type { Child } from "hono/jsx";
 import { B_SUBCLASSES, LC_CLASSES } from "./lc-classes.ts";
@@ -42,7 +43,7 @@ function coverFallback(callNumber: string) {
   return <span class="cover-fallback" aria-hidden="true">{letters}</span>;
 }
 
-/** Cover img over LC receipt; hide on 404 so the fallback stays visible. */
+/** Cover img over LC receipt; fade in via /covers.js (UX-112). */
 function CoverSlot(props: { recordId: number; callNumber?: string; large?: boolean }) {
   const size = props.large ? "cover-slot large" : "cover-slot";
   return (
@@ -54,29 +55,22 @@ function CoverSlot(props: { recordId: number; callNumber?: string; large?: boole
         alt=""
         loading="lazy"
         decoding="async"
-        onerror="this.hidden=true"
+        data-cover="1"
       />
     </span>
   );
 }
 
-function HowToBorrow() {
+function HowToBorrow(props: { signedIn?: boolean }) {
   return (
     <section class="how-to-borrow">
       <p class="label">How to borrow</p>
-      <ol>
-        <li>
-          <strong>With a phone:</strong>{" "}
-          <a href="/auth">Sign in</a> or <a href="/register">register</a>, then use{" "}
-          <a href="/account">My account</a> or <a href="/app">Borrow with the app</a>.
-        </li>
-        <li>
-          <strong>At the desk:</strong> ask staff if you do not have a phone set up for borrowing.
-        </li>
-        <li>
-          Find a book, then <strong>Reserve</strong> when you are signed in.
-        </li>
-      </ol>
+      {props.signedIn ? (
+        <p><strong>Borrow with your phone:</strong> <a href="/account/scan?mode=borrow">Scan to borrow</a>.</p>
+      ) : (
+        <p><strong>Borrow with your phone:</strong> <a href="/auth">Sign in</a>, then <a href="/account/scan?mode=borrow">Scan to borrow</a>.</p>
+      )}
+      <p><strong>No phone?</strong> Ask at the desk.</p>
     </section>
   );
 }
@@ -164,8 +158,9 @@ export function HomePage(props: {
   const withCounts = (props.classCounts ?? LC_CLASSES.map((row) => ({ ...row, count: 0 }))).filter((row) => row.count > 0);
   const otherClasses = withCounts.filter((row) => row.letter !== "B");
   const browseBlock = (
-    <aside class="browse-aside facets" id="home-browse">
-      <p class="label">Browse by class</p>
+    <aside class="browse-aside browse-home" id="home-browse">
+      <HowToBorrow signedIn={Boolean(props.signedInName)} />
+      <p class="label">Browse</p>
       {(props.bSubclasses && props.bSubclasses.length > 0) ? (
         <>
           <p class="muted">Philosophy, Psychology, Religion</p>
@@ -211,41 +206,50 @@ export function HomePage(props: {
   );
   const emptyMain = (
     <div class="home-main results-column">
-      {props.openingLine ? <p class="muted">{props.openingLine}</p> : null}
+      {props.openingLine ? <p class="muted home-hours">{props.openingLine}</p> : null}
       {props.newTitles && props.newTitles.length > 0 ? (
-        <>
-          <p class="label">New on the shelves</p>
+        <section class="recently-added">
+          <p class="label">Recently added</p>
           <ul class="hits new-shelves">
             {props.newTitles.map((hit) => (
               <li class="with-cover">
                 <CoverSlot recordId={hit.id} callNumber={hit.callNumber} />
                 <div>
-                  <a class="title" href={`/records/${hit.id}`}>{hit.title}</a>
+                  <a class="title" href={`/records/${hit.id}`}>{displayTitle(hit.title) || "Untitled"}</a>
                   {hitAuthorLine(hit)}
+                  {hit.callNumber ? (
+                    <div class="call">
+                      <a href={`/?q=${encodeURIComponent(`cn:${hit.callNumber}`)}`}>{hit.callNumber}</a>
+                    </div>
+                  ) : null}
                 </div>
               </li>
             ))}
           </ul>
-          <p><a href="/?sort=newest">More new titles</a></p>
-        </>
+          <p><a href="/?sort=newest">More recently added</a></p>
+        </section>
       ) : null}
-      <HowToBorrow />
     </div>
   );
+  const appliedCount = props.selected?.length ?? 0;
+  const facetGroups = groups
+    .map((group) => ({ ...group, items: group.items.slice(0, 8) }))
+    .filter((group) => group.items.length > 1);
   const resultsBlock = (
     <div class="results-layout" id="catalogue-live">
-      {groups.length > 0 ? (
+      {facetGroups.length > 0 ? (
         <>
-          <button type="button" class="btn secondary refine-toggle" data-refine-toggle="1" aria-controls="facets" aria-expanded="false">
-            Refine
-          </button>
-          <aside class="facets" id="facets">
+          <aside class="facets" id="facets" hidden={false}>
+            <div class="facets-sheet-header">
+              <p class="label" style="margin:0">Refine</p>
+              <button type="button" class="btn secondary" data-refine-close="1" aria-label="Close">Close</button>
+            </div>
             <div class="facet-groups">
-              {groups.map((group) => (
+              {facetGroups.map((group) => (
                 <div class="facet-group">
                   <p class="label">{group.label}</p>
                   <ul class="squares">
-                    {group.items.slice(0, 8).map((facet) => (
+                    {group.items.map((facet) => (
                       <li>
                         <a href={facetHref(facet, state)}>
                           {facetLabel(facet, props)} <span class="count">{facet.count}</span>
@@ -256,10 +260,35 @@ export function HomePage(props: {
                 </div>
               ))}
             </div>
+            <div class="facets-sheet-footer">
+              <a class="btn secondary" href={clearAllHref(state)}>Clear all</a>
+              <button type="button" class="btn primary" data-refine-close="1">Show {total} results</button>
+            </div>
+            <p class="facets-advanced"><a href="/search">Advanced search</a></p>
           </aside>
         </>
       ) : null}
       <div class="results-column">
+        <div class="results-toolbar">
+          {facetGroups.length > 0 ? (
+            <button type="button" class="btn secondary refine-toggle" data-refine-toggle="1" aria-controls="facets" aria-expanded="false">
+              Refine{appliedCount > 0 ? ` (${appliedCount})` : ""}
+            </button>
+          ) : <span />}
+          <form method="get" action="/" class="inline-form">
+            {hiddenSearchFields(state, ["sort"])}
+            <label class="field" for="sort">
+              <span class="visually-hidden">Sort</span>
+              <select class="short" id="sort" name="sort" onchange="this.form.submit()" aria-label="Sort">
+                <option value="relevance" selected={!sort || sort === "relevance"}>Relevance</option>
+                <option value="title" selected={sort === "title"}>Title</option>
+                <option value="author" selected={sort === "author"}>Author</option>
+                <option value="newest" selected={sort === "newest"}>Newest</option>
+                <option value="call" selected={sort === "call"}>Call number</option>
+              </select>
+            </label>
+          </form>
+        </div>
         {props.selected && props.selected.length > 0 ? (
           <p class="facet-chips">
             {props.selected.map((chip) => (
@@ -273,26 +302,13 @@ export function HomePage(props: {
             {total === 0 ? "0 results" : `${offset + 1}–${offset + props.hits.length} of ${total}`}
             {props.query ? <> for <em>{props.query}</em></> : null}
           </p>
-          <form method="get" action="/" class="inline-form">
-            {hiddenSearchFields(state, ["sort"])}
-            <label class="field" for="sort">
-              Sort
-              <select class="short" id="sort" name="sort" onchange="this.form.submit()">
-                <option value="relevance" selected={sort === "relevance"}>Relevance</option>
-                <option value="title" selected={sort === "title"}>Title</option>
-                <option value="author" selected={sort === "author"}>Author</option>
-                <option value="newest" selected={sort === "newest"}>Newest</option>
-                <option value="call" selected={sort === "call"}>Call number</option>
-              </select>
-            </label>
-          </form>
         </div>
         <ul class="hits">
           {props.hits.map((hit) => (
             <li class="with-cover">
               <CoverSlot recordId={hit.id} callNumber={hit.callNumber} />
               <div>
-                <a class="title" href={`/records/${hit.id}`}>{hit.title || "Untitled"}</a>
+                <a class="title" href={`/records/${hit.id}`}>{displayTitle(hit.title) || "Untitled"}</a>
                 {hitAuthorLine(hit)}
                 {hit.callNumber ? (
                   <div class="call">
@@ -323,7 +339,7 @@ export function HomePage(props: {
     </div>
   );
   const liveBody = searching ? resultsBlock : (
-    <div class="results-layout" id="catalogue-live">
+    <div class="results-layout home-layout" id="catalogue-live">
       {browseBlock}
       {emptyMain}
     </div>
@@ -341,13 +357,14 @@ export function HomePage(props: {
       htmx
     >
       <form class="search" action="/" method="get" role="search">
-        <label class="visually-hidden" for="q">Search the catalogue</label>
+        <label class="visually-hidden" for="q">Search the library</label>
         <input
           id="q"
           type="search"
           name="q"
           value={props.query}
-          placeholder="Title, author, subject, ISBN, call number"
+          placeholder="Search the library"
+          enterkeyhint="search"
           hx-get="/"
           hx-trigger="input changed delay:300ms, search"
           hx-target="#catalogue-live"
@@ -357,7 +374,7 @@ export function HomePage(props: {
         />
         <button class="btn primary" type="submit">Search</button>
       </form>
-      <p><a href="/search">Advanced search</a></p>
+      <p class="advanced-search-link"><a href="/search">Advanced search</a></p>
       {props.message ? <p class="banner">{props.message}</p> : null}
       {liveBody}
       <script src="/staff-shell.js" />
@@ -440,11 +457,13 @@ export function RecordPage(props: {
       <script src="/cite-copy.js" defer />
     </>
   );
+  const title = props.record.title || "Untitled";
   return (
-    <Layout title={props.record.title} head={head} staff={false} showStaff={props.staff} csrf={props.csrf} signedInName={props.signedInName} kicker="Catalogue">
+    <Layout title={title} head={head} staff={false} showStaff={props.staff} csrf={props.csrf} signedInName={props.signedInName} kicker="Catalogue">
       <article class="record-layout">
-        <div class="record-side">
-          <CoverSlot recordId={props.record.id} callNumber={props.holdings[0]?.callNumber} large />
+        <div class="record-main">
+          <h1 class="record-title">{displayTitle(title) || "Untitled"}</h1>
+          <p class="record-author">{props.record.author}</p>
           <p class="availability-summary muted">
             {available
               ? `Available at ${displayCode(available.branch, props.branchLabels)}${available.callNumber ? ` · ${available.callNumber}` : ""}`
@@ -455,7 +474,7 @@ export function RecordPage(props: {
           {props.holdMessage ? <p class="banner good">{props.holdMessage}</p> : null}
           {shouldShowReserve(props.holdings, props.defaultPickup) ? (
             props.signedIn && props.csrf ? (
-              <form class="stack" method="post" action={`/records/${props.record.id}/holds`}>
+              <form class="stack record-reserve" method="post" action={`/records/${props.record.id}/holds`}>
                 {csrfField(props.csrf)}
                 <label class="field" for="pickup">
                   Pickup branch
@@ -474,26 +493,14 @@ export function RecordPage(props: {
                 </button>
               </form>
             ) : (
-              <p><a class="btn primary" href={`/auth?next=${encodeURIComponent(`/records/${props.record.id}`)}`}>Sign in to reserve</a></p>
+              <p class="record-reserve"><a class="btn primary" href={`/auth?next=${encodeURIComponent(`/records/${props.record.id}`)}`}>Sign in to reserve</a></p>
             )
           ) : null}
-          <p class="label">Copies</p>
-          <ul class="copies-stack">
-            {props.holdings.map((holding) => (
-              <li>
-                <span class="call">{holding.callNumber}</span>
-                <span>{displayCode(holding.branch, props.branchLabels)}</span>
-                <span class={`status ${statusClass(holding)}`}>{statusLabel(holding)}</span>
-              </li>
-            ))}
-          </ul>
-        </div>
-        <div class="record-main">
-          <h1>{props.record.title || "Untitled"}</h1>
-          <p>{props.record.author}</p>
+          <div class="record-cover">
+            <CoverSlot recordId={props.record.id} callNumber={props.holdings[0]?.callNumber} large />
+          </div>
           {props.staff ? <p><a href={`/staff/records/${props.record.id}`}>Staff: edit this record</a></p> : null}
-          <p><a href="/">Back to results</a></p>
-          <dl class="muted">
+          <dl class="muted record-details">
             {props.record.publisher ? <><dt>Publisher</dt><dd>{props.record.publisher}</dd></> : null}
             {props.record.edition ? <><dt>Edition</dt><dd>{props.record.edition}</dd></> : null}
             {props.record.pub_year ? <><dt>Year</dt><dd>{props.record.pub_year}</dd></> : null}
@@ -501,6 +508,16 @@ export function RecordPage(props: {
             {isbns.length > 0 ? <><dt>ISBN</dt><dd class="call">{isbns.join(", ")}</dd></> : null}
             {props.record.notes ? <><dt>Notes</dt><dd>{props.record.notes}</dd></> : null}
           </dl>
+          <p class="label copies-label">Copies</p>
+          <ul class="copies">
+            {props.holdings.map((holding) => (
+              <li>
+                <span class="call">{holding.callNumber}</span>
+                <span class="copy-branch">{displayCode(holding.branch, props.branchLabels)}</span>
+                <span class={`status ${statusClass(holding)}`}>{statusLabel(holding)}</span>
+              </li>
+            ))}
+          </ul>
           {subjects.length > 0 ? (
             <>
               <p class="label">Subjects</p>
@@ -514,8 +531,8 @@ export function RecordPage(props: {
             </>
           ) : null}
           <p class="label">Citation</p>
-          <div class="citation-row"><span class="muted">APA 7</span> <span data-cite>{apa7(source)}</span> <button type="button" class="btn link" data-copy-cite>Copy</button></div>
-          <div class="citation-row"><span class="muted">Chicago</span> <span data-cite>{chicago(source)}</span> <button type="button" class="btn link" data-copy-cite>Copy</button></div>
+          <div class="citation-row"><span class="muted">APA 7</span> <cite data-cite>{apa7(source)}</cite> <button type="button" class="btn link" data-copy-cite>Copy</button></div>
+          <div class="citation-row"><span class="muted">Chicago</span> <cite data-cite>{chicago(source)}</cite> <button type="button" class="btn link" data-copy-cite>Copy</button></div>
           <span class="Z3988" title={coins(source)} />
           <p>
             <a href={`/records/${props.record.id}/citation.ris`}>Download for Zotero or EndNote (RIS)</a>
@@ -730,16 +747,11 @@ export function PatronEditPage(props: {
         </p>
       ) : null}
       {!isNew && props.patron.id != null ? (
-        <form class="phone-circ-toggle" method="post" action={`/staff/patrons/${props.patron.id}/phone-circ`}>
-          {csrfField(props.csrf)}
-          <label class="field inline-check">
-            <input type="checkbox" name="phone_circ_enabled" value="1" checked={props.patron.phone_circ_enabled === 1} />
-            May check out and return with own phone
-          </label>
-          <span class="muted">{props.patron.phone_circ_enabled === 1 ? "On" : "Off"}</span>
-          <button class="btn secondary" type="submit">Update</button>
-          <p class="field-hint">Even when phone circulation is open library-wide, you can switch this borrower off.</p>
-        </form>
+        <PhoneCircToggle
+          id={props.patron.id}
+          csrf={props.csrf}
+          enabled={props.patron.phone_circ_enabled === 1}
+        />
       ) : null}
       <p class="label">Loans</p>
       {props.loans.length > 0 ? (
@@ -836,29 +848,31 @@ export function AuthPage(props: {
   signedInName?: string;
 }) {
   return (
-    <Layout title="Sign in" csrf={props.csrf} signedInName={props.signedInName} kicker="My account" noindex>
+    <Layout title="Sign in" csrf={props.csrf} signedInName={props.signedInName} kicker="Account" noindex>
       <h1>Sign in</h1>
       {!props.mailConfigured ? (
         <p class="banner status warning">Email links cannot be delivered on this staging host until mail is set up. Use Google sign-in if you can.</p>
       ) : null}
-      {props.googleConfigured ? (
-        <p>
-          <a class="btn primary" href={`/auth/google${props.next ? `?next=${encodeURIComponent(props.next)}` : ""}`}>
-            Sign in with Google
-          </a>
-        </p>
-      ) : (
-        <p class="muted">Google sign-in is not configured yet.</p>
-      )}
-      <p class="muted">or</p>
-      <form class="stack" method="post" action="/auth/email">
-        {csrfField(props.csrf)}
-        {props.next ? <input type="hidden" name="next" value={props.next} /> : null}
-        <label class="field">Email
-          <input class="medium" type="email" name="email" required />
-        </label>
-        <button class="btn secondary" type="submit">Email me a link</button>
-      </form>
+      <div class="auth-actions">
+        {props.googleConfigured ? (
+          <p>
+            <a class="btn primary auth-btn" href={`/auth/google${props.next ? `?next=${encodeURIComponent(props.next)}` : ""}`}>
+              Sign in with Google
+            </a>
+          </p>
+        ) : (
+          <p class="muted">Google sign-in is not configured yet.</p>
+        )}
+        <p class="or-divider" role="separator"><span>or</span></p>
+        <form class="stack auth-email" method="post" action="/auth/email">
+          {csrfField(props.csrf)}
+          {props.next ? <input type="hidden" name="next" value={props.next} /> : null}
+          <label class="field">Email
+            <input class="medium" type="email" name="email" required autocomplete="email" enterkeyhint="send" />
+          </label>
+          <button class="btn secondary auth-btn" type="submit">Email me a link</button>
+        </form>
+      </div>
       <p><a href="/register">New here? Register</a></p>
       <p class="muted">Staff sign in uses the same page.</p>
     </Layout>
@@ -874,21 +888,21 @@ export function RegisterPage(props: {
   lockedEmail: boolean;
 }) {
   return (
-    <Layout title="Register" csrf={props.csrf} kicker="My account" noindex>
+    <Layout title="Register" csrf={props.csrf} kicker="Account" noindex>
       <h1>Register</h1>
       <form class="stack" method="post" action="/register">
         {csrfField(props.csrf)}
-        <label class="field">Surname <span class="required-note">Required</span>
-          <input class="medium" name="surname" value={props.surname} required />
+        <label class="field">Surname (required)
+          <input class="medium" name="surname" value={props.surname} required autocomplete="family-name" />
         </label>
         <label class="field">First name
-          <input class="medium" name="first_name" value={props.firstName} />
+          <input class="medium" name="first_name" value={props.firstName} autocomplete="given-name" />
         </label>
-        <label class="field">Email <span class="required-note">Required</span>
-          <input class="medium" type="email" name="email" value={props.email} required readonly={props.lockedEmail} />
+        <label class="field">Email (required)
+          <input class="medium" type="email" name="email" value={props.email} required readonly={props.lockedEmail} autocomplete="email" />
         </label>
-        <label class="field">Phone <span class="required-note">Required</span>
-          <input class="short" type="tel" name="phone" required />
+        <label class="field">Phone (required)
+          <input class="short" type="tel" name="phone" required autocomplete="tel" enterkeyhint="next" />
         </label>
         <label class="field">Category
           <select class="medium" name="category">
@@ -915,7 +929,7 @@ export function AccountPage(props: {
   loans: { id: number; title: string; due_at: string; barcode: string; renewalsLeft?: number }[];
   history: { title: string; due_at: string; returned_at: string }[];
   holds: { id: number; title: string; status: string; position: string }[];
-  contact: { preferred_name: string; phone: string; email: string; card_number?: string; category?: string };
+  contact: { preferred_name: string; first_name?: string; phone: string; email: string; card_number?: string; category?: string };
   phoneCirc?: boolean;
   overdue?: number;
   openingHours?: string;
@@ -924,9 +938,9 @@ export function AccountPage(props: {
   signedInName?: string;
   flash?: string;
 }) {
-  const name = props.contact.preferred_name || props.signedInName || "";
+  const name = props.contact.preferred_name || props.contact.first_name || props.signedInName || "";
   return (
-    <Layout title="My account" csrf={props.csrf} staff={false} app showStaff={props.staff} signedInName={name || props.signedInName} kicker="My account" flash={props.flash}>
+    <Layout title="Account" csrf={props.csrf} staff={false} app showStaff={props.staff} signedInName={name || "Account"} kicker="Account" flash={props.flash}>
       <h1>{name ? `Kia ora, ${name}` : "Kia ora"}</h1>
       <p class="muted call">
         {[props.contact.card_number, props.contact.category].filter(Boolean).join(" · ")}
@@ -970,8 +984,13 @@ export function AccountPage(props: {
       {props.phoneCirc ? (
         <>
           <p class="label">Borrow or return</p>
-          <p><a class="btn primary" href="/account/scan">Scan a barcode</a></p>
-          <form class="stack" method="post" action="/app/checkin">
+          <p class="phone-circ-actions">
+            <a class="btn primary" href="/account/scan?mode=borrow">Scan to borrow</a>
+            {" "}
+            <a class="btn secondary" href="/account/scan?mode=return">Scan to return</a>
+          </p>
+          <p><a href="#type-barcode">Type a barcode</a></p>
+          <form class="stack" method="post" action="/app/checkin" id="type-barcode">
             {csrfField(props.csrf)}
             <label class="field">Where are you returning it?
               <select class="medium" name="branch" required>
@@ -981,14 +1000,14 @@ export function AccountPage(props: {
               </select>
             </label>
             <label class="field">Barcode
-              <input class="short" name="barcode" required />
+              <input class="short" name="barcode" required enterkeyhint="go" autocapitalize="characters" />
             </label>
             <button class="btn secondary" type="submit">Return</button>
           </form>
           <form class="stack" method="post" action="/app/checkout">
             {csrfField(props.csrf)}
             <label class="field">Check out barcode
-              <input class="short" name="barcode" required />
+              <input class="short" name="barcode" required enterkeyhint="go" autocapitalize="characters" />
             </label>
             <button class="btn secondary" type="submit">Check out</button>
           </form>
@@ -1045,6 +1064,10 @@ export function AccountPage(props: {
         </label>
         <button class="btn secondary" type="submit">Turn on reminders</button>
       </form>
+      <form method="post" action="/auth/sign-out">
+        {csrfField(props.csrf)}
+        <button class="btn secondary" type="submit">Sign out</button>
+      </form>
       <script src="/pwa.js" />
     </Layout>
   );
@@ -1058,7 +1081,7 @@ export function AppHomePage(props: {
   loans: { id: number; title: string; due_at: string; barcode: string }[];
 }) {
   return (
-    <Layout title="App" csrf={props.csrf} app showStaff={props.staff} signedInName={props.signedInName} kicker="My account">
+    <Layout title="App" csrf={props.csrf} app showStaff={props.staff} signedInName={props.signedInName} kicker="App">
       {props.signedIn ? (
         <>
           <h1>Borrow with the app</h1>
@@ -1068,12 +1091,16 @@ export function AppHomePage(props: {
           {props.loans.length > 0 ? (
             <ul class="squares">
               {props.loans.map((loan) => (
-                <li><cite class="work">{loan.title}</cite> due {loan.due_at.slice(0, 10)}</li>
+                <li><cite class="work">{displayTitle(loan.title)}</cite> due {loan.due_at.slice(0, 10)}</li>
               ))}
             </ul>
           ) : (
             <p class="empty">Nothing on loan.</p>
           )}
+          <div data-a2hs data-a2hs-signed-in="1">
+            <p class="muted" data-a2hs-ios hidden>On iPhone or iPad, use Share, then Add to Home Screen.</p>
+            <p class="muted" data-a2hs-android hidden>Install the app from the browser menu.</p>
+          </div>
         </>
       ) : (
         <>
@@ -1081,9 +1108,6 @@ export function AppHomePage(props: {
           <p><a class="btn primary" href="/auth?next=/app">Sign in</a></p>
         </>
       )}
-      <div data-a2hs>
-        <p class="muted">On iPhone or iPad, use Share, then Add to Home Screen. On Android, install the app from the browser menu.</p>
-      </div>
       <script src="/pwa.js" />
       <script src="/a2hs.js" />
     </Layout>
@@ -1102,6 +1126,33 @@ export type DeskPatron = {
   onLoan?: number;
   overdue?: number;
 };
+
+export function PhoneCircToggle(props: { id: number; csrf: string; enabled: boolean; saved?: boolean }) {
+  return (
+    <form
+      class="phone-circ-toggle"
+      method="post"
+      action={`/staff/patrons/${props.id}/phone-circ`}
+      hx-post={`/staff/patrons/${props.id}/phone-circ`}
+      hx-target="closest .phone-circ-toggle"
+      hx-swap="outerHTML"
+    >
+      {csrfField(props.csrf)}
+      <label class="field inline-check">
+        <input
+          type="checkbox"
+          name="phone_circ_enabled"
+          value="1"
+          checked={props.enabled}
+          onchange="this.form.requestSubmit()"
+        />
+        May check out and return with own phone
+      </label>
+      <span class="muted" role="status">{props.saved ? "Saved" : props.enabled ? "On" : "Off"}</span>
+      <p class="field-hint">Even when phone circulation is open library-wide, you can switch this borrower off.</p>
+    </form>
+  );
+}
 
 export type DeskCheckoutRow = {
   title: string;
@@ -1159,40 +1210,43 @@ export function DeskCheckoutWorkspace(props: {
     <div id="desk" class="desk-workspace">
       {!props.patron ? (
         <>
+          <label class="field">Borrower <span class="required-note">Required</span>
+            <input
+              class="medium"
+              name="patron"
+              id="patron-lookup"
+              form="find-borrower"
+              required
+              autofocus
+              placeholder="Name, card, or email"
+              hx-get="/staff/patrons/suggest"
+              hx-trigger="input changed delay:250ms, search"
+              hx-target="#patron-results"
+              hx-swap="outerHTML"
+              hx-include="this"
+              autocomplete="off"
+              aria-controls="patron-results"
+              aria-autocomplete="list"
+            />
+          </label>
+          <PatronSuggestList rows={[]} csrf={props.csrf} />
           <form
+            id="find-borrower"
             class="inline-form"
             method="post"
             action="/staff/checkout"
             hx-post="/staff/checkout"
             hx-target="#desk"
             hx-swap="outerHTML"
+            hx-include="#patron-lookup"
           >
             {csrfField(props.csrf)}
-            <label class="field">Borrower <span class="required-note">Required</span>
-              <input
-                class="medium"
-                name="patron"
-                id="patron-lookup"
-                required
-                autofocus
-                placeholder="Name, card, or email"
-                hx-get="/staff/patrons/suggest"
-                hx-trigger="input changed delay:250ms, search"
-                hx-target="#patron-results"
-                hx-swap="outerHTML"
-                hx-include="this"
-                autocomplete="off"
-                aria-controls="patron-results"
-                aria-autocomplete="list"
-              />
-            </label>
             <button class="btn primary" type="submit">Find borrower</button>
           </form>
           {props.matchCount != null && props.matchCount > 1 ? (
             <p class="error" role="alert">{props.matchCount} borrowers match: choose one</p>
           ) : null}
           {props.error ? <div class="error" id="checkout-error" role="alert"><p>{props.error}</p></div> : null}
-          <PatronSuggestList rows={[]} csrf={props.csrf} />
         </>
       ) : (
         <>
@@ -1200,8 +1254,7 @@ export function DeskCheckoutWorkspace(props: {
             {props.patron.photo ? <img class="portrait" src={`/staff/patrons/${props.patron.id}/photo`} alt="" /> : null}
             <div>
               <h2>{props.patron.name}</h2>
-              <span class="call">{props.patron.card}</span>
-              <span class="muted">{props.patron.category}</span>
+              <p><span class="call">{props.patron.card}</span><span class="muted">{props.patron.category}</span></p>
               {props.patron.restrictedUntil ? (
                 <p class="status critical">Restricted until {props.patron.restrictedUntil.slice(0, 10)}{props.patron.restrictionNote ? `: ${props.patron.restrictionNote}` : ""}</p>
               ) : null}
@@ -1212,6 +1265,7 @@ export function DeskCheckoutWorkspace(props: {
               <p><a href="/staff/checkout">Change borrower</a></p>
             </div>
           </div>
+          <div class="desk-barcode-row">
           <form
             class="inline-form"
             method="post"
@@ -1235,6 +1289,8 @@ export function DeskCheckoutWorkspace(props: {
             {props.override ? <input type="hidden" name="override" value="1" /> : null}
             <button class="btn primary" type="submit">Lend</button>
           </form>
+          <button type="button" class="btn secondary desk-scan-open" data-desk-scan>Scan</button>
+          </div>
           {props.error ? (
             <div class="error" id="checkout-error" role="alert">
               <p>{props.error}</p>
@@ -1316,11 +1372,14 @@ export function DeskCheckinWorkspace(props: {
             ))}
           </select>
         </label>
-        <div class="inline-form">
-          <label class="field">Barcode <span class="required-note">Required</span>
-            <input class="short" name="barcode" required autofocus />
-          </label>
-          <button class="btn primary" type="submit">Return</button>
+        <div class="desk-barcode-row">
+          <div class="inline-form">
+            <label class="field">Barcode <span class="required-note">Required</span>
+              <input class="short" name="barcode" required autofocus />
+            </label>
+            <button class="btn primary" type="submit">Return</button>
+          </div>
+          <button type="button" class="btn secondary desk-scan-open" data-desk-scan>Scan</button>
         </div>
       </form>
       <ul id="checkin-live" class="desk-session" aria-live="polite">
