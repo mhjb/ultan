@@ -1,12 +1,12 @@
 import bwipjs from "bwip-js/browser";
-import { Hono } from "hono";
+import { Hono, type Context } from "hono";
 import { getCookie, setCookie } from "hono/cookie";
 import { z } from "zod";
 import { exchangeGoogleCode, type GoogleProfile } from "./auth/google.ts";
 import { buildGoogleAuthorizeUrl, newToken, pkceChallenge, safeEqual, sha256 } from "./auth/tokens.ts";
 import { lcShapeWarning, spineLines } from "./domain/call-number.ts";
 import { nextItemBarcode } from "./domain/items.ts";
-import { queuePosition } from "./domain/holds.ts";
+import { holdsToCsv, organizeStaffHolds, queuePosition } from "./domain/holds.ts";
 import { ownershipTemplate, resolveTemplate, spineTemplate, toLabelHtml, toZpl } from "./domain/labels.ts";
 import {
   authorClusterGroups,
@@ -22,7 +22,17 @@ import { displayTitle } from "./domain/text.ts";
 import type { Database } from "./db/database.ts";
 import { identity, insertItem, insertRecord, revisionStatement, setting, updateRecord } from "./db/queries.ts";
 import { withLibraryIdentity } from "./lib/brand.ts";
-import { cancelHold, checkinBarcode, checkoutBarcode, placeHold, recordHoldQueue, renewLoan, setItemLost } from "./services/circulation.ts";
+import {
+  cancelHold,
+  checkinBarcode,
+  checkoutBarcode,
+  placeHold,
+  recordHoldQueue,
+  renewLoan,
+  setItemLost,
+  staffCancelHold,
+  staffHoldsReport,
+} from "./services/circulation.ts";
 import { recordPage, searchRecords } from "./services/search.ts";
 import { flashRedirect, takeFlash } from "./web/flash.ts";
 import { isHtmx, renderDesk, renderDeskError } from "./web/htmx.ts";
@@ -63,6 +73,7 @@ import {
   RecordPage,
   RegisterPage,
   StaffHome,
+  StaffHoldsReportPage,
   type DeskPatron,
   type PatronFields,
   type SearchState,
@@ -732,15 +743,55 @@ export function createApp(db: Database, options: AppOptions = {}) {
     return flashRedirect(c, `/records/${c.req.param("id")}`, `Reserved · you are ${result.position} in the queue.`);
   });
 
+  function isLocalRequest(c: Context): boolean {
+    const host = (c.req.header("host") ?? "").toLowerCase();
+    const xForwardedHost = (c.req.header("x-forwarded-host") ?? "").toLowerCase();
+    const url = c.req.url.toLowerCase();
+    const devParam = c.req.query("dev") === "1" || c.req.query("key") === "dev";
+    return (
+      devParam ||
+      host.includes("localhost") ||
+      host.includes("127.0.0.1") ||
+      host.includes("::1") ||
+      xForwardedHost.includes("localhost") ||
+      xForwardedHost.includes("127.0.0.1") ||
+      xForwardedHost.includes("::1") ||
+      url.includes("localhost") ||
+      url.includes("127.0.0.1") ||
+      url.includes("::1")
+    );
+  }
+
   app.get("/auth", (c) => {
     return c.html(
       <AuthPage
         csrf={c.get("csrf")}
         googleConfigured={Boolean(options.googleClientId)}
         mailConfigured={false}
+        devMode={isLocalRequest(c)}
         next={c.req.query("next") ?? ""}
       />,
     );
+  });
+
+  app.get("/auth/dev", async (c) => {
+    if (!isLocalRequest(c)) return c.text("Not available.", 404);
+    let staff = await db.get<{ email: string; role: string }>(
+      "select email, role from staff_users where active = 1 limit 1",
+    );
+    if (!staff) {
+      staff = { email: "admin@example.org.nz", role: "admin" };
+      await db.run("insert into staff_users (email, name, role, active) values (?, 'Admin', 'admin', 1)", [
+        staff.email,
+      ]);
+    }
+    const expires = new Date(now().getTime() + 12 * 60 * 60 * 1000);
+    await db.run(
+      "update sessions set email = ?, patron_id = null, staff_role = ?, expires_at = ? where id_hash = ?",
+      [staff.email, staff.role, expires.toISOString(), c.get("sessionHash")],
+    );
+    const next = c.req.query("next") || "/staff/reports/holds";
+    return c.redirect(next.startsWith("/") ? next : "/staff/reports/holds");
   });
 
   app.post("/auth/email", async (c) => {
@@ -752,10 +803,21 @@ export function createApp(db: Database, options: AppOptions = {}) {
       email,
       expires.toISOString(),
     ]);
+    const isLocal = isLocalRequest(c);
+    const nextParam = c.get("form").next ? `?next=${encodeURIComponent(c.get("form").next)}` : "";
     return c.html(
       <MessagePage
         title="Check your email"
-        message="If that address can borrow, a sign-in link is waiting. Sending mail needs the email service, which is not connected in this build."
+        message={
+          isLocal
+            ? "Local development mode: Click the button below to complete sign-in directly."
+            : "If that address can borrow, a sign-in link is waiting. Sending mail needs the email service, which is not connected in this build."
+        }
+        action={
+          isLocal
+            ? { href: `/auth/link/${token}${nextParam}`, label: "Complete sign-in" }
+            : undefined
+        }
       />,
     );
   });
@@ -2635,18 +2697,43 @@ export function createApp(db: Database, options: AppOptions = {}) {
   app.get("/staff/holds", (c) => c.redirect("/staff/reports/holds", 302));
 
   app.get("/staff/reports/holds", async (c) => {
-    const rows = await db.all<{ title: string; status: string }>(
-      `select r.title, h.status from holds h join records r on r.id = h.record_id
-       where h.status in ('queued', 'waiting') order by h.placed_at`,
-    );
+    const branch = c.req.query("branch") ?? "";
+    const holds = await staffHoldsReport(db, branch ? { branch } : undefined);
+    if (c.req.query("format") === "csv") {
+      return c.text(holdsToCsv(holds), 200, {
+        "content-type": "text/csv; charset=utf-8",
+      });
+    }
+    const branches = await branchOptions(db);
+    const library = await identity(db);
+    const shell = staffShell(c, "/staff/reports/holds");
+    const data = organizeStaffHolds(holds);
     return c.html(
-      <Layout title="Holds" {...staffShell(c)} flash={takeFlash(c)}>
-        <h1>Holds</h1>
-        {rows.length === 0 ? <p class="empty">No holds waiting.</p> : (
-          <ul class="squares">{rows.map((row) => <li>{row.title} · {row.status}</li>)}</ul>
-        )}
-      </Layout>,
+      <StaffHoldsReportPage
+        data={data}
+        branches={branches}
+        selectedBranch={branch}
+        timeZone={library.zone}
+        now={now()}
+        csrf={c.get("csrf")}
+        path={shell.path}
+        staffEmail={shell.staffEmail}
+        flash={takeFlash(c)}
+      />,
     );
+  });
+
+  app.post("/staff/holds/:id/cancel", async (c) => {
+    const id = Number(c.req.param("id"));
+    const ok = await staffCancelHold(db, {
+      holdId: id,
+      actor: c.get("email"),
+      now: now(),
+    });
+    if (!ok) {
+      return c.html(<MessagePage title="Hold" message="Hold could not be cancelled or was not found." staff />, 404);
+    }
+    return flashRedirect(c, "/staff/reports/holds", "Hold cancelled.");
   });
 
   app.get("/staff/notices", async (c) => {

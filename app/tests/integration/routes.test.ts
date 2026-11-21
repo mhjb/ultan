@@ -465,6 +465,48 @@ describe("catalogue and lending", () => {
     expect(hold.headers.get("set-cookie") ?? "").toMatch(/flash=.*queue%20position/i);
     const audit = await app.request("http://example.org.nz/staff/audit", { headers: { cookie: staff.cookie } });
     expect(await audit.text()).toContain("hold");
+
+    // REP-1, BR-6, UX-98: staff holds report viewable with tables, filterable by branch, downloadable as CSV
+    const reportHtml = await (await app.request("http://example.org.nz/staff/reports/holds", { headers: { cookie: staff.cookie } })).text();
+    expect(reportHtml).toContain("Download CSV");
+    expect(reportHtml).toContain("To pull from stacks");
+    expect(reportHtml).toContain("Example title");
+
+    const reportCsv = await (await app.request("http://example.org.nz/staff/reports/holds?format=csv", { headers: { cookie: staff.cookie } })).text();
+    expect(reportCsv).toContain("hold_id,status,title");
+    expect(reportCsv).toContain("Example title");
+    expect(reportCsv).toContain("WEST");
+
+    const branchHtml = await (await app.request("http://example.org.nz/staff/reports/holds?branch=WEST", { headers: { cookie: staff.cookie } })).text();
+    expect(branchHtml).toContain("Example title");
+    const otherBranchHtml = await (await app.request("http://example.org.nz/staff/reports/holds?branch=NORTH", { headers: { cookie: staff.cookie } })).text();
+    expect(otherBranchHtml).toContain("No holds waiting.");
+
+    // CIRC-6, CIRC-9: staff cancels a hold with audit logging
+    const cancelRes = await app.request("http://example.org.nz/staff/holds/1/cancel", {
+      method: "POST",
+      headers: { cookie: staff.cookie, "content-type": "application/x-www-form-urlencoded" },
+      body: `csrf=${staff.csrf}`,
+      redirect: "manual",
+    });
+    expect(cancelRes.status).toBe(302);
+    expect(cancelRes.headers.get("set-cookie") ?? "").toMatch(/flash=.*Hold%20cancelled/i);
+
+    const auditAfter = await (await app.request("http://example.org.nz/staff/audit", { headers: { cookie: staff.cookie } })).text();
+    expect(auditAfter).toContain("hold-cancel");
+
+    const reportAfter = await (await app.request("http://example.org.nz/staff/reports/holds", { headers: { cookie: staff.cookie } })).text();
+    expect(reportAfter).toContain("No holds waiting.");
+  });
+
+  it("authenticates staff via /auth/dev on localhost", async () => {
+    const db = await database();
+    const app = createApp(db, { now: () => now });
+    const res = await app.request("http://localhost:8787/auth/dev", { redirect: "manual" });
+    expect(res.status).toBe(302);
+    expect(res.headers.get("location")).toBe("/staff/reports/holds");
+    const cookie = res.headers.get("set-cookie") ?? "";
+    expect(cookie).toContain("session=");
   });
 
   it("COPY-2 imports a record, CAT-5 assigns the next barcode, REP-2 lists what was not seen, and OPAC-2 filters by branch", async () => {

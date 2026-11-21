@@ -39,3 +39,112 @@ export function queuePosition(holds: HoldRow[], holdId: number): number | null {
   const index = queued.findIndex((hold) => hold.id === holdId);
   return index === -1 ? null : index + 1;
 }
+
+export type StaffHoldItem = {
+  holdId: number;
+  recordId: number;
+  patronId: number;
+  patronCard: string;
+  patronName: string;
+  patronPhone?: string;
+  patronEmail?: string;
+  title: string;
+  author: string;
+  status: HoldStatus;
+  pickupBranch: string;
+  placedAt: string;
+  waitingSince?: string | null;
+  expiresAt?: string | null;
+  priority: number;
+  itemId?: number | null;
+  barcode?: string;
+  callNumber?: string;
+  location?: string;
+  collection?: string;
+  queuePosition?: number | null;
+  totalInQueue?: number;
+  earliestDue?: string | null;
+  availableOnShelf: boolean;
+};
+
+export type StaffHoldsReportData = {
+  waiting: StaffHoldItem[];
+  toPull: StaffHoldItem[];
+  onLoan: StaffHoldItem[];
+  totalCount: number;
+};
+
+export function organizeStaffHolds(holds: StaffHoldItem[]): StaffHoldsReportData {
+  const waiting = holds
+    .filter((h) => h.status === "waiting")
+    .sort((a, b) => (a.patronName || "").localeCompare(b.patronName || "") || a.placedAt.localeCompare(b.placedAt));
+
+  const queued = holds.filter((h) => h.status === "queued");
+
+  const toPull = queued
+    .filter((h) => h.availableOnShelf)
+    .sort((a, b) => (a.callNumber || "").localeCompare(b.callNumber || "") || a.placedAt.localeCompare(b.placedAt));
+
+  const onLoan = queued
+    .filter((h) => !h.availableOnShelf)
+    .sort((a, b) => (a.earliestDue || "").localeCompare(b.earliestDue || "") || a.placedAt.localeCompare(b.placedAt));
+
+  return {
+    waiting,
+    toPull,
+    onLoan,
+    totalCount: holds.length,
+  };
+}
+
+export function holdsToCsv(holds: StaffHoldItem[]): string {
+  const headers = [
+    "hold_id",
+    "status",
+    "title",
+    "call_number",
+    "barcode",
+    "location",
+    "pickup_branch",
+    "patron_card",
+    "patron_name",
+    "placed_at",
+    "waiting_since",
+    "expires_at",
+    "queue_position",
+    "availability",
+  ];
+  const escapeCsv = (val: string | number | null | undefined) => {
+    if (val == null) return "";
+    const str = String(val);
+    if (str.includes(",") || str.includes('"') || str.includes("\n")) {
+      return `"${str.replace(/"/g, '""')}"`;
+    }
+    return str;
+  };
+  const rows = holds.map((h) => [
+    escapeCsv(h.holdId),
+    escapeCsv(h.status),
+    escapeCsv(h.title),
+    escapeCsv(h.callNumber ?? ""),
+    escapeCsv(h.barcode ?? ""),
+    escapeCsv(h.location ?? ""),
+    escapeCsv(h.pickupBranch),
+    escapeCsv(h.patronCard),
+    escapeCsv(h.patronName),
+    escapeCsv(h.placedAt),
+    escapeCsv(h.waitingSince ?? ""),
+    escapeCsv(h.expiresAt ?? ""),
+    escapeCsv(h.queuePosition ? `${h.queuePosition} of ${h.totalInQueue ?? h.queuePosition}` : ""),
+    escapeCsv(
+      h.status === "waiting"
+        ? "Waiting for pickup"
+        : h.availableOnShelf
+          ? "Available on shelf"
+          : h.earliestDue
+            ? `On loan (due ${h.earliestDue.slice(0, 10)})`
+            : "On loan",
+    ),
+  ]);
+  return [headers.join(","), ...rows.map((r) => r.join(","))].join("\n");
+}

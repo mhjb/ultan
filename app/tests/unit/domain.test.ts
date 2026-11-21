@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { holdsToCsv, organizeStaffHolds, type StaffHoldItem } from "../../src/domain/holds.ts";
 import { lcShapeWarning, lcSortKey, spineLines } from "../../src/domain/call-number.ts";
 import { apa7 } from "../../src/domain/citations.ts";
 import { calendarDate, dueInstant, shouldRunDailyJob } from "../../src/domain/clock.ts";
@@ -239,5 +240,78 @@ describe("notices, labels, brand", () => {
     withLibraryIdentity("Example Library", "Example", () => {
       expect(libraryName()).toBe("Example Library");
     });
+  });
+
+  it("REP-1 and CIRC-6 organizeStaffHolds separates waiting, pullable, and on-loan holds", () => {
+    const sampleHolds: StaffHoldItem[] = [
+      {
+        holdId: 1,
+        recordId: 10,
+        patronId: 1,
+        patronCard: "C1001",
+        patronName: "Smith, Jane",
+        title: "Waiting Title",
+        author: "Author A",
+        status: "waiting",
+        pickupBranch: "MAIN",
+        placedAt: "2026-11-01T10:00:00.000Z",
+        waitingSince: "2026-11-02T10:00:00.000Z",
+        expiresAt: "2026-11-09T10:00:00.000Z",
+        priority: 0,
+        itemId: 101,
+        barcode: "2026-0101",
+        callNumber: "BS2095 .H86 2017",
+        availableOnShelf: true,
+      },
+      {
+        holdId: 2,
+        recordId: 20,
+        patronId: 2,
+        patronCard: "C1002",
+        patronName: "Brown, Bob",
+        title: "Pullable Title",
+        author: "Author B",
+        status: "queued",
+        pickupBranch: "MAIN",
+        placedAt: "2026-11-03T10:00:00.000Z",
+        priority: 0,
+        itemId: 201,
+        barcode: "2026-0201",
+        callNumber: "BR115 .J8 S56",
+        availableOnShelf: true,
+      },
+      {
+        holdId: 3,
+        recordId: 30,
+        patronId: 3,
+        patronCard: "C1003",
+        patronName: "Taylor, Alice",
+        title: "On Loan Title",
+        author: "Author C",
+        status: "queued",
+        pickupBranch: "MAIN",
+        placedAt: "2026-11-04T10:00:00.000Z",
+        priority: 0,
+        callNumber: "BX4827 .T39",
+        earliestDue: "2026-11-20T23:59:59.000Z",
+        availableOnShelf: false,
+      },
+    ];
+
+    const result = organizeStaffHolds(sampleHolds);
+    expect(result.totalCount).toBe(3);
+    expect(result.waiting).toHaveLength(1);
+    expect(result.waiting[0]?.title).toBe("Waiting Title");
+    expect(result.toPull).toHaveLength(1);
+    expect(result.toPull[0]?.title).toBe("Pullable Title");
+    expect(result.onLoan).toHaveLength(1);
+    expect(result.onLoan[0]?.title).toBe("On Loan Title");
+
+    const csv = holdsToCsv(sampleHolds);
+    expect(csv).toContain("hold_id,status,title");
+    expect(csv).toContain("Waiting Title");
+    expect(csv).toContain("Pullable Title");
+    expect(csv).toContain("Available on shelf");
+    expect(csv).toContain("On loan (due 2026-11-20)");
   });
 });

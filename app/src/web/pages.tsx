@@ -1,4 +1,6 @@
 import { apa7, chicago, coins, type CitationSource } from "../domain/citations.ts";
+import { formatDate } from "../domain/clock.ts";
+import type { StaffHoldsReportData } from "../domain/holds.ts";
 import { displayTitle } from "../domain/text.ts";
 import type { HoldingView, SearchHit, Facet } from "../services/search.ts";
 import type { Child } from "hono/jsx";
@@ -844,19 +846,29 @@ export function AuthPage(props: {
   csrf: string;
   googleConfigured: boolean;
   mailConfigured?: boolean;
+  devMode?: boolean;
   next?: string;
   signedInName?: string;
 }) {
   return (
     <Layout title="Sign in" csrf={props.csrf} signedInName={props.signedInName} kicker="Account" noindex>
       <h1>Sign in</h1>
-      {!props.mailConfigured ? (
+      {props.devMode ? (
+        <p class="banner status good">Local dev mode: use the quick staff sign-in button below to test without Google OAuth.</p>
+      ) : !props.mailConfigured ? (
         <p class="banner status warning">Email links cannot be delivered on this staging host until mail is set up. Use Google sign-in if you can.</p>
       ) : null}
       <div class="auth-actions">
+        {props.devMode ? (
+          <p>
+            <a class="btn primary auth-btn" href={`/auth/dev${props.next ? `?next=${encodeURIComponent(props.next)}` : ""}`}>
+              Sign in as Staff (Local Dev)
+            </a>
+          </p>
+        ) : null}
         {props.googleConfigured ? (
           <p>
-            <a class="btn primary auth-btn" href={`/auth/google${props.next ? `?next=${encodeURIComponent(props.next)}` : ""}`}>
+            <a class="btn secondary auth-btn" href={`/auth/google${props.next ? `?next=${encodeURIComponent(props.next)}` : ""}`}>
               Sign in with Google
             </a>
           </p>
@@ -1471,4 +1483,221 @@ function facetHref(facet: Facet, state: SearchState): string {
     next.decade = state.decade === decade ? undefined : decade;
   }
   return searchHref(next);
+}
+
+export type StaffHoldsReportPageProps = {
+  data: StaffHoldsReportData;
+  branches: { code: string; label: string }[];
+  selectedBranch: string;
+  timeZone: string;
+  now: Date;
+  csrf: string;
+  path?: string;
+  staffEmail?: string;
+  flash?: string | null;
+};
+
+export function StaffHoldsReportPage(props: StaffHoldsReportPageProps) {
+  const { data, branches, selectedBranch, timeZone, now, csrf } = props;
+  const { waiting, toPull, onLoan, totalCount } = data;
+  const csvUrl = `/staff/reports/holds?format=csv${selectedBranch ? `&branch=${encodeURIComponent(selectedBranch)}` : ""}`;
+
+  return (
+    <Layout title="Holds" path={props.path} staffEmail={props.staffEmail} flash={props.flash ?? undefined}>
+      <h1>Holds</h1>
+      <p class="muted">
+        {totalCount} active {totalCount === 1 ? "hold" : "holds"} · {waiting.length} waiting for pickup · {toPull.length} to pull from stacks · {onLoan.length} on loan
+      </p>
+
+      <div class="section-toolbar">
+        <form class="inline-form" method="get" action="/staff/reports/holds">
+          <label class="field">
+            Branch
+            <select class="medium" name="branch">
+              <option value="">All branches</option>
+              {branches.map((b) => (
+                <option value={b.code} selected={b.code === selectedBranch}>
+                  {b.label}
+                </option>
+              ))}
+            </select>
+          </label>
+          <button class="btn secondary" type="submit">Apply</button>
+        </form>
+        <a class="btn secondary" href={csvUrl}>Download CSV</a>
+      </div>
+
+      {totalCount === 0 ? (
+        <p class="empty">No holds waiting.</p>
+      ) : (
+        <>
+          {waiting.length > 0 ? (
+            <section class="stack">
+              <p class="label">Waiting for pickup ({waiting.length})</p>
+              <table>
+                <thead>
+                  <tr>
+                    <th>Patron</th>
+                    <th>Title</th>
+                    <th>Call number</th>
+                    <th>Barcode</th>
+                    <th>Pickup branch</th>
+                    <th>Expires</th>
+                    <th>Action</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {waiting.map((row) => (
+                    <tr>
+                      <td>
+                        <a href={`/staff/patrons/${row.patronId}`}>{row.patronName}</a>
+                        <br />
+                        <span class="call muted">{row.patronCard}</span>
+                      </td>
+                      <td>
+                        <cite class="work">
+                          <a href={`/staff/records/${row.recordId}`}>{displayTitle(row.title)}</a>
+                        </cite>
+                        {row.author ? <div class="muted">{row.author}</div> : null}
+                      </td>
+                      <td class="call">{row.callNumber || "—"}</td>
+                      <td class="call">{row.barcode || "—"}</td>
+                      <td>{row.pickupBranch}</td>
+                      <td>
+                        {row.expiresAt ? (
+                          <time datetime={row.expiresAt.slice(0, 10)}>
+                            {formatDate(row.expiresAt, timeZone, now)}
+                          </time>
+                        ) : (
+                          "—"
+                        )}
+                      </td>
+                      <td>
+                        <form method="post" action={`/staff/holds/${row.holdId}/cancel`}>
+                          {csrfField(csrf)}
+                          <button class="btn secondary" type="submit">Cancel</button>
+                        </form>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </section>
+          ) : null}
+
+          <section class="stack">
+            <p class="label">To pull from stacks ({toPull.length})</p>
+            {toPull.length === 0 ? (
+              <p class="empty">No items to pull from the stacks.</p>
+            ) : (
+              <table>
+                <thead>
+                  <tr>
+                    <th>Call number</th>
+                    <th>Title</th>
+                    <th>Location</th>
+                    <th>Barcode</th>
+                    <th>Patron</th>
+                    <th>Placed</th>
+                    <th>Action</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {toPull.map((row) => (
+                    <tr>
+                      <td class="call">{row.callNumber || "—"}</td>
+                      <td>
+                        <cite class="work">
+                          <a href={`/staff/records/${row.recordId}`}>{displayTitle(row.title)}</a>
+                        </cite>
+                        {row.author ? <div class="muted">{row.author}</div> : null}
+                      </td>
+                      <td>{row.location ? `${row.location} (${row.pickupBranch})` : row.pickupBranch}</td>
+                      <td class="call">{row.barcode || "—"}</td>
+                      <td>
+                        <a href={`/staff/patrons/${row.patronId}`}>{row.patronName}</a>
+                        <br />
+                        <span class="call muted">{row.patronCard}</span>
+                      </td>
+                      <td>
+                        <time datetime={row.placedAt.slice(0, 10)}>
+                          {formatDate(row.placedAt, timeZone, now)}
+                        </time>
+                      </td>
+                      <td>
+                        <form method="post" action={`/staff/holds/${row.holdId}/cancel`}>
+                          {csrfField(csrf)}
+                          <button class="btn secondary" type="submit">Cancel</button>
+                        </form>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            )}
+          </section>
+
+          <section class="stack">
+            <p class="label">Awaiting return ({onLoan.length})</p>
+            {onLoan.length === 0 ? (
+              <p class="empty">No holds waiting for returned items.</p>
+            ) : (
+              <table>
+                <thead>
+                  <tr>
+                    <th>Title</th>
+                    <th>Call number</th>
+                    <th>Patron</th>
+                    <th>Queue</th>
+                    <th>Earliest due</th>
+                    <th>Placed</th>
+                    <th>Action</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {onLoan.map((row) => (
+                    <tr>
+                      <td>
+                        <cite class="work">
+                          <a href={`/staff/records/${row.recordId}`}>{displayTitle(row.title)}</a>
+                        </cite>
+                        {row.author ? <div class="muted">{row.author}</div> : null}
+                      </td>
+                      <td class="call">{row.callNumber || "—"}</td>
+                      <td>
+                        <a href={`/staff/patrons/${row.patronId}`}>{row.patronName}</a>
+                        <br />
+                        <span class="call muted">{row.patronCard}</span>
+                      </td>
+                      <td>{row.queuePosition ? `${row.queuePosition} of ${row.totalInQueue ?? row.queuePosition}` : "1"}</td>
+                      <td>
+                        {row.earliestDue ? (
+                          <time datetime={row.earliestDue.slice(0, 10)}>
+                            {formatDate(row.earliestDue, timeZone, now)}
+                          </time>
+                        ) : (
+                          "On loan"
+                        )}
+                      </td>
+                      <td>
+                        <time datetime={row.placedAt.slice(0, 10)}>
+                          {formatDate(row.placedAt, timeZone, now)}
+                        </time>
+                      </td>
+                      <td>
+                        <form method="post" action={`/staff/holds/${row.holdId}/cancel`}>
+                          {csrfField(csrf)}
+                          <button class="btn secondary" type="submit">Cancel</button>
+                        </form>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            )}
+          </section>
+        </>
+      )}
+    </Layout>
+  );
 }

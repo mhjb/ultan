@@ -10,7 +10,7 @@ import {
   type PatronFlags,
 } from "../domain/circulation.ts";
 import { referenceOverrideOk } from "../domain/finish.ts";
-import { canPlaceHold, nextQueuedHold, queuePosition, type HoldRow } from "../domain/holds.ts";
+import { canPlaceHold, nextQueuedHold, queuePosition, type HoldRow, type HoldStatus, type StaffHoldItem } from "../domain/holds.ts";
 import type { Database, Statement } from "../db/database.ts";
 import { identity } from "../db/queries.ts";
 
@@ -377,6 +377,240 @@ export async function cancelHold(
     audit(input.now, "patron", input.actor, "hold-cancel", null, input.patronId, { holdId: hold.id }),
   ]);
   return true;
+}
+
+export async function staffCancelHold(
+  db: Database,
+  input: { holdId: number; actor: string; now: Date },
+): Promise<boolean> {
+  const hold = await db.get<{ id: number; patron_id: number; record_id: number }>(
+    "select id, patron_id, record_id from holds where id = ? and status in ('queued', 'waiting')",
+    [input.holdId],
+  );
+  if (!hold) return false;
+  await db.batch([
+    { sql: "update holds set status = 'cancelled' where id = ?", params: [hold.id] },
+    audit(input.now, "staff", input.actor, "hold-cancel", null, hold.patron_id, {
+      holdId: hold.id,
+      recordId: hold.record_id,
+    }),
+  ]);
+  return true;
+}
+
+export async function staffHoldsReport(
+  db: Database,
+  options?: { branch?: string },
+): Promise<StaffHoldItem[]> {
+  const branchFilter = options?.branch ? " and h.pickup_branch = ?" : "";
+  const params = options?.branch ? [options.branch] : [];
+
+  const rawHolds = await db.all<{
+    hold_id: number;
+    record_id: number;
+    item_id: number | null;
+    patron_id: number;
+    pickup_branch: string;
+    placed_at: string;
+    status: HoldStatus;
+    waiting_since: string | null;
+    expires_at: string | null;
+    priority: number;
+    title: string;
+    author: string;
+    patron_card: string;
+    patron_first_name: string;
+    patron_surname: string;
+    patron_phone: string;
+    patron_email: string;
+  }>(
+    `select
+       h.id as hold_id,
+       h.record_id,
+       h.item_id,
+       h.patron_id,
+       h.pickup_branch,
+       h.placed_at,
+       h.status,
+       h.waiting_since,
+       h.expires_at,
+       h.priority,
+       r.title,
+       r.author,
+       p.card_number as patron_card,
+       p.first_name as patron_first_name,
+       p.surname as patron_surname,
+       p.phone as patron_phone,
+       p.email as patron_email
+     from holds h
+     join records r on r.id = h.record_id
+     join patrons p on p.id = h.patron_id
+     where h.status in ('queued', 'waiting')${branchFilter}
+     order by h.placed_at`,
+    params,
+  );
+
+  if (rawHolds.length === 0) return [];
+
+  const recordIds = Array.from(new Set(rawHolds.map((h) => h.record_id)));
+
+  const recordItems = await db.all<{
+    id: number;
+    record_id: number;
+    barcode: string;
+    call_number: string;
+    location: string;
+    collection: string;
+    home_branch: string;
+    current_branch: string;
+    not_for_loan: number;
+    lost: number;
+    withdrawn: number;
+  }>(
+    `select id, record_id, barcode, call_number, location, collection, home_branch, current_branch, not_for_loan, lost, withdrawn
+     from items where record_id in (${recordIds.map(() => "?").join(",")})`,
+    recordIds,
+  );
+
+  const allItemIds = recordItems.map((i) => i.id);
+
+  const openLoans =
+    allItemIds.length > 0
+      ? await db.all<{ item_id: number; due_at: string }>(
+          `select item_id, due_at from loans where item_id in (${allItemIds.map(() => "?").join(",")}) and returned_at is null`,
+          allItemIds,
+        )
+      : [];
+
+  const openLoanMap = new Map<number, string>();
+  for (const loan of openLoans) {
+    openLoanMap.set(loan.item_id, loan.due_at);
+  }
+
+  const waitingHolds =
+    allItemIds.length > 0
+      ? await db.all<{ id: number; item_id: number }>(
+          `select id, item_id from holds where item_id in (${allItemIds.map(() => "?").join(",")}) and status = 'waiting'`,
+          allItemIds,
+        )
+      : [];
+
+  const waitingItemMap = new Map<number, number>();
+  for (const wh of waitingHolds) {
+    waitingItemMap.set(wh.item_id, wh.id);
+  }
+
+  const itemsByRecord = new Map<number, typeof recordItems>();
+  for (const item of recordItems) {
+    const list = itemsByRecord.get(item.record_id) ?? [];
+    list.push(item);
+    itemsByRecord.set(item.record_id, list);
+  }
+
+  const queuedByRecord = new Map<number, typeof rawHolds>();
+  for (const h of rawHolds) {
+    if (h.status === "queued") {
+      const list = queuedByRecord.get(h.record_id) ?? [];
+      list.push(h);
+      queuedByRecord.set(h.record_id, list);
+    }
+  }
+
+  const assignedAvailableItems = new Set<number>();
+  const results: StaffHoldItem[] = [];
+
+  for (const h of rawHolds) {
+    const patronName =
+      `${h.patron_surname}, ${h.patron_first_name}`.replace(/^,\s*|,\s*$/g, "").trim() || h.patron_card;
+    const recItems = itemsByRecord.get(h.record_id) ?? [];
+
+    if (h.status === "waiting") {
+      const item = recItems.find((i) => i.id === h.item_id);
+      results.push({
+        holdId: h.hold_id,
+        recordId: h.record_id,
+        patronId: h.patron_id,
+        patronCard: h.patron_card,
+        patronName,
+        patronPhone: h.patron_phone || undefined,
+        patronEmail: h.patron_email || undefined,
+        title: h.title,
+        author: h.author,
+        status: h.status,
+        pickupBranch: h.pickup_branch,
+        placedAt: h.placed_at,
+        waitingSince: h.waiting_since,
+        expiresAt: h.expires_at,
+        priority: h.priority,
+        itemId: h.item_id,
+        barcode: item?.barcode,
+        callNumber: item?.call_number,
+        location: item?.location,
+        collection: item?.collection,
+        availableOnShelf: true,
+      });
+      continue;
+    }
+
+    const queuedList = queuedByRecord.get(h.record_id) ?? [];
+    queuedList.sort(
+      (a, b) => a.placed_at.localeCompare(b.placed_at) || a.priority - b.priority || a.hold_id - b.hold_id,
+    );
+    const pos = queuedList.findIndex((q) => q.hold_id === h.hold_id) + 1;
+
+    const borrowableItems = recItems.filter(
+      (i) => i.not_for_loan === 0 && i.lost === 0 && i.withdrawn === 0,
+    );
+
+    const availableItem = borrowableItems.find(
+      (i) => !openLoanMap.has(i.id) && !waitingItemMap.has(i.id) && !assignedAvailableItems.has(i.id),
+    );
+
+    let earliestDue: string | null = null;
+    if (!availableItem) {
+      const dues = borrowableItems
+        .map((i) => openLoanMap.get(i.id))
+        .filter((d): d is string => d != null)
+        .sort();
+      if (dues.length > 0) {
+        earliestDue = dues[0];
+      }
+    } else {
+      assignedAvailableItems.add(availableItem.id);
+    }
+
+    const callNumber = availableItem?.call_number || recItems[0]?.call_number || "";
+    const barcode = availableItem?.barcode || "";
+    const location = availableItem?.location || recItems[0]?.location || "";
+    const collection = availableItem?.collection || recItems[0]?.collection || "";
+
+    results.push({
+      holdId: h.hold_id,
+      recordId: h.record_id,
+      patronId: h.patron_id,
+      patronCard: h.patron_card,
+      patronName,
+      patronPhone: h.patron_phone || undefined,
+      patronEmail: h.patron_email || undefined,
+      title: h.title,
+      author: h.author,
+      status: h.status,
+      pickupBranch: h.pickup_branch,
+      placedAt: h.placed_at,
+      priority: h.priority,
+      itemId: availableItem?.id ?? null,
+      barcode,
+      callNumber,
+      location,
+      collection,
+      queuePosition: pos > 0 ? pos : null,
+      totalInQueue: queuedList.length,
+      earliestDue,
+      availableOnShelf: Boolean(availableItem),
+    });
+  }
+
+  return results;
 }
 
 export async function setItemLost(
