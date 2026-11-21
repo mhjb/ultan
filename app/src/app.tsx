@@ -1064,13 +1064,13 @@ export function createApp(db: Database, options: AppOptions = {}) {
       if (exact) return c.redirect(`/staff/patrons/${exact.id}`);
     }
     const like = `%${query.toLowerCase()}%`;
-    const patrons = await db.all<{ id: number; card_number: string; surname: string; first_name: string; email: string; category: string; photo_key: string | null }>(
+    const patrons = await db.all<{ id: number; card_number: string; surname: string; first_name: string; preferred_name: string; email: string; category: string; photo_key: string | null }>(
       query
-        ? `select id, card_number, surname, first_name, email, category, photo_key from patrons
+        ? `select id, card_number, surname, first_name, preferred_name, email, category, photo_key from patrons
            where anonymised_at is null and (lower(surname) like ? or lower(first_name) like ? or lower(preferred_name) like ? or lower(email) like ? or card_number = ?)
-           order by surname, first_name limit 50`
-        : `select id, card_number, surname, first_name, email, category, photo_key from patrons
-           where anonymised_at is null ${status ? "and status = 'pending'" : ""} order by surname, first_name limit 50`,
+           order by lower(surname), lower(first_name), id limit 50`
+        : `select id, card_number, surname, first_name, preferred_name, email, category, photo_key from patrons
+           where anonymised_at is null ${status ? "and status = 'pending'" : ""} order by lower(surname), lower(first_name), id limit 50`,
       query ? [like, like, like, like, query] : [],
     );
     const shell = staffShell(c, "/staff/patrons");
@@ -1176,6 +1176,17 @@ export function createApp(db: Database, options: AppOptions = {}) {
     const loans = await patronLoans(db, patron.id);
     const open = loans.some((loan) => loan.returned_at == null);
     const shell = staffShell(c, "/staff/patrons");
+    let staffAccess;
+    if (c.get("staffRole") === "admin") {
+      const { branchOptions } = await import("./services/lookups.ts");
+      const account = patron.email
+        ? (await db.get<{ role: string; branch_code: string | null; active: number }>(
+            "select role, branch_code, active from staff_users where email = ?",
+            [patron.email.toLowerCase()],
+          )) ?? null
+        : null;
+      staffAccess = { account, branches: await branchOptions(db) };
+    }
     return c.html(
       <PatronEditPage
         patron={patron}
@@ -1185,6 +1196,8 @@ export function createApp(db: Database, options: AppOptions = {}) {
         canAnonymise={!open && patron.anonymised_at == null}
         path={shell.path}
         staffEmail={shell.staffEmail}
+        staffAccess={staffAccess}
+        flash={takeFlash(c)}
       />,
     );
   });

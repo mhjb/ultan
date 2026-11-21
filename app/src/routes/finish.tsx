@@ -923,15 +923,51 @@ export function registerFinish(
   });
 
   app.get("/staff/users", async (c) => {
-    const rows = await db.all<{ email: string; role: string; branch_code: string | null; active: number }>(
-      "select email, role, branch_code, active from staff_users order by email",
+    const rows = await db.all<{ email: string; role: string; branch_code: string | null; active: number; branch_name: string | null; patron_name: string | null }>(
+      `select s.email, s.role, s.branch_code, s.active, b.name as branch_name,
+              (select coalesce(nullif(p.preferred_name, ''), p.first_name) || ' ' || p.surname
+                 from patrons p where lower(p.email) = s.email and p.anonymised_at is null limit 1) as patron_name
+         from staff_users s left join branches b on b.code = s.branch_code
+        order by s.active desc, s.email`,
     );
+    const isAdmin = c.get("staffRole") === "admin";
+    const me = c.get("email");
     const devices = await db.all<{ id: number; name: string; revoked_at: string | null }>("select id, name, revoked_at from kiosk_devices order by id");
     const { branchOptions } = await import("../services/lookups.ts");
     const branches = await branchOptions(db);
     return c.html(
-      <Layout title="Staff and kiosks" {...staffShell(c, "/staff/users")}>
+      <Layout title="Staff and kiosks" {...staffShell(c, "/staff/users")} flash={takeFlash(c)}>
         <h1>Staff accounts</h1>
+        {rows.length === 0 ? <p class="empty">No staff accounts yet.</p> : (
+          <table class="staff-accounts">
+            <thead><tr><th>Email</th><th>Borrower record</th><th>Role</th><th>Branch</th><th>Status</th>{isAdmin ? <th><span class="visually-hidden">Actions</span></th> : null}</tr></thead>
+            <tbody>
+              {rows.map((row) => (
+                <tr>
+                  <td>{row.email}{row.email === me ? <span class="muted"> (you)</span> : null}</td>
+                  <td>{row.patron_name ?? <span class="muted">None</span>}</td>
+                  <td>{row.role === "admin" ? "Admin" : "Staff"}</td>
+                  <td>{row.branch_code ? (row.branch_name ?? row.branch_code) : "All branches"}</td>
+                  <td>{row.active ? "Active" : "Inactive"}</td>
+                  {isAdmin ? (
+                    <td>
+                      {row.email === me ? null : (
+                        <form class="inline-form" method="post" action={`/staff/users/${encodeURIComponent(row.email)}/active`}>
+                          {csrfField(c.get("csrf"))}
+                          <input type="hidden" name="active" value={row.active ? "0" : "1"} />
+                          <button class={row.active ? "btn danger" : "btn"} type="submit">{row.active ? "Deactivate" : "Reactivate"}</button>
+                        </form>
+                      )}
+                    </td>
+                  ) : null}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
+        {isAdmin ? <>
+        <p class="label">Add a staff member</p>
+        <p class="muted">No email is sent. Tell them to sign in with Google using this address. Saving an existing address updates its role and branch.</p>
         <form class="stack" method="post" action="/staff/users">
           {csrfField(c.get("csrf"))}
           <label class="field">Email <span class="required-note">Required</span>
@@ -949,11 +985,9 @@ export function registerFinish(
               {branches.map((option) => <option value={option.code}>{option.label}</option>)}
             </select>
           </label>
-          <button class="btn primary" type="submit">Save</button>
+          <button class="btn primary" type="submit">Add staff member</button>
         </form>
-        {rows.length === 0 ? <p class="empty">No staff accounts yet.</p> : (
-          <ul class="squares">{rows.map((row) => <li>{row.email} {row.role} {row.branch_code ?? "all branches"} {row.active ? "" : "(inactive)"}</li>)}</ul>
-        )}
+        </> : null}
         <p class="label">Kiosks</p>
         <form class="stack" method="post" action="/staff/kiosks">
           {csrfField(c.get("csrf"))}
@@ -996,7 +1030,21 @@ export function registerFinish(
        on conflict(email) do update set role = excluded.role, branch_code = excluded.branch_code, active = 1`,
       [email, role, branch || null],
     );
-    return c.redirect("/staff/users");
+    const next = c.get("form").next ?? "";
+    const back = /^\/staff\/patrons\/\d+$/.test(next) ? next : "/staff/users";
+    return flashRedirect(c, back, `Saved staff access for ${email}. No email was sent: ask them to sign in with Google using that address.`);
+  });
+
+  app.post("/staff/users/:email/active", async (c) => {
+    if (c.get("staffRole") !== "admin") return c.html(<ErrorPage title="Staff" message="An admin has to do that." staff action={{ href: "/staff", label: "Staff home" }} />, 403);
+    const email = z.string().email().parse(c.req.param("email")).toLowerCase();
+    const active = z.enum(["0", "1"]).parse(c.get("form").active) === "1" ? 1 : 0;
+    if (email === c.get("email")) return c.html(<ErrorPage title="Staff" message="You cannot deactivate your own account." staff action={{ href: "/staff/users", label: "Back" }} />, 400);
+    const statements = [{ sql: "update staff_users set active = ? where email = ?", params: [active, email] }];
+    // Signed-in sessions keep their role until expiry, so end staff access now.
+    if (!active) statements.push({ sql: "update sessions set staff_role = null where email = ?", params: [email] });
+    await db.batch(statements);
+    return flashRedirect(c, "/staff/users", active ? `Reactivated ${email}.` : `Deactivated ${email}.`);
   });
 
   app.post("/staff/kiosks", async (c) => {

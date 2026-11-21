@@ -398,4 +398,71 @@ describe("the rest of the catalogue", () => {
     const koha = await app.request("http://example.org.nz/staff/koha", { headers: { cookie: staff.cookie } });
     expect(await koha.text()).toContain("not confirmed");
   });
+  it("ADM-2 lists staff accounts and deactivates one, ending its staff session", async () => {
+    const db = await database();
+    const admin = await session(db, { token: "admin-token", email: "admin@example.org.nz", role: "admin" });
+    await session(db, { token: "ada-token", email: "ada@example.org.nz", role: "staff" });
+    await db.run("insert into staff_users (email, name, role, active) values ('admin@example.org.nz', '', 'admin', 1), ('ada@example.org.nz', '', 'staff', 1)");
+    const app = createApp(db, { now: () => now });
+    const page = await (await app.request("http://example.org.nz/staff/users", { headers: { cookie: admin.cookie } })).text();
+    expect(page).toContain("ada@example.org.nz");
+    expect(page).toContain("Add a staff member");
+    expect(page).toContain("Deactivate");
+    const off = await app.request("http://example.org.nz/staff/users/ada%40example.org.nz/active", {
+      method: "POST",
+      headers: { cookie: admin.cookie, "content-type": "application/x-www-form-urlencoded" },
+      body: `csrf=${admin.csrf}&active=0`,
+      redirect: "manual",
+    });
+    expect(off.status).toBe(302);
+    expect(await db.get("select active from staff_users where email = 'ada@example.org.nz'")).toEqual({ active: 0 });
+    expect(await db.get("select staff_role from sessions where email = 'ada@example.org.nz'")).toEqual({ staff_role: null });
+    const self = await app.request("http://example.org.nz/staff/users/admin%40example.org.nz/active", {
+      method: "POST",
+      headers: { cookie: admin.cookie, "content-type": "application/x-www-form-urlencoded" },
+      body: `csrf=${admin.csrf}&active=0`,
+    });
+    expect(self.status).toBe(400);
+  });
+  it("ADM-2 makes a borrower staff from the borrower page", async () => {
+    const db = await database();
+    const admin = await session(db, { token: "admin-token", email: "admin@example.org.nz", role: "admin" });
+    const desk = await session(db, { token: "desk-token", email: "desk@example.org.nz", role: "staff" });
+    const { lastId } = await db.run("insert into patrons (card_number, surname, first_name, category, email, status) values ('9001', 'Lovelace', 'Ada', 'PT', 'Ada@Example.org.nz', 'active')");
+    const app = createApp(db, { now: () => now });
+    expect(await (await app.request(`http://example.org.nz/staff/patrons/${lastId}`, { headers: { cookie: desk.cookie } })).text()).not.toContain("Make staff");
+    expect(await (await app.request(`http://example.org.nz/staff/patrons/${lastId}`, { headers: { cookie: admin.cookie } })).text()).toContain("Make staff");
+    const made = await app.request("http://example.org.nz/staff/users", {
+      method: "POST",
+      headers: { cookie: admin.cookie, "content-type": "application/x-www-form-urlencoded" },
+      body: `csrf=${admin.csrf}&email=ada%40example.org.nz&role=staff&branch=&next=%2Fstaff%2Fpatrons%2F${lastId}`,
+      redirect: "manual",
+    });
+    expect(made.headers.get("location")).toBe(`/staff/patrons/${lastId}`);
+    const page = await (await app.request(`http://example.org.nz/staff/patrons/${lastId}`, { headers: { cookie: admin.cookie } })).text();
+    expect(page).toContain("Update staff access");
+    const away = await app.request("http://example.org.nz/staff/users", {
+      method: "POST",
+      headers: { cookie: admin.cookie, "content-type": "application/x-www-form-urlencoded" },
+      body: `csrf=${admin.csrf}&email=ada%40example.org.nz&role=staff&next=https%3A%2F%2Fevil.example`,
+      redirect: "manual",
+    });
+    expect(away.headers.get("location")).toBe("/staff/users");
+  });
+  it("PAT-1 lists borrowers by surname then first name, shown first name first", async () => {
+    const db = await database();
+    const desk = await session(db, { token: "desk-token", email: "desk@example.org.nz", role: "staff" });
+    await db.run(`insert into patrons (card_number, surname, first_name, preferred_name, category, email, status) values
+      ('9001', 'turing', 'Alan', '', 'PT', 'a@example.org.nz', 'active'),
+      ('9002', 'Lovelace', 'Augusta', 'Ada', 'PT', 'b@example.org.nz', 'active'),
+      ('9003', 'Lovelace', 'Byron', '', 'PT', 'c@example.org.nz', 'active')`);
+    const app = createApp(db, { now: () => now });
+    const page = await (await app.request("http://example.org.nz/staff/patrons", { headers: { cookie: desk.cookie } })).text();
+    const ada = page.indexOf("Ada Lovelace");
+    const byron = page.indexOf("Byron Lovelace");
+    const alan = page.indexOf("Alan turing");
+    expect(ada).toBeGreaterThan(-1);
+    expect(ada).toBeLessThan(byron);
+    expect(byron).toBeLessThan(alan);
+  });
 });

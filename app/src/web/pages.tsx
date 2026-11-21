@@ -686,7 +686,7 @@ function patronFields(patron: PatronFields, categories: { code: string; label: s
 
 export function PatronListPage(props: {
   query: string;
-  patrons: { id: number; card_number: string; surname: string; first_name: string; email: string; category: string; photo_key?: string | null }[];
+  patrons: { id: number; card_number: string; surname: string; first_name: string; preferred_name?: string; email: string; category: string; photo_key?: string | null }[];
   path?: string;
   csrf?: string;
   staffEmail?: string;
@@ -704,7 +704,7 @@ export function PatronListPage(props: {
         {props.patrons.map((patron) => (
           <li class={patron.photo_key ? "with-photo" : undefined}>
             {patron.photo_key ? <img class="portrait" src={`/staff/patrons/${patron.id}/photo`} alt="" /> : null}
-            <a href={`/staff/patrons/${patron.id}`}>{[patron.surname, patron.first_name].filter(Boolean).join(", ") || patron.email || "Borrower"}</a>
+            <a href={`/staff/patrons/${patron.id}`}>{[patron.preferred_name || patron.first_name, patron.surname].filter(Boolean).join(" ") || patron.email || "Borrower"}</a>
             <span class="call">{patron.card_number}</span>
           </li>
         ))}
@@ -722,13 +722,16 @@ export function PatronEditPage(props: {
   canAnonymise: boolean;
   path?: string;
   staffEmail?: string;
+  /** Present only for admins: the borrower's staff account, if any, and branch choices. */
+  flash?: string;
+  staffAccess?: { account: { role: string; branch_code: string | null; active: number } | null; branches: { code: string; label: string }[] };
 }) {
   const action = props.patron.id == null ? "/staff/patrons" : `/staff/patrons/${props.patron.id}`;
   const name = props.patron.preferred_name || [props.patron.first_name, props.patron.surname].filter(Boolean).join(" ") || "Borrower";
   const categoryLabel = props.categories.find((row) => row.code === props.patron.category)?.label ?? props.patron.category;
   const isNew = props.patron.id == null;
   return (
-    <Layout title="Borrower" staff csrf={props.csrf} path={props.path ?? "/staff/patrons"} staffEmail={props.staffEmail}>
+    <Layout title="Borrower" staff csrf={props.csrf} path={props.path ?? "/staff/patrons"} staffEmail={props.staffEmail} flash={props.flash}>
       <div class="borrower-header">
         <div>
           <h1>{isNew ? "New borrower" : name}</h1>
@@ -784,6 +787,9 @@ export function PatronEditPage(props: {
         ) : null}
         <button class="btn primary" type="submit">Save</button>
       </form>
+      {props.patron.id != null && props.staffAccess ? (
+        <StaffAccessSection patronId={props.patron.id} email={props.patron.email} csrf={props.csrf} {...props.staffAccess} />
+      ) : null}
       {props.patron.id != null ? (
         <div class="danger-zone">
           <p class="label">Danger zone</p>
@@ -800,6 +806,54 @@ export function PatronEditPage(props: {
         </div>
       ) : null}
     </Layout>
+  );
+}
+
+function StaffAccessSection(props: {
+  patronId: number;
+  email: string;
+  csrf: string;
+  account: { role: string; branch_code: string | null; active: number } | null;
+  branches: { code: string; label: string }[];
+}) {
+  const account = props.account;
+  const branchLabel = (code: string | null) => (code ? (props.branches.find((b) => b.code === code)?.label ?? code) : "All branches");
+  return (
+    <section class="staff-access">
+      <p class="label">Staff access</p>
+      {!props.email ? (
+        <p class="muted">Add an email address before giving this borrower staff access.</p>
+      ) : (
+        <>
+          {account && account.active ? (
+            <p>Signs in as {account.role === "admin" ? "an admin" : "staff"} ({branchLabel(account.branch_code)}) with {props.email}. <a href="/staff/users">Staff accounts</a></p>
+          ) : (
+            <p class="muted">
+              {account ? "Staff account inactive. " : "Not staff. "}
+              No email is sent: after saving, ask them to sign in with Google using {props.email}.
+            </p>
+          )}
+          <form class="inline-form" method="post" action="/staff/users">
+            {csrfField(props.csrf)}
+            <input type="hidden" name="email" value={props.email} />
+            <input type="hidden" name="next" value={`/staff/patrons/${props.patronId}`} />
+            <label class="field">Role
+              <select name="role">
+                <option value="staff" selected={account?.role !== "admin"}>Staff</option>
+                <option value="admin" selected={account?.role === "admin"}>Admin</option>
+              </select>
+            </label>
+            <label class="field">Branch limit
+              <select name="branch">
+                <option value="">All branches</option>
+                {props.branches.map((b) => <option value={b.code} selected={account?.branch_code === b.code}>{b.label}</option>)}
+              </select>
+            </label>
+            <button class="btn primary" type="submit">{account && account.active ? "Update staff access" : "Make staff"}</button>
+          </form>
+        </>
+      )}
+    </section>
   );
 }
 
