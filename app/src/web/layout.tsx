@@ -140,7 +140,9 @@ export function Layout(props: {
         )}
         <footer class="site-foot">
           <div class="wrap">
-            <p class="version">{appVersionLabel()}</p>
+            <p class="version">
+              <a href="/privacy">Privacy</a> · {appVersionLabel()}
+            </p>
           </div>
         </footer>
       </body>

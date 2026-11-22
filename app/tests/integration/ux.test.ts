@@ -543,6 +543,26 @@ describe("UI review behaviours", () => {
     expect(isLikelyBot("Mozilla/5.0 (Macintosh) AppleWebKit/605.1.15 Safari/605.1.15", true)).toBe(false);
   });
 
+  it("PRIV-1 serves a public privacy page that follows settings and is linked from every page", async () => {
+    const db = await database();
+    await catalogue(db);
+    const app = createApp(db, { now: () => now });
+    const page = await app.request("http://example.org.nz/privacy");
+    expect(page.status).toBe(200);
+    const html = await page.text();
+    expect(html).toContain("Privacy Act 2020");
+    expect(html).toContain("until you ask us to remove it");
+    expect(html).not.toContain("noindex");
+    await db.run("insert into settings (key, value) values ('retention_years', '7'), ('contact_email', 'desk@example.org.nz') on conflict(key) do update set value = excluded.value");
+    const set = await (await app.request("http://example.org.nz/privacy")).text();
+    expect(set).toContain("7 years after they are returned");
+    expect(set).toContain('href="mailto:desk@example.org.nz"');
+    const home = await (await app.request("http://example.org.nz/")).text();
+    expect(home).toContain('href="/privacy"');
+    const robots = await (await app.request("http://example.org.nz/robots.txt")).text();
+    expect(robots).toContain("Allow: /privacy");
+  });
+
   it("ACCT-6 nightly purge removes expired sessions in chunks", async () => {
     const db = await database();
     for (let i = 0; i < 5; i++) {

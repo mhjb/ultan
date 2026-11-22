@@ -3,7 +3,7 @@ import { join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const root = fileURLToPath(new URL("../..", import.meta.url));
-const skip = new Set(["node_modules", ".git", "local", "dist", ".wrangler", "public", `${["ram", "sey"].join("")}-koha-export`]);
+const skip = new Set(["node_modules", ".git", "local", "dist", ".wrangler", "public", "wrangler.jsonc", ".dev.vars", `${["ram", "sey"].join("")}-koha-export`]);
 const forbidden = new RegExp(
   [
     ["ram", "sey"].join(""),

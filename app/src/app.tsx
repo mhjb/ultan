@@ -37,6 +37,7 @@ import { recordPage, searchRecords } from "./services/search.ts";
 import { flashRedirect, takeFlash } from "./web/flash.ts";
 import { isHtmx, renderDesk, renderDeskError } from "./web/htmx.ts";
 import { csrfField, Layout } from "./web/layout.tsx";
+import { PrivacyPage } from "./web/privacy.tsx";
 import { absoluteUrl, catalogueDescription, recordDescription, SocialHead } from "./web/seo.tsx";
 import { staffShell } from "./web/staff-context.ts";
 import { dumpDatabase } from "./jobs/backup.ts";
@@ -2415,6 +2416,18 @@ export function createApp(db: Database, options: AppOptions = {}) {
     });
   });
 
+  app.get("/privacy", async (c) => {
+    const yearsRaw = await setting(db, "retention_years");
+    const years = yearsRaw == null || yearsRaw.trim() === "" ? null : Number(yearsRaw);
+    return c.html(
+      <PrivacyPage
+        contactEmail={(await setting(db, "contact_email")) ?? ""}
+        address={(await setting(db, "library_address")) ?? ""}
+        retentionYears={years != null && Number.isFinite(years) && years > 0 ? years : null}
+      />,
+    );
+  });
+
   app.get("/robots.txt", (c) => {
     const url = new URL(c.req.url);
     if (!isPublicHost(url.hostname)) {
@@ -2425,6 +2438,7 @@ export function createApp(db: Database, options: AppOptions = {}) {
       "Allow: /$",
       "Allow: /records/",
       "Allow: /lists",
+      "Allow: /privacy",
       "Allow: /browse/",
       // Search and filter URLs form an endless link graph; records are listed in the sitemap instead.
       "Disallow: /*?",
