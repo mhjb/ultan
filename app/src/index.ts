@@ -1,3 +1,4 @@
+import type { Database } from "./db/database.ts";
 import { createApp } from "./app.tsx";
 import type { D1Like } from "./db/d1.ts";
 import { openD1 } from "./db/d1.ts";
@@ -39,6 +40,7 @@ async function runScheduled(env: Env): Promise<void> {
   const zone = (await setting(db, "timezone")) ?? "UTC";
   const now = new Date();
   if (!shouldRunDailyJob(now, 7, zone)) return;
+  await purgeExpiredSessions(db, now);
   const vapidPublic = env.VAPID_PUBLIC_KEY || (await setting(db, "vapid_public_key"));
   const vapidPrivate = env.VAPID_PRIVATE_KEY || (await setting(db, "vapid_private_key"));
   const vapidSubject = env.VAPID_SUBJECT || (await setting(db, "vapid_subject")) || "mailto:library@example.org.nz";
@@ -52,6 +54,22 @@ async function runScheduled(env: Env): Promise<void> {
       })
     : undefined;
   await runNotices(db, now, async () => ({ ok: false, error: "email service is not configured" }), sendPush);
+}
+
+/** Deletes expired sessions and sign-in tokens in bounded chunks so one run never holds the database for long. */
+export async function purgeExpiredSessions(db: Database, now: Date, chunk = 50000, maxChunks = 10): Promise<number> {
+  const cutoff = now.toISOString();
+  let removed = 0;
+  for (let i = 0; i < maxChunks; i++) {
+    const result = await db.run(
+      "delete from sessions where rowid in (select rowid from sessions where expires_at < ? limit ?)",
+      [cutoff, chunk],
+    );
+    removed += result.changes;
+    if (result.changes < chunk) break;
+  }
+  await db.run("delete from login_tokens where expires_at < ?", [cutoff]);
+  return removed;
 }
 
 export default worker;

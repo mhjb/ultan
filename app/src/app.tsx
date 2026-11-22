@@ -277,6 +277,8 @@ type Vars = {
   patronId: number | null;
   staffRole: string | null;
   sessionHash: string;
+  /** Writes the anonymous session row if it has not been stored yet; call before any update to it. */
+  persistSession: () => Promise<void>;
   form: Record<string, string>;
   files: Record<string, { bytes: Uint8Array; type: string }>;
 };
@@ -380,29 +382,37 @@ export function createApp(db: Database, options: AppOptions = {}) {
           now().toISOString(),
         ])
       : undefined;
-    let issued = raw;
+    // Anonymous visitors get a cookie but no database row until something needs one (sign-in, OAuth).
+    // Their CSRF token is derived from the secret cookie, so forms still verify without a stored row.
+    let pending: SessionRow | null = null;
     if (!session) {
-      issued = newToken();
-      const csrf = newToken();
-      const hash = await sha256(issued);
+      const issued = raw && /^[A-Za-z0-9_-]{20,200}$/.test(raw) ? raw : newToken();
       const created = now();
-      const expires = new Date(created.getTime() + 12 * 60 * 60 * 1000);
-      await db.run(
-        "insert into sessions (id_hash, email, csrf_token, expires_at, created_at) values (?, '', ?, ?, ?)",
-        [hash, csrf, expires.toISOString(), created.toISOString()],
-      );
-      session = {
-        id_hash: hash,
+      pending = {
+        id_hash: await sha256(issued),
         email: "",
         patron_id: null,
         staff_role: null,
-        csrf_token: csrf,
-        expires_at: expires.toISOString(),
+        csrf_token: await sha256(`csrf:${issued}`),
+        expires_at: new Date(created.getTime() + 12 * 60 * 60 * 1000).toISOString(),
         oauth_state: null,
         oauth_verifier: null,
       };
-      setCookie(c, COOKIE, issued, { httpOnly: true, sameSite: "Lax", path: "/", secure: options.secureCookies ?? false });
+      session = pending;
+      if (issued !== raw) {
+        setCookie(c, COOKIE, issued, { httpOnly: true, sameSite: "Lax", path: "/", secure: options.secureCookies ?? false });
+      }
     }
+    const createdAt = now().toISOString();
+    c.set("persistSession", async () => {
+      if (!pending) return;
+      const row = pending;
+      pending = null;
+      await db.run(
+        "insert or replace into sessions (id_hash, email, csrf_token, expires_at, created_at) values (?, '', ?, ?, ?)",
+        [row.id_hash, row.csrf_token, row.expires_at, createdAt],
+      );
+    });
     c.set("csrf", session.csrf_token);
     c.set("email", session.email);
     c.set("patronId", session.patron_id);
@@ -493,7 +503,7 @@ export function createApp(db: Database, options: AppOptions = {}) {
       !path.startsWith("/account") &&
       !path.startsWith("/auth") &&
       !path.startsWith("/kiosk");
-    if (publicHtml) {
+    if (publicHtml && !isLikelyBot(c.req.header("user-agent"))) {
       const event = usageEvent({ kind: "pageview", label: "site" });
       await db.run(
         `insert into usage_days (day, kind, label, count) values (?, ?, ?, 1)
@@ -541,7 +551,11 @@ export function createApp(db: Database, options: AppOptions = {}) {
       available: c.req.query("available") === "1" ? "1" : undefined,
       offset,
     };
+    const bot = isLikelyBot(c.req.header("user-agent"));
+    // Facet counts scan every matching item; past a few filters they only feed crawlers walking the link graph.
+    const activeFilters = [state.branch, state.type, state.collection, state.decade, state.lcc, state.available, au, su].filter(Boolean).length;
     const result = await searchRecords(db, query, {
+      facets: !bot && activeFilters <= MAX_FACETED_FILTERS,
       branch: state.branch,
       itemType: state.type,
       collection: state.collection,
@@ -557,7 +571,7 @@ export function createApp(db: Database, options: AppOptions = {}) {
     if ((result.parsed.kind === "isbn" || result.parsed.kind === "barcode") && result.hits.length === 1 && offset === 0) {
       return c.redirect(`/records/${result.hits[0]!.id}`);
     }
-    if (query && offset === 0) {
+    if (query && offset === 0 && !bot) {
       const event = usageEvent({ kind: result.hits.length === 0 ? "zero" : "search", label: query });
       if (event.label) {
         await db.run(
@@ -568,16 +582,9 @@ export function createApp(db: Database, options: AppOptions = {}) {
       }
     }
     const labels = await loadCodeLabels(db);
-    const classCounts = await db.all<{ letter: string; n: number }>(
-      `select upper(substr(call_number, 1, 1)) as letter, count(distinct record_id) as n
-       from items where call_number != '' group by upper(substr(call_number, 1, 1))`,
-    );
-    const countMap = new Map(classCounts.map((row) => [row.letter, row.n]));
-    const bCounts = await db.all<{ code: string; n: number }>(
-      `select upper(substr(call_number, 1, 2)) as code, count(distinct record_id) as n
-       from items where upper(call_number) like 'B%' group by upper(substr(call_number, 1, 2))`,
-    );
-    const bMap = new Map(bCounts.map((row) => [row.code, row.n]));
+    const browse = await browseCounts(db, now());
+    const countMap = new Map(Object.entries(browse.classes));
+    const bMap = new Map(Object.entries(browse.b));
     const patron = c.get("patronId")
       ? await db.get<{ preferred_name: string; first_name: string }>("select preferred_name, first_name from patrons where id = ?", [c.get("patronId")])
       : null;
@@ -786,6 +793,7 @@ export function createApp(db: Database, options: AppOptions = {}) {
       ]);
     }
     const expires = new Date(now().getTime() + 12 * 60 * 60 * 1000);
+    await c.get("persistSession")();
     await db.run(
       "update sessions set email = ?, patron_id = null, staff_role = ?, expires_at = ? where id_hash = ?",
       [staff.email, staff.role, expires.toISOString(), c.get("sessionHash")],
@@ -838,6 +846,7 @@ export function createApp(db: Database, options: AppOptions = {}) {
     const staff = await db.get<{ role: string }>("select role from staff_users where email = ? and active = 1", [row.email]);
     const hours = staff ? 12 : 24 * 30;
     const expires = new Date(now().getTime() + hours * 60 * 60 * 1000);
+    await c.get("persistSession")();
     await db.run(
       "update sessions set email = ?, patron_id = ?, staff_role = ?, expires_at = ? where id_hash = ?",
       [row.email, patron?.id ?? null, staff?.role ?? null, expires.toISOString(), c.get("sessionHash")],
@@ -856,6 +865,7 @@ export function createApp(db: Database, options: AppOptions = {}) {
     }
     const state = newToken();
     const verifier = newToken();
+    await c.get("persistSession")();
     await db.run("update sessions set oauth_state = ?, oauth_verifier = ? where id_hash = ?", [
       state,
       verifier,
@@ -892,6 +902,7 @@ export function createApp(db: Database, options: AppOptions = {}) {
     const profile = exchange ? await exchange({ code, verifier: pending.oauth_verifier, redirectUri }) : null;
     await db.run("update sessions set oauth_state = null, oauth_verifier = null where id_hash = ?", [c.get("sessionHash")]);
     if (!profile) return c.html(<ErrorPage title="Sign in" message="Google did not confirm that sign-in. Start again from the sign-in page." action={{ href: "/auth", label: "Sign in" }} />, 400);
+    await c.get("persistSession")();
     const signedIn = await linkGoogleProfile(db, profile, c.get("sessionHash"), now(), { bucket: options.bucket, fetch: options.fetch });
     if (signedIn === "register") {
       await db.run("update sessions set email = ? where id_hash = ?", [profile.email, c.get("sessionHash")]);
@@ -2387,19 +2398,26 @@ export function createApp(db: Database, options: AppOptions = {}) {
   });
 
   app.get("/robots.txt", (c) => {
+    const url = new URL(c.req.url);
+    if (!isPublicHost(url.hostname)) {
+      return c.text("User-agent: *\nDisallow: /\n", 200, { "content-type": "text/plain; charset=utf-8" });
+    }
     const body = [
       "User-agent: *",
-      "Allow: /",
-      "Allow: /records",
-      "Allow: /search",
+      "Allow: /$",
+      "Allow: /records/",
       "Allow: /lists",
+      "Allow: /browse/",
+      // Search and filter URLs form an endless link graph; records are listed in the sitemap instead.
+      "Disallow: /*?",
+      "Disallow: /search",
       "Disallow: /staff",
       "Disallow: /account",
       "Disallow: /auth",
       "Disallow: /kiosk",
       "Disallow: /app",
       "Disallow: /register",
-      `Sitemap: ${new URL(c.req.url).origin}/sitemap.xml`,
+      `Sitemap: ${url.origin}/sitemap.xml`,
       "",
     ].join("\n");
     return c.text(body, 200, { "content-type": "text/plain; charset=utf-8" });
@@ -2463,6 +2481,7 @@ export function createApp(db: Database, options: AppOptions = {}) {
     );
     const hours = 24 * 30;
     const expires = new Date(now().getTime() + hours * 60 * 60 * 1000);
+    await c.get("persistSession")();
     await db.run(
       "update sessions set email = ?, patron_id = ?, expires_at = ? where id_hash = ?",
       [email, result.lastId, expires.toISOString(), c.get("sessionHash")],
@@ -3050,4 +3069,52 @@ function jsonObject(raw: string | undefined): { return_branch?: string } {
   } catch {
     return {};
   }
+}
+
+/** More active filters than this and the search page skips facet counts. */
+export const MAX_FACETED_FILTERS = 2;
+
+const BOT_UA = /bot|crawl|spider|slurp|scrap|fetch|python|curl|wget|httpclient|headless|go-http|java\/|okhttp|axios|node-fetch|bytespider|gptbot|claudebot|ccbot|perplexity|amazonbot|meta-externalagent/i;
+
+/** True for user agents that are almost certainly not a person at a browser. */
+export function isLikelyBot(userAgent: string | undefined): boolean {
+  if (!userAgent) return false;
+  return BOT_UA.test(userAgent);
+}
+
+/** Preview and workers.dev hostnames are never meant for search engines. */
+export function isPublicHost(hostname: string): boolean {
+  return !hostname.endsWith(".workers.dev") && hostname !== "localhost" && hostname !== "127.0.0.1";
+}
+
+type BrowseCounts = { at: string; classes: Record<string, number>; b: Record<string, number> };
+const BROWSE_CACHE_KEY = "cache:browse_counts";
+const BROWSE_CACHE_MS = 6 * 60 * 60 * 1000;
+
+/** LC browse counts scan every item, so they are kept in settings and refreshed at most every six hours. */
+async function browseCounts(db: Database, at: Date): Promise<BrowseCounts> {
+  const cached = await setting(db, BROWSE_CACHE_KEY);
+  if (cached) {
+    try {
+      const parsed = JSON.parse(cached) as BrowseCounts;
+      if (at.getTime() - new Date(parsed.at).getTime() < BROWSE_CACHE_MS) return parsed;
+    } catch {
+      // fall through and rebuild
+    }
+  }
+  const classRows = await db.all<{ letter: string; n: number }>(
+    `select upper(substr(call_number, 1, 1)) as letter, count(distinct record_id) as n
+     from items where call_number != '' group by upper(substr(call_number, 1, 1))`,
+  );
+  const bRows = await db.all<{ code: string; n: number }>(
+    `select upper(substr(call_number, 1, 2)) as code, count(distinct record_id) as n
+     from items where upper(call_number) like 'B%' group by upper(substr(call_number, 1, 2))`,
+  );
+  const fresh: BrowseCounts = {
+    at: at.toISOString(),
+    classes: Object.fromEntries(classRows.map((row) => [row.letter, row.n])),
+    b: Object.fromEntries(bRows.map((row) => [row.code, row.n])),
+  };
+  await db.run("insert into settings (key, value) values (?, ?) on conflict(key) do update set value = excluded.value", [BROWSE_CACHE_KEY, JSON.stringify(fresh)]);
+  return fresh;
 }

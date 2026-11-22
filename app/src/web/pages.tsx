@@ -80,7 +80,7 @@ function HowToBorrow(props: { signedIn?: boolean }) {
 function hitAuthorLine(hit: SearchHit) {
   const parts: Child[] = [];
   if (hit.author) {
-    parts.push(<a href={`/?au=${encodeURIComponent(hit.author)}`}>{hit.author}</a>);
+    parts.push(<a rel="nofollow" href={`/?au=${encodeURIComponent(hit.author)}`}>{hit.author}</a>);
   }
   if (hit.pubYear) {
     if (parts.length) parts.push(<> · </>);
@@ -253,7 +253,7 @@ export function HomePage(props: {
                   <ul class="squares">
                     {group.items.map((facet) => (
                       <li>
-                        <a href={facetHref(facet, state)}>
+                        <a rel="nofollow" href={facetHref(facet, state)}>
                           {facetLabel(facet, props)} <span class="count">{facet.count}</span>
                         </a>
                       </li>
@@ -357,6 +357,7 @@ export function HomePage(props: {
       kicker="Catalogue"
       head={props.head}
       htmx
+      noindex={searching}
     >
       <form class="search" action="/" method="get" role="search">
         <label class="visually-hidden" for="q">Search the library</label>

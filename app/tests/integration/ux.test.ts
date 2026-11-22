@@ -457,6 +457,73 @@ describe("UI review behaviours", () => {
     expect(icon.headers.get("content-type")).toContain("image/svg+xml");
   });
 
+  it("SEO-3 keeps crawlers out of staging and off the search link graph", async () => {
+    const db = await database();
+    await catalogue(db);
+    const app = createApp(db, { now: () => now });
+    const staging = await (await app.request("https://library-staging.example.workers.dev/robots.txt")).text();
+    expect(staging).toBe("User-agent: *\nDisallow: /\n");
+    const robots = await (await app.request("http://example.org.nz/robots.txt")).text();
+    expect(robots).toContain("Disallow: /*?");
+    expect(robots).toContain("Allow: /records/");
+    const browser = { "user-agent": "Mozilla/5.0 (Macintosh) AppleWebKit/605.1.15 Safari/605.1.15" };
+    const filtered = await (await app.request("http://example.org.nz/?q=example", { headers: browser })).text();
+    expect(filtered).toContain('content="noindex,nofollow"');
+    expect(filtered).toMatch(/rel="nofollow"/);
+    await app.request("http://example.org.nz/?q=crawled", { headers: { "user-agent": "Mozilla/5.0 (compatible; GPTBot/1.2)" } });
+    await app.request("http://example.org.nz/?q=example", { headers: browser });
+    const logged = await db.all<{ label: string }>("select label from usage_days");
+    expect(logged.map((row) => row.label)).not.toContain("crawled");
+    expect(logged.map((row) => row.label)).toContain("example");
+  });
+
+  it("OPAC-9 reuses cached browse counts instead of scanning items on every home page", async () => {
+    const db = await database();
+    await catalogue(db);
+    const app = createApp(db, { now: () => now });
+    await app.request("http://example.org.nz/");
+    const first = await db.get<{ value: string }>("select value from settings where key = 'cache:browse_counts'");
+    expect(first?.value).toContain('"at":"2026-11-11');
+    await db.run("update settings set value = ? where key = 'cache:browse_counts'", [JSON.stringify({ at: now.toISOString(), classes: { Z: 99 }, b: {} })]);
+    const home = await (await app.request("http://example.org.nz/")).text();
+    expect(home).toContain("99");
+  });
+
+  it("ACCT-6 stores no session for anonymous browsing, yet anonymous forms still pass CSRF and sign-in persists", async () => {
+    const db = await database();
+    await catalogue(db);
+    const app = createApp(db, { now: () => now });
+    const home = await app.request("http://example.org.nz/");
+    const cookie = (home.headers.get("set-cookie") ?? "").split(";")[0]!;
+    expect(cookie).toMatch(/^session=/);
+    expect(await db.get("select count(*) as n from sessions")).toEqual({ n: 0 });
+    const page = await (await app.request("http://example.org.nz/auth", { headers: { cookie } })).text();
+    const csrf = /name="csrf" value="([^"]+)"/.exec(page)?.[1] ?? "";
+    expect(csrf).not.toBe("");
+    expect(await db.get("select count(*) as n from sessions")).toEqual({ n: 0 });
+    const sent = await app.request("http://localhost/auth/email", {
+      method: "POST",
+      headers: { cookie, "content-type": "application/x-www-form-urlencoded" },
+      body: `csrf=${csrf}&email=reader%40example.org.nz`,
+    });
+    expect(sent.status).toBe(200);
+    const link = /href="(\/auth\/link\/[^"?]+)/.exec(await sent.text())?.[1] ?? "";
+    expect(link).not.toBe("");
+    await app.request(`http://localhost${link}`, { headers: { cookie }, redirect: "manual" });
+    expect(await db.get("select email from sessions")).toEqual({ email: "reader@example.org.nz" });
+  });
+
+  it("ACCT-6 nightly purge removes expired sessions in chunks", async () => {
+    const db = await database();
+    for (let i = 0; i < 5; i++) {
+      await db.run("insert into sessions (id_hash, email, csrf_token, expires_at, created_at) values (?, '', 'x', ?, ?)", [`old${i}`, "2026-11-01T00:00:00.000Z", "2026-11-01T00:00:00.000Z"]);
+    }
+    await db.run("insert into sessions (id_hash, email, csrf_token, expires_at, created_at) values ('live', '', 'x', '2027-01-01T00:00:00.000Z', ?)", [now.toISOString()]);
+    const { purgeExpiredSessions } = await import("../../src/index.ts");
+    expect(await purgeExpiredSessions(db, now, 2, 10)).toBe(5);
+    expect(await db.all("select id_hash from sessions")).toEqual([{ id_hash: "live" }]);
+  });
+
   it("UX-113 staff on public pages get a Staff band link without the staff shell", async () => {
     const db = await database();
     await catalogue(db);

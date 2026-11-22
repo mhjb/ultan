@@ -21,6 +21,11 @@
       "bucket_name": "library-example"
     }
   ],
+  // public site: log one request in ten to keep Workers Logs cheap
+  "observability": {
+    "enabled": true,
+    "head_sampling_rate": 0.1
+  },
   "triggers": {
     "crons": ["0 18 * * *", "0 19 * * *"]
   }

@@ -30,6 +30,8 @@ export async function searchRecords(
     subject?: string;
     offset?: number;
     limit?: number;
+    /** Set false to skip facet counts (they scan every matching item). */
+    facets?: boolean;
   },
 ): Promise<{ hits: SearchHit[]; parsed: ReturnType<typeof parseQuery>; facets: Facet[]; total: number }> {
   const parsed = parseQuery(rawQuery);
@@ -129,7 +131,7 @@ export async function searchRecords(
     limit ? offset ?`;
   const rawHits = await db.all<SearchHit>(sql, [...params, limit, offset]);
   const hits = await Promise.all(rawHits.map((hit) => withAvailability(db, hit)));
-  const facets = await facetsFor(db, from, where, params);
+  const facets = filters.facets === false ? [] : await facetsFor(db, from, where, params);
   return { hits, parsed, facets, total: totalRow?.n ?? hits.length };
 }
 
