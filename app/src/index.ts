@@ -27,6 +27,7 @@ const worker = {
       googleClientSecret: env.GOOGLE_CLIENT_SECRET,
       bucket: env.BUCKET,
       secureCookies: new URL(request.url).protocol === "https:",
+      missingUserAgentIsBot: true,
     });
     return app.fetch(request);
   },

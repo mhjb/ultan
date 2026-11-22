@@ -25,6 +25,11 @@ function walk(node: TokenNode, path: string[], out: Map<string, string>) {
 }
 
 if (!existsSync(tokensPath)) {
+  // CI checks out this repo alone; the generated CSS is committed, so check it is there and move on.
+  if (existsSync(outPath) && existsSync(componentsPath)) {
+    console.log(`House style tokens not found at ${tokensPath}; keeping the committed CSS.`);
+    process.exit(0);
+  }
   console.error(`House style tokens not found at ${tokensPath}`);
   process.exit(1);
 }

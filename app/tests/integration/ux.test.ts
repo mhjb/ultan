@@ -513,6 +513,36 @@ describe("UI review behaviours", () => {
     expect(await db.get("select email from sessions")).toEqual({ email: "reader@example.org.nz" });
   });
 
+  it("ACCT-7 sign-in moves the session to a fresh cookie so a planted one cannot be reused", async () => {
+    const db = await database();
+    await catalogue(db);
+    const app = createApp(db, { now: () => now });
+    const planted = "session=planted-token-chosen-by-someone-else";
+    const page = await (await app.request("http://localhost/auth", { headers: { cookie: planted } })).text();
+    const csrf = /name="csrf" value="([^"]+)"/.exec(page)?.[1] ?? "";
+    const sent = await app.request("http://localhost/auth/email", {
+      method: "POST",
+      headers: { cookie: planted, "content-type": "application/x-www-form-urlencoded" },
+      body: `csrf=${csrf}&email=reader%40example.org.nz`,
+    });
+    const link = /href="(\/auth\/link\/[^"?]+)/.exec(await sent.text())?.[1] ?? "";
+    const signedIn = await app.request(`http://localhost${link}`, { headers: { cookie: planted }, redirect: "manual" });
+    const fresh = (signedIn.headers.get("set-cookie") ?? "").split(";")[0]!;
+    expect(fresh).toMatch(/^session=/);
+    expect(fresh).not.toBe(planted);
+    expect(await db.get("select email from sessions")).toEqual({ email: "reader@example.org.nz" });
+    const reused = await app.request("http://localhost/account", { headers: { cookie: planted }, redirect: "manual" });
+    expect(reused.headers.get("location")).toBe("/auth");
+  });
+
+  it("SEO-4 treats a missing user agent as a bot only when asked", async () => {
+    const { isLikelyBot } = await import("../../src/app.tsx");
+    expect(isLikelyBot(undefined)).toBe(false);
+    expect(isLikelyBot(undefined, true)).toBe(true);
+    expect(isLikelyBot("  ", true)).toBe(true);
+    expect(isLikelyBot("Mozilla/5.0 (Macintosh) AppleWebKit/605.1.15 Safari/605.1.15", true)).toBe(false);
+  });
+
   it("ACCT-6 nightly purge removes expired sessions in chunks", async () => {
     const db = await database();
     for (let i = 0; i < 5; i++) {

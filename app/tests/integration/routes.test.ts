@@ -352,10 +352,14 @@ describe("catalogue and lending", () => {
     expect(await registered.text()).toContain("Staff will approve");
     const pending = await db.get<{ status: string }>("select status from patrons where email = 'bea@example.org.nz'");
     expect(pending?.status).toBe("pending");
+    // Registering signs the guest in, which moves the session to a fresh cookie and CSRF token.
+    const cookie = (registered.headers.get("set-cookie") ?? "").split(";")[0]!;
+    expect(cookie).not.toBe(guest.cookie);
+    const fresh = await db.get<{ csrf_token: string }>("select csrf_token from sessions where email = 'bea@example.org.nz'");
     const signedOut = await app.request("http://example.org.nz/auth/sign-out", {
       method: "POST",
-      headers: { cookie: guest.cookie, "content-type": "application/x-www-form-urlencoded" },
-      body: `csrf=${guest.csrf}`,
+      headers: { cookie, "content-type": "application/x-www-form-urlencoded" },
+      body: `csrf=${fresh?.csrf_token}`,
       redirect: "manual",
     });
     expect(signedOut.status).toBe(302);

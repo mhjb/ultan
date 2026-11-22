@@ -107,6 +107,8 @@ export type AppOptions = {
   bootstrapAdminEmail?: string;
   secureCookies?: boolean;
   bucket?: ObjectBucket;
+  /** Treat requests with no user agent as bots. Browsers always send one; the Worker turns this on. */
+  missingUserAgentIsBot?: boolean;
 };
 
 type SessionRow = {
@@ -279,6 +281,8 @@ type Vars = {
   sessionHash: string;
   /** Writes the anonymous session row if it has not been stored yet; call before any update to it. */
   persistSession: () => Promise<void>;
+  /** Stores the session if needed, then moves it to a fresh token and cookie; call when a session gains privileges. */
+  rotateSession: () => Promise<void>;
   form: Record<string, string>;
   files: Record<string, { bytes: Uint8Array; type: string }>;
 };
@@ -413,6 +417,20 @@ export function createApp(db: Database, options: AppOptions = {}) {
         [row.id_hash, row.csrf_token, row.expires_at, createdAt],
       );
     });
+    c.set("rotateSession", async () => {
+      await c.get("persistSession")();
+      const fresh = newToken();
+      const freshHash = await sha256(fresh);
+      const freshCsrf = newToken();
+      await db.run("update sessions set id_hash = ?, csrf_token = ? where id_hash = ?", [
+        freshHash,
+        freshCsrf,
+        c.get("sessionHash"),
+      ]);
+      setCookie(c, COOKIE, fresh, { httpOnly: true, sameSite: "Lax", path: "/", secure: options.secureCookies ?? false });
+      c.set("sessionHash", freshHash);
+      c.set("csrf", freshCsrf);
+    });
     c.set("csrf", session.csrf_token);
     c.set("email", session.email);
     c.set("patronId", session.patron_id);
@@ -503,7 +521,7 @@ export function createApp(db: Database, options: AppOptions = {}) {
       !path.startsWith("/account") &&
       !path.startsWith("/auth") &&
       !path.startsWith("/kiosk");
-    if (publicHtml && !isLikelyBot(c.req.header("user-agent"))) {
+    if (publicHtml && !isLikelyBot(c.req.header("user-agent"), options.missingUserAgentIsBot)) {
       const event = usageEvent({ kind: "pageview", label: "site" });
       await db.run(
         `insert into usage_days (day, kind, label, count) values (?, ?, ?, 1)
@@ -551,7 +569,7 @@ export function createApp(db: Database, options: AppOptions = {}) {
       available: c.req.query("available") === "1" ? "1" : undefined,
       offset,
     };
-    const bot = isLikelyBot(c.req.header("user-agent"));
+    const bot = isLikelyBot(c.req.header("user-agent"), options.missingUserAgentIsBot);
     // Facet counts scan every matching item; past a few filters they only feed crawlers walking the link graph.
     const activeFilters = [state.branch, state.type, state.collection, state.decade, state.lcc, state.available, au, su].filter(Boolean).length;
     const result = await searchRecords(db, query, {
@@ -793,7 +811,7 @@ export function createApp(db: Database, options: AppOptions = {}) {
       ]);
     }
     const expires = new Date(now().getTime() + 12 * 60 * 60 * 1000);
-    await c.get("persistSession")();
+    await c.get("rotateSession")();
     await db.run(
       "update sessions set email = ?, patron_id = null, staff_role = ?, expires_at = ? where id_hash = ?",
       [staff.email, staff.role, expires.toISOString(), c.get("sessionHash")],
@@ -846,7 +864,7 @@ export function createApp(db: Database, options: AppOptions = {}) {
     const staff = await db.get<{ role: string }>("select role from staff_users where email = ? and active = 1", [row.email]);
     const hours = staff ? 12 : 24 * 30;
     const expires = new Date(now().getTime() + hours * 60 * 60 * 1000);
-    await c.get("persistSession")();
+    await c.get("rotateSession")();
     await db.run(
       "update sessions set email = ?, patron_id = ?, staff_role = ?, expires_at = ? where id_hash = ?",
       [row.email, patron?.id ?? null, staff?.role ?? null, expires.toISOString(), c.get("sessionHash")],
@@ -902,7 +920,7 @@ export function createApp(db: Database, options: AppOptions = {}) {
     const profile = exchange ? await exchange({ code, verifier: pending.oauth_verifier, redirectUri }) : null;
     await db.run("update sessions set oauth_state = null, oauth_verifier = null where id_hash = ?", [c.get("sessionHash")]);
     if (!profile) return c.html(<ErrorPage title="Sign in" message="Google did not confirm that sign-in. Start again from the sign-in page." action={{ href: "/auth", label: "Sign in" }} />, 400);
-    await c.get("persistSession")();
+    await c.get("rotateSession")();
     const signedIn = await linkGoogleProfile(db, profile, c.get("sessionHash"), now(), { bucket: options.bucket, fetch: options.fetch });
     if (signedIn === "register") {
       await db.run("update sessions set email = ? where id_hash = ?", [profile.email, c.get("sessionHash")]);
@@ -2481,7 +2499,7 @@ export function createApp(db: Database, options: AppOptions = {}) {
     );
     const hours = 24 * 30;
     const expires = new Date(now().getTime() + hours * 60 * 60 * 1000);
-    await c.get("persistSession")();
+    await c.get("rotateSession")();
     await db.run(
       "update sessions set email = ?, patron_id = ?, expires_at = ? where id_hash = ?",
       [email, result.lastId, expires.toISOString(), c.get("sessionHash")],
@@ -3077,8 +3095,8 @@ export const MAX_FACETED_FILTERS = 2;
 const BOT_UA = /bot|crawl|spider|slurp|scrap|fetch|python|curl|wget|httpclient|headless|go-http|java\/|okhttp|axios|node-fetch|bytespider|gptbot|claudebot|ccbot|perplexity|amazonbot|meta-externalagent/i;
 
 /** True for user agents that are almost certainly not a person at a browser. */
-export function isLikelyBot(userAgent: string | undefined): boolean {
-  if (!userAgent) return false;
+export function isLikelyBot(userAgent: string | undefined, missingIsBot = false): boolean {
+  if (!userAgent?.trim()) return missingIsBot;
   return BOT_UA.test(userAgent);
 }
 
