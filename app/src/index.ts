@@ -2,11 +2,13 @@ import type { Database } from "./db/database.ts";
 import { createApp } from "./app.tsx";
 import type { D1Like } from "./db/d1.ts";
 import { openD1 } from "./db/d1.ts";
-import { setting } from "./db/queries.ts";
+import { identity, setting } from "./db/queries.ts";
 import { shouldRunDailyJob } from "./domain/clock.ts";
 import { runNotices } from "./jobs/notices.ts";
 import type { ObjectBucket } from "./storage.ts";
 import { sendWebPush } from "./services/web-push.ts";
+import { cloudflareMailer, type Mailer, type SendEmailBinding } from "./services/mail.ts";
+import { libraryName } from "./lib/brand.ts";
 
 export interface Env {
   DB: D1Like;
@@ -19,6 +21,14 @@ export interface Env {
   BUCKET?: ObjectBucket;
   /** Set to "1" in .dev.vars for wrangler dev only; never in production. */
   ALLOW_DEV_SIGN_IN?: string;
+  /** Cloudflare Email Sending binding (`send_email` in wrangler config). */
+  EMAIL?: SendEmailBinding;
+  /** Sender address on a domain onboarded to Email Sending. */
+  EMAIL_FROM?: string;
+}
+
+function mailerFor(env: Env, name: () => string = libraryName): Mailer | undefined {
+  return env.EMAIL && env.EMAIL_FROM ? cloudflareMailer(env.EMAIL, env.EMAIL_FROM, name) : undefined;
 }
 
 const worker = {
@@ -31,6 +41,7 @@ const worker = {
       secureCookies: new URL(request.url).protocol === "https:",
       missingUserAgentIsBot: true,
       allowDevSignIn: env.ALLOW_DEV_SIGN_IN === "1",
+      mail: mailerFor(env),
     });
     return app.fetch(request);
   },
@@ -57,7 +68,15 @@ async function runScheduled(env: Env): Promise<void> {
         vapid: { subject: vapidSubject, publicKey: vapidPublic, privateKey: vapidPrivate },
       })
     : undefined;
-  await runNotices(db, now, async () => ({ ok: false, error: "email service is not configured" }), sendPush);
+  const library = await identity(db);
+  const mail = mailerFor(env, () => library.name);
+  const replyTo = (await setting(db, "contact_email")) || undefined;
+  await runNotices(
+    db,
+    now,
+    mail ? (message) => mail({ ...message, replyTo }) : async () => ({ ok: false, error: "email service is not configured" }),
+    sendPush,
+  );
 }
 
 /** Deletes expired sessions and sign-in tokens in bounded chunks so one run never holds the database for long. */

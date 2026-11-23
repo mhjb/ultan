@@ -21,7 +21,7 @@ import { googleNameFill, loanIdsToAnonymise, nextCardNumber, patronPhotoKey, reg
 import { displayTitle } from "./domain/text.ts";
 import type { Database } from "./db/database.ts";
 import { identity, insertItem, insertRecord, revisionStatement, setting, updateRecord } from "./db/queries.ts";
-import { withLibraryIdentity } from "./lib/brand.ts";
+import { withLibraryIdentity, libraryName } from "./lib/brand.ts";
 import {
   cancelHold,
   checkinBarcode,
@@ -38,6 +38,7 @@ import { flashRedirect, takeFlash } from "./web/flash.ts";
 import { isHtmx, renderDesk, renderDeskError } from "./web/htmx.ts";
 import { csrfField, Layout } from "./web/layout.tsx";
 import { PrivacyPage } from "./web/privacy.tsx";
+import { type Mailer, signInMessage } from "./services/mail.ts";
 import { absoluteUrl, catalogueDescription, recordDescription, SocialHead } from "./web/seo.tsx";
 import { staffShell } from "./web/staff-context.ts";
 import { dumpDatabase } from "./jobs/backup.ts";
@@ -112,6 +113,8 @@ export type AppOptions = {
   missingUserAgentIsBot?: boolean;
   /** Dev sign-in shortcuts on loopback hosts. Defaults to on; the deployed Worker passes false. */
   allowDevSignIn?: boolean;
+  /** Outgoing email (sign-in links). Without it the email sign-in form is hidden. */
+  mail?: Mailer;
 };
 
 type SessionRow = {
@@ -786,7 +789,7 @@ export function createApp(db: Database, options: AppOptions = {}) {
       <AuthPage
         csrf={c.get("csrf")}
         googleConfigured={Boolean(options.googleClientId)}
-        mailConfigured={false}
+        mailConfigured={Boolean(options.mail)}
         devMode={isLocalRequest(c)}
         next={c.req.query("next") ?? ""}
       />,
@@ -815,29 +818,58 @@ export function createApp(db: Database, options: AppOptions = {}) {
   });
 
   app.post("/auth/email", async (c) => {
-    const email = z.string().email().parse(c.get("form").email).toLowerCase();
-    const token = newToken();
-    const expires = new Date(now().getTime() + 30 * 60 * 1000);
-    await db.run("insert into login_tokens (token_hash, email, expires_at) values (?, ?, ?)", [
-      await sha256(token),
-      email,
-      expires.toISOString(),
-    ]);
+    const parsed = z.string().trim().email().safeParse(c.get("form").email);
+    if (!parsed.success) {
+      return c.html(<ErrorPage title="Sign in" message="That doesn't look like an email address." action={{ href: "/auth", label: "Try again" }} />, 400);
+    }
+    const email = parsed.data.toLowerCase();
     const isLocal = isLocalRequest(c);
-    const nextParam = c.get("form").next ? `?next=${encodeURIComponent(c.get("form").next)}` : "";
+    if (!isLocal && !options.mail) {
+      return c.html(<MessagePage title="Sign in" message="Email sign-in isn't available yet. Sign in with Google, or ask at the desk." action={{ href: "/auth", label: "Back" }} />);
+    }
+    const minutes = 30;
+    const issuedAt = now();
+    // Links go only to people the library knows, and at most one every two minutes per address,
+    // so the form can't be used to send mail to strangers. The reply is the same either way.
+    const known = await db.get<{ n: number }>(
+      `select (select count(*) from patrons where lower(email) = ? and anonymised_at is null and status != 'anonymised')
+            + (select count(*) from staff_users where lower(email) = ? and active = 1) as n`,
+      [email, email],
+    );
+    const recent = await db.get<{ n: number }>(
+      "select count(*) as n from login_tokens where email = ? and used_at is null and expires_at > ?",
+      [email, new Date(issuedAt.getTime() + (minutes - 2) * 60 * 1000).toISOString()],
+    );
+    const nextRaw = c.get("form").next ?? "";
+    const nextParam = nextRaw.startsWith("/") ? `?next=${encodeURIComponent(nextRaw)}` : "";
+    let token: string | null = null;
+    if (isLocal || ((known?.n ?? 0) > 0 && (recent?.n ?? 0) === 0)) {
+      token = newToken();
+      await db.run("insert into login_tokens (token_hash, email, expires_at) values (?, ?, ?)", [
+        await sha256(token),
+        email,
+        new Date(issuedAt.getTime() + minutes * 60 * 1000).toISOString(),
+      ]);
+    }
+    if (isLocal) {
+      return c.html(
+        <MessagePage
+          title="Check your email"
+          message="Local development mode: Click the button below to complete sign-in directly."
+          action={{ href: `/auth/link/${token}${nextParam}`, label: "Complete sign-in" }}
+        />,
+      );
+    }
+    if (token && options.mail) {
+      const link = `${new URL(c.req.url).origin}/auth/link/${token}${nextParam}`;
+      const replyTo = (await setting(db, "contact_email")) || undefined;
+      const result = await options.mail(signInMessage({ to: email, link, libraryName: libraryName(), minutes, replyTo }));
+      if (!result.ok) console.error("sign-in email failed", result.error);
+    }
     return c.html(
       <MessagePage
         title="Check your email"
-        message={
-          isLocal
-            ? "Local development mode: Click the button below to complete sign-in directly."
-            : "If that address can borrow, a sign-in link is waiting. Sending mail needs the email service, which is not connected in this build."
-        }
-        action={
-          isLocal
-            ? { href: `/auth/link/${token}${nextParam}`, label: "Complete sign-in" }
-            : undefined
-        }
+        message={`If that address belongs to a borrower or staff member, a sign-in link is on its way. It works for ${minutes} minutes. Check your spam folder if it hasn't arrived after a few minutes.`}
       />,
     );
   });

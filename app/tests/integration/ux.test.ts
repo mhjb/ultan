@@ -202,7 +202,7 @@ describe("UI review behaviours", () => {
 
   it("UX-15 sign-in puts Google first", async () => {
     const db = await database();
-    const app = createApp(db, { now: () => now, googleClientId: "client-example" });
+    const app = createApp(db, { now: () => now, googleClientId: "client-example", mail: async () => ({ ok: true }) });
     const html = await (await app.request("http://example.org.nz/auth")).text();
     const google = html.indexOf("Sign in with Google");
     const email = html.indexOf("Email me a link");
@@ -497,7 +497,7 @@ describe("UI review behaviours", () => {
     const cookie = (home.headers.get("set-cookie") ?? "").split(";")[0]!;
     expect(cookie).toMatch(/^session=/);
     expect(await db.get("select count(*) as n from sessions")).toEqual({ n: 0 });
-    const page = await (await app.request("http://example.org.nz/auth", { headers: { cookie } })).text();
+    const page = await (await app.request("http://localhost/auth", { headers: { cookie } })).text();
     const csrf = /name="csrf" value="([^"]+)"/.exec(page)?.[1] ?? "";
     expect(csrf).not.toBe("");
     expect(await db.get("select count(*) as n from sessions")).toEqual({ n: 0 });
@@ -581,6 +581,50 @@ describe("UI review behaviours", () => {
     expect(await (await app.request("http://localhost/auth")).text()).toContain("/auth/dev");
     const deployed = createApp(db, { now: () => now, allowDevSignIn: false });
     expect((await deployed.request("http://localhost/auth/dev")).status).toBe(404);
+  });
+
+  it("MAIL-1 emails sign-in links only to known borrowers and staff, at most every two minutes, and hides the form without mail", async () => {
+    const db = await database();
+    await catalogue(db);
+    const bare = createApp(db, { now: () => now, allowDevSignIn: false });
+    const noMail = await (await bare.request("https://new-library.example.org.nz/auth")).text();
+    expect(noMail).not.toContain('action="/auth/email"');
+    const sent: { to: string; subject: string; text: string; replyTo?: string }[] = [];
+    const app = createApp(db, {
+      now: () => now,
+      allowDevSignIn: false,
+      mail: async (message) => {
+        sent.push(message);
+        return { ok: true };
+      },
+    });
+    const page = await app.request("https://new-library.example.org.nz/auth");
+    const html = await page.text();
+    expect(html).toContain('action="/auth/email"');
+    const cookie = (page.headers.get("set-cookie") ?? "").split(";")[0]!;
+    const csrf = /name="csrf" value="([^"]+)"/.exec(html)?.[1] ?? "";
+    const ask = (email: string) =>
+      app.request("https://new-library.example.org.nz/auth/email", {
+        method: "POST",
+        headers: { cookie, "content-type": "application/x-www-form-urlencoded" },
+        body: `csrf=${csrf}&email=${encodeURIComponent(email)}&next=%2Faccount`,
+      });
+    const patron = await db.get<{ email: string }>("select email from patrons where email != '' and anonymised_at is null limit 1");
+    expect(patron?.email).toBeTruthy();
+    const first = await ask(patron!.email.toUpperCase());
+    expect(await first.text()).toContain("If that address belongs to a borrower");
+    expect(sent).toHaveLength(1);
+    expect(sent[0]!.to).toBe(patron!.email.toLowerCase());
+    const link = /https:\/\/new-library\.example\.org\.nz\/auth\/link\/[A-Za-z0-9_-]+\?next=%2Faccount/.exec(sent[0]!.text)?.[0];
+    expect(link).toBeTruthy();
+    await ask(patron!.email);
+    expect(sent).toHaveLength(1);
+    const stranger = await ask("stranger@example.com");
+    expect(await stranger.text()).toContain("If that address belongs to a borrower");
+    expect(sent).toHaveLength(1);
+    expect(await db.get("select count(*) as n from login_tokens where email = 'stranger@example.com'")).toEqual({ n: 0 });
+    const signedIn = await app.request(link!, { headers: { cookie }, redirect: "manual" });
+    expect(signedIn.headers.get("location")).toBe("/account");
   });
 
   it("ACCT-6 nightly purge removes expired sessions in chunks", async () => {

@@ -910,8 +910,6 @@ export function AuthPage(props: {
       <h1>Sign in</h1>
       {props.devMode ? (
         <p class="banner status good">Local dev mode: use the quick staff sign-in button below to test without Google OAuth.</p>
-      ) : !props.mailConfigured ? (
-        <p class="banner status warning">Email links cannot be delivered on this staging host until mail is set up. Use Google sign-in if you can.</p>
       ) : null}
       <div class="auth-actions">
         {props.devMode ? (
@@ -930,15 +928,21 @@ export function AuthPage(props: {
         ) : (
           <p class="muted">Google sign-in is not configured yet.</p>
         )}
-        <p class="or-divider" role="separator"><span>or</span></p>
-        <form class="stack auth-email" method="post" action="/auth/email">
-          {csrfField(props.csrf)}
-          {props.next ? <input type="hidden" name="next" value={props.next} /> : null}
-          <label class="field">Email
-            <input class="medium" type="email" name="email" required autocomplete="email" enterkeyhint="send" />
-          </label>
-          <button class="btn secondary auth-btn" type="submit">Email me a link</button>
-        </form>
+        {props.mailConfigured || props.devMode ? (
+          <>
+            <p class="or-divider" role="separator"><span>or</span></p>
+            <form class="stack auth-email" method="post" action="/auth/email">
+              {csrfField(props.csrf)}
+              {props.next ? <input type="hidden" name="next" value={props.next} /> : null}
+              <label class="field">Email
+                <input class="medium" type="email" name="email" required autocomplete="email" enterkeyhint="send" />
+              </label>
+              <button class="btn secondary auth-btn" type="submit">Email me a link</button>
+            </form>
+          </>
+        ) : (
+          <p class="muted">No Google account? Ask at the desk and we'll sign you in.</p>
+        )}
       </div>
       <p><a href="/register">New here? Register</a></p>
       <p class="muted">Staff sign in uses the same page.</p>

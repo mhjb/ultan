@@ -15,6 +15,11 @@
       "migrations_dir": "migrations"
     }
   ],
+  // Cloudflare Email Sending: EMAIL_FROM must be on a domain onboarded to Email Sending
+  "send_email": [{ "name": "EMAIL" }],
+  "vars": {
+    "EMAIL_FROM": "library@notices.example.org.nz"
+  },
   "r2_buckets": [
     {
       "binding": "BUCKET",
