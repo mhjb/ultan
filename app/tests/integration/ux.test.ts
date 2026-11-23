@@ -671,6 +671,27 @@ describe("UI review behaviours", () => {
     expect(await db.get("select count(*) as n from loans where item_id = ? and returned_at is null", [item!.id])).toEqual({ n: 0 });
   });
 
+  it("SET-1 on/off settings are checkboxes, and unticking saves them off", async () => {
+    const db = await database();
+    await catalogue(db);
+    const staff = await session(db, { token: "staff-settings", email: "staff@example.org.nz", role: "admin" });
+    const app = createApp(db, { now: () => now });
+    const html = await (await app.request("http://example.org.nz/staff/settings", { headers: { cookie: staff.cookie } })).text();
+    expect(html).toMatch(/type="checkbox" name="notices_enabled" value="1"/);
+    const save = (body: string) =>
+      app.request("http://example.org.nz/staff/settings", {
+        method: "POST",
+        headers: { cookie: staff.cookie, "content-type": "application/x-www-form-urlencoded" },
+        body: `csrf=${staff.csrf}&settings_form=1${body}`,
+        redirect: "manual",
+      });
+    await save("&notices_enabled=1&library_name=Test%20Library");
+    expect(await db.get("select value from settings where key = 'notices_enabled'")).toEqual({ value: "1" });
+    await save("&library_name=Test%20Library");
+    expect(await db.get("select value from settings where key = 'notices_enabled'")).toEqual({ value: "" });
+    expect(await db.get("select value from settings where key = 'library_name'")).toEqual({ value: "Test Library" });
+  });
+
   it("ACCT-6 nightly purge removes expired sessions in chunks", async () => {
     const db = await database();
     for (let i = 0; i < 5; i++) {

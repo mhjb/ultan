@@ -80,6 +80,9 @@ const SETTING_KEYS = [
   "notices_enabled",
 ] as const;
 
+/** On/off settings: shown as checkboxes, stored as "1" when on and "" when off. */
+const BOOLEAN_SETTINGS: ReadonlySet<string> = new Set(["notices_enabled", "phone_circ_open", "desk_sound", "auto_lc_subjects"]);
+
 export function registerFinish(
   app: Hono<{ Variables: Vars }>,
   db: Database,
@@ -835,8 +838,8 @@ export function registerFinish(
       card_prefix: "Prefix for new card numbers",
       due_soon_days: "Days before due for a reminder",
       overdue_days: "Comma-separated days overdue for each notice, e.g. 1,14,28",
-      desk_sound: "Set to 1 to play a tone on desk scan success or error",
-      notices_enabled: "Set to 1 to email due-date and overdue notices each morning. Leave blank while another system still sends them.",
+      desk_sound: "Play a tone on desk scan success or error",
+      notices_enabled: "Email due-date and overdue notices each morning. Leave off while another system still sends them.",
     };
     const groups: { legend: string; keys: (typeof SETTING_KEYS)[number][] }[] = [
       { legend: "Library", keys: ["library_name", "library_short_name", "main_branch", "contact_email", "library_address", "opening_hours", "timezone"] },
@@ -852,10 +855,19 @@ export function registerFinish(
         <h1>Settings</h1>
         <form class="stack" method="post" action="/staff/settings">
           {csrfField(c.get("csrf"))}
+          <input type="hidden" name="settings_form" value="1" />
           {groups.map((group) => (
             <fieldset>
               <legend class="label">{group.legend}</legend>
-              {group.keys.map((key) => (
+              {group.keys.map((key) => BOOLEAN_SETTINGS.has(key) ? (
+                <div class="stack">
+                  <label class="field inline-check">
+                    <input type="checkbox" name={key} value="1" checked={values[key] === "1"} />
+                    {labels[key] ?? key}
+                  </label>
+                  {hints[key] ? <span class="field-hint">{hints[key]}</span> : null}
+                </div>
+              ) : (
                 <label class="field">
                   {labels[key] ?? key}
                   {key === "main_branch" ? (
@@ -907,6 +919,13 @@ export function registerFinish(
       return c.redirect("/staff/settings");
     }
     for (const key of SETTING_KEYS) {
+      if (BOOLEAN_SETTINGS.has(key)) {
+        // An unticked checkbox is simply absent, so read the whole-form post as "off".
+        if (form.settings_form === "1") {
+          await db.run("insert into settings (key, value) values (?, ?) on conflict(key) do update set value = excluded.value", [key, form[key] === "1" ? "1" : ""]);
+        }
+        continue;
+      }
       if (!(key in form)) continue;
       if (settingIsSecret(key)) continue;
       const value = z.string().max(2000).parse(form[key] ?? "");
