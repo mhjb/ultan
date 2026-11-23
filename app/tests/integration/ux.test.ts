@@ -563,6 +563,26 @@ describe("UI review behaviours", () => {
     expect(robots).toContain("Allow: /privacy");
   });
 
+  it("SEC-1 dev sign-in is only offered on loopback hosts and never when the Worker disallows it", async () => {
+    const db = await database();
+    await catalogue(db);
+    const app = createApp(db, { now: () => now });
+    for (const url of [
+      "https://new-library.example.org.nz/auth?dev=1",
+      "https://new-library.example.org.nz/auth?key=dev",
+      "https://new-library.example.org.nz/auth?x=localhost",
+      "https://localhost.attacker.example/auth",
+    ]) {
+      expect(await (await app.request(url)).text()).not.toContain("/auth/dev");
+    }
+    const forwarded = await app.request("https://new-library.example.org.nz/auth", { headers: { "x-forwarded-host": "localhost" } });
+    expect(await forwarded.text()).not.toContain("/auth/dev");
+    expect((await app.request("https://new-library.example.org.nz/auth/dev?dev=1")).status).toBe(404);
+    expect(await (await app.request("http://localhost/auth")).text()).toContain("/auth/dev");
+    const deployed = createApp(db, { now: () => now, allowDevSignIn: false });
+    expect((await deployed.request("http://localhost/auth/dev")).status).toBe(404);
+  });
+
   it("ACCT-6 nightly purge removes expired sessions in chunks", async () => {
     const db = await database();
     for (let i = 0; i < 5; i++) {

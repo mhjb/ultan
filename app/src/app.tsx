@@ -110,6 +110,8 @@ export type AppOptions = {
   bucket?: ObjectBucket;
   /** Treat requests with no user agent as bots. Browsers always send one; the Worker turns this on. */
   missingUserAgentIsBot?: boolean;
+  /** Dev sign-in shortcuts on loopback hosts. Defaults to on; the deployed Worker passes false. */
+  allowDevSignIn?: boolean;
 };
 
 type SessionRow = {
@@ -769,23 +771,14 @@ export function createApp(db: Database, options: AppOptions = {}) {
     return flashRedirect(c, `/records/${c.req.param("id")}`, `Reserved · you are ${result.position} in the queue.`);
   });
 
+  /**
+   * Dev shortcuts (staff sign-in without a password, sign-in links shown on screen) need both:
+   * the app allows them (the deployed Worker does not unless ALLOW_DEV_SIGN_IN=1), and the request
+   * URL's own hostname is loopback. Query strings and forwarded headers are never trusted here.
+   */
   function isLocalRequest(c: Context): boolean {
-    const host = (c.req.header("host") ?? "").toLowerCase();
-    const xForwardedHost = (c.req.header("x-forwarded-host") ?? "").toLowerCase();
-    const url = c.req.url.toLowerCase();
-    const devParam = c.req.query("dev") === "1" || c.req.query("key") === "dev";
-    return (
-      devParam ||
-      host.includes("localhost") ||
-      host.includes("127.0.0.1") ||
-      host.includes("::1") ||
-      xForwardedHost.includes("localhost") ||
-      xForwardedHost.includes("127.0.0.1") ||
-      xForwardedHost.includes("::1") ||
-      url.includes("localhost") ||
-      url.includes("127.0.0.1") ||
-      url.includes("::1")
-    );
+    if (options.allowDevSignIn === false) return false;
+    return isLoopbackHost(new URL(c.req.url).hostname);
   }
 
   app.get("/auth", (c) => {
@@ -3112,6 +3105,12 @@ const BOT_UA = /bot|crawl|spider|slurp|scrap|fetch|python|curl|wget|httpclient|h
 export function isLikelyBot(userAgent: string | undefined, missingIsBot = false): boolean {
   if (!userAgent?.trim()) return missingIsBot;
   return BOT_UA.test(userAgent);
+}
+
+/** True only for the loopback hostnames a developer's own machine uses. */
+export function isLoopbackHost(hostname: string): boolean {
+  const host = hostname.toLowerCase();
+  return host === "localhost" || host === "127.0.0.1" || host === "[::1]" || host === "::1";
 }
 
 /** Preview and workers.dev hostnames are never meant for search engines. */

@@ -17,6 +17,8 @@ export interface Env {
   VAPID_PRIVATE_KEY?: string;
   VAPID_SUBJECT?: string;
   BUCKET?: ObjectBucket;
+  /** Set to "1" in .dev.vars for wrangler dev only; never in production. */
+  ALLOW_DEV_SIGN_IN?: string;
 }
 
 const worker = {
@@ -28,6 +30,7 @@ const worker = {
       bucket: env.BUCKET,
       secureCookies: new URL(request.url).protocol === "https:",
       missingUserAgentIsBot: true,
+      allowDevSignIn: env.ALLOW_DEV_SIGN_IN === "1",
     });
     return app.fetch(request);
   },
