@@ -627,6 +627,50 @@ describe("UI review behaviours", () => {
     expect(signedIn.headers.get("location")).toBe("/account");
   });
 
+  it("NOTE-3 the nightly notices job sends nothing until staff switch notices on", async () => {
+    const db = await database();
+    await catalogue(db);
+    const { runNotices } = await import("../../src/jobs/notices.ts");
+    let calls = 0;
+    const send = async () => {
+      calls += 1;
+      return { ok: true };
+    };
+    expect(await runNotices(db, now, send)).toEqual({ sent: 0, failed: 0, skipped: "disabled" });
+    expect(calls).toBe(0);
+    await db.run("insert into settings (key, value) values ('notices_enabled', '1') on conflict(key) do update set value = excluded.value");
+    const enabled = await runNotices(db, now, send);
+    expect(enabled.skipped).toBeUndefined();
+  });
+
+  it("OVD-3 the overdues report shows borrowers and titles, and Mark lost returns to the report", async () => {
+    const db = await database();
+    await catalogue(db);
+    const staff = await session(db, { token: "staff-overdues", email: "staff@example.org.nz", role: "admin" });
+    const item = await db.get<{ id: number; barcode: string }>("select id, barcode from items order by id limit 1");
+    const patron = await db.get<{ id: number }>("select id from patrons order by id limit 1");
+    await db.run("update loans set returned_at = ? where item_id = ? and returned_at is null", [now.toISOString(), item!.id]);
+    await db.run(
+      "insert into loans (item_id, patron_id, checked_out_at, due_at, channel) values (?, ?, '2024-01-01T00:00:00.000Z', '2024-02-01T00:00:00.000Z', 'desk')",
+      [item!.id, patron!.id],
+    );
+    const app = createApp(db, { now: () => now });
+    const html = await (await app.request("http://example.org.nz/staff/reports/overdues", { headers: { cookie: staff.cookie } })).text();
+    expect(html).toContain("More than a year overdue");
+    expect(html).toContain(`href="/staff/patrons/${patron!.id}"`);
+    expect(html).toContain("Mark lost");
+    const csv = await app.request("http://example.org.nz/staff/reports/overdues?format=csv", { headers: { cookie: staff.cookie } });
+    expect(csv.headers.get("content-disposition")).toContain("overdues-");
+    const marked = await app.request("http://example.org.nz/staff/items/lost", {
+      method: "POST",
+      headers: { cookie: staff.cookie, "content-type": "application/x-www-form-urlencoded" },
+      body: `csrf=${staff.csrf}&barcode=${encodeURIComponent(item!.barcode)}&lost=1&back=%2Fstaff%2Freports%2Foverdues`,
+      redirect: "manual",
+    });
+    expect(marked.headers.get("location")).toBe("/staff/reports/overdues");
+    expect(await db.get("select count(*) as n from loans where item_id = ? and returned_at is null", [item!.id])).toEqual({ n: 0 });
+  });
+
   it("ACCT-6 nightly purge removes expired sessions in chunks", async () => {
     const db = await database();
     for (let i = 0; i < 5; i++) {

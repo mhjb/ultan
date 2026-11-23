@@ -77,6 +77,7 @@ const SETTING_KEYS = [
   "auto_lc_subjects",
   "copy_sources",
   "desk_sound",
+  "notices_enabled",
 ] as const;
 
 export function registerFinish(
@@ -819,6 +820,7 @@ export function registerFinish(
       analytics_token: "Analytics token",
       phone_circ_open: "Phone circulation open",
       desk_sound: "Desk sound",
+      notices_enabled: "Send notices",
       auto_lc_subjects: "Auto LC subjects",
       copy_sources: "Copy sources",
     };
@@ -834,11 +836,12 @@ export function registerFinish(
       due_soon_days: "Days before due for a reminder",
       overdue_days: "Comma-separated days overdue for each notice, e.g. 1,14,28",
       desk_sound: "Set to 1 to play a tone on desk scan success or error",
+      notices_enabled: "Set to 1 to email due-date and overdue notices each morning. Leave blank while another system still sends them.",
     };
     const groups: { legend: string; keys: (typeof SETTING_KEYS)[number][] }[] = [
       { legend: "Library", keys: ["library_name", "library_short_name", "main_branch", "contact_email", "library_address", "opening_hours", "timezone"] },
       { legend: "Cards and borrowers", keys: ["card_prefix", "auto_approve_domains", "retention_years"] },
-      { legend: "Notices", keys: ["due_soon_days", "overdue_days"] },
+      { legend: "Notices", keys: ["notices_enabled", "due_soon_days", "overdue_days"] },
       { legend: "Desk and phone", keys: ["phone_circ_open", "desk_sound", "auto_lc_subjects", "analytics_token", "copy_sources"] },
     ];
     const booksKeySet = Boolean(values.google_books_api_key);

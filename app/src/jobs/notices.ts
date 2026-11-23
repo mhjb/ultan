@@ -9,7 +9,9 @@ export async function runNotices(
   now: Date,
   send: (message: { to: string; subject: string; text: string }) => Promise<SendResult>,
   sendPush?: (message: { endpoint: string; keys: string; text: string }) => Promise<SendResult>,
-): Promise<{ sent: number; failed: number }> {
+): Promise<{ sent: number; failed: number; skipped?: "disabled" }> {
+  // Off until staff turn it on (Settings → Notices), so a staging copy of real borrowers is never emailed by accident.
+  if ((await setting(db, "notices_enabled")) !== "1") return { sent: 0, failed: 0, skipped: "disabled" };
   const byPatron = await noticeGroups(db, now);
   let sent = 0;
   let failed = 0;

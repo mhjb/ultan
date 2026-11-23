@@ -38,6 +38,9 @@ import { flashRedirect, takeFlash } from "./web/flash.ts";
 import { isHtmx, renderDesk, renderDeskError } from "./web/htmx.ts";
 import { csrfField, Layout } from "./web/layout.tsx";
 import { PrivacyPage } from "./web/privacy.tsx";
+import { StaffOverduesPage } from "./web/overdues.tsx";
+import { organizeOverdues, overduesToCsv } from "./domain/overdues.ts";
+import { staffOverdues } from "./services/overdues.ts";
 import { type Mailer, signInMessage } from "./services/mail.ts";
 import { absoluteUrl, catalogueDescription, recordDescription, SocialHead } from "./web/seo.tsx";
 import { staffShell } from "./web/staff-context.ts";
@@ -2767,19 +2770,25 @@ export function createApp(db: Database, options: AppOptions = {}) {
   });
 
   app.get("/staff/reports/overdues", async (c) => {
-    const rows = await db.all<{ barcode: string; due_at: string }>(
-      "select i.barcode, l.due_at from loans l join items i on i.id = l.item_id where l.returned_at is null and l.due_at < ? order by l.due_at",
-      [now().toISOString()],
-    );
+    const branch = c.req.query("branch") ?? "";
+    const at = now();
+    const loans = await staffOverdues(db, at, branch ? { branch } : undefined);
     if (c.req.query("format") === "csv") {
-      return c.text(["barcode,due_at", ...rows.map((row) => `${row.barcode},${row.due_at}`)].join("\n"), 200, { "content-type": "text/csv; charset=utf-8" });
+      return c.text(overduesToCsv(loans, at), 200, {
+        "content-type": "text/csv; charset=utf-8",
+        "content-disposition": `attachment; filename="overdues-${at.toISOString().slice(0, 10)}.csv"`,
+      });
     }
+    const library = await identity(db);
     return c.html(
-      <Layout title="Overdues" {...staffShell(c)}>
-        <h1>Overdues</h1>
-        <p><a href="/staff/reports/overdues?format=csv">Download CSV</a></p>
-        <ul>{rows.map((row) => <li class="call">{row.barcode} due {row.due_at.slice(0, 10)}</li>)}</ul>
-      </Layout>,
+      <StaffOverduesPage
+        data={organizeOverdues(loans, at)}
+        branches={await branchOptions(db)}
+        selectedBranch={branch}
+        timeZone={library.zone}
+        now={at}
+        shell={staffShell(c, "/staff/reports/overdues")}
+      />,
     );
   });
 
@@ -2926,6 +2935,10 @@ export function createApp(db: Database, options: AppOptions = {}) {
       now: now(),
     });
     if (!result.ok) return c.html(<MessagePage title="Lost" message={result.message} staff />, 400);
+    const back = c.get("form").back ?? "";
+    if (back.startsWith("/staff/") && !back.startsWith("//")) {
+      return flashRedirect(c, back, c.get("form").lost === "1" ? `Marked ${c.get("form").barcode} lost.` : "Saved.");
+    }
     return flashRedirect(c, "/staff/items/lost", "Saved.");
   });
 
