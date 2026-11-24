@@ -100,14 +100,21 @@
   // UX-129: desk Scan sheet fills the nearest barcode field.
   const sheet = document.getElementById("desk-scan-sheet");
   let deskTarget = null;
+  let deskAutoSubmit = true;
   let deskStream = null;
   let deskScanning = false;
+  let deskTimer = 0;
+  const deskCanvas = document.createElement("canvas");
   const deskStatus = (message) => {
     const el = document.getElementById("desk-scan-status");
     if (el) el.textContent = message;
   };
   const stopDeskCamera = () => {
     deskScanning = false;
+    if (deskTimer) {
+      window.clearTimeout(deskTimer);
+      deskTimer = 0;
+    }
     if (deskStream) {
       deskStream.getTracks().forEach((track) => track.stop());
       deskStream = null;
@@ -126,10 +133,15 @@
   document.body.addEventListener("click", (event) => {
     const openBtn = event.target instanceof Element ? event.target.closest("[data-desk-scan]") : null;
     if (openBtn && sheet instanceof HTMLDialogElement) {
+      const targetSel = openBtn.getAttribute("data-scan-target");
       const row = openBtn.closest(".desk-barcode-row") || openBtn.closest(".desk-workspace");
-      deskTarget = row?.querySelector('input[name="barcode"]') || document.querySelector('input[name="barcode"]');
+      deskTarget =
+        (targetSel ? document.querySelector(targetSel) : null) ||
+        row?.querySelector('input[name="barcode"]') ||
+        document.querySelector('input[name="barcode"]');
+      deskAutoSubmit = openBtn.getAttribute("data-scan-submit") !== "0";
       sheet.showModal();
-      deskStatus("Point at the barcode");
+      void startDeskCamera();
       return;
     }
     if (event.target instanceof Element && event.target.closest("[data-desk-scan-close]")) {
@@ -145,33 +157,27 @@
     const startBtn = document.getElementById("desk-scan-start");
     const torch = document.getElementById("desk-torch");
     if (!(video instanceof HTMLVideoElement) || deskScanning) return;
-    deskScanning = true;
-    video.setAttribute("playsinline", "");
-    video.muted = true;
-    let Detector;
-    try {
-      deskStatus("Loading scanner…");
-      const load = (await import("/scan-detector.js")).loadBarcodeDetector;
-      Detector = await load();
-    } catch (err) {
-      console.error("desk scan detector", err);
-      const detail = err && err.message ? String(err.message) : "";
-      deskStatus(
-        /wasm|WebAssembly|CSP|compile|instantiate/i.test(detail)
-          ? "Scanner engine failed to load. Type the code instead."
-          : "Camera scanning is unavailable. Type the code instead."
-      );
-      deskScanning = false;
-      return;
-    }
     if (!navigator.mediaDevices?.getUserMedia) {
-      deskStatus("This browser cannot open the camera.");
-      deskScanning = false;
+      deskStatus(
+        !window.isSecureContext
+          ? "Camera scanning requires HTTPS. Open the site over HTTPS or type the code instead."
+          : "This browser cannot open the camera."
+      );
       return;
     }
+    deskScanning = true;
+    video.playsInline = true;
+    video.setAttribute("playsinline", "");
+    video.setAttribute("webkit-playsinline", "");
+    video.muted = true;
+    video.autoplay = true;
+
+    // Start detector import and camera capture together so iOS Safari keeps the tap gesture.
+    const detectorPromise = import("/scan-detector.js").then((mod) => mod.loadBarcodeDetector());
+    deskStatus("Opening camera…");
     try {
       deskStream = await navigator.mediaDevices.getUserMedia({
-        video: { facingMode: { ideal: "environment" } },
+        video: { facingMode: { ideal: "environment" }, width: { ideal: 1280 }, height: { ideal: 720 } },
         audio: false,
       });
     } catch {
@@ -184,13 +190,12 @@
       await video.play();
     } catch {
       deskStatus("Could not start the camera preview.");
-      deskScanning = false;
+      stopDeskCamera();
       return;
     }
     if (startBtn) startBtn.hidden = true;
-    deskStatus("Point at the barcode");
     const track = deskStream.getVideoTracks()[0];
-    const caps = track.getCapabilities ? track.getCapabilities() : {};
+    const caps = track && track.getCapabilities ? track.getCapabilities() : {};
     if (torch instanceof HTMLElement) {
       if (caps.torch) {
         torch.hidden = false;
@@ -199,12 +204,28 @@
         torch.hidden = true;
       }
     }
+    let Detector;
+    try {
+      deskStatus("Loading scanner…");
+      Detector = await detectorPromise;
+    } catch (err) {
+      console.error("desk scan detector", err);
+      const detail = err && err.message ? String(err.message) : "";
+      deskStatus(
+        /wasm|WebAssembly|CSP|compile|instantiate/i.test(detail)
+          ? "Scanner engine failed to load. Type the code instead."
+          : "Camera scanning is unavailable. Type the code instead."
+      );
+      stopDeskCamera();
+      return;
+    }
+    deskStatus("Point at the barcode");
     let detector;
     try {
       detector = new Detector({ formats: ["qr_code", "code_128", "code_39", "ean_13"] });
     } catch {
       deskStatus("Camera scanning is unavailable.");
-      deskScanning = false;
+      stopDeskCamera();
       return;
     }
     let last = "";
@@ -212,10 +233,21 @@
     const tick = async () => {
       if (!video.srcObject || !deskScanning) return;
       let codes = [];
-      try {
-        codes = await detector.detect(video);
-      } catch {
-        codes = [];
+      if (video.readyState >= 2 && video.videoWidth > 0 && video.videoHeight > 0) {
+        const scale = Math.min(1, 720 / video.videoWidth);
+        const w = Math.max(1, Math.round(video.videoWidth * scale));
+        const h = Math.max(1, Math.round(video.videoHeight * scale));
+        if (deskCanvas.width !== w) deskCanvas.width = w;
+        if (deskCanvas.height !== h) deskCanvas.height = h;
+        const ctx = deskCanvas.getContext("2d", { willReadFrequently: true });
+        if (ctx) {
+          ctx.drawImage(video, 0, 0, w, h);
+          try {
+            codes = await detector.detect(deskCanvas);
+          } catch {
+            codes = [];
+          }
+        }
       }
       const value = codes[0] && codes[0].rawValue;
       const at = Date.now();
@@ -225,15 +257,15 @@
         if (deskTarget instanceof HTMLInputElement) {
           deskTarget.value = value;
           deskTarget.focus();
-          deskTarget.form?.requestSubmit();
+          if (deskAutoSubmit) deskTarget.form?.requestSubmit();
         }
         if (navigator.vibrate) navigator.vibrate(50);
         closeDeskScan();
         return;
       }
-      requestAnimationFrame(() => {
+      deskTimer = window.setTimeout(() => {
         void tick();
-      });
+      }, 150);
     };
     void tick();
   }

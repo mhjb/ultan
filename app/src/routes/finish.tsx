@@ -31,6 +31,7 @@ import {
 import { normaliseHeading, subfields, tagOf, type MarcRecord } from "../domain/marc.ts";
 import { displayTitle } from "../domain/text.ts";
 import { checkinBarcode } from "../services/circulation.ts";
+import { monthlyVisionSpend } from "../services/imprint-extract.ts";
 import { searchNameAuthorities } from "../services/sru.ts";
 import { BarChart } from "../web/charts.tsx";
 import { csrfField, Layout } from "../web/layout.tsx";
@@ -78,6 +79,13 @@ const SETTING_KEYS = [
   "copy_sources",
   "desk_sound",
   "notices_enabled",
+  "vision_provider",
+  "vision_model",
+  "vision_gateway_url",
+  "vision_monthly_cap_nzd",
+  "vision_nzd_per_usd",
+  "vision_input_usd_per_m",
+  "vision_output_usd_per_m",
 ] as const;
 
 /** On/off settings: shown as checkboxes, stored as "1" when on and "" when off. */
@@ -826,6 +834,13 @@ export function registerFinish(
       notices_enabled: "Send notices",
       auto_lc_subjects: "Auto LC subjects",
       copy_sources: "Copy sources",
+      vision_provider: "Vision provider",
+      vision_model: "Vision model ID",
+      vision_gateway_url: "AI Gateway base URL",
+      vision_monthly_cap_nzd: "Monthly photo extraction cap (NZD)",
+      vision_nzd_per_usd: "NZD per USD rate",
+      vision_input_usd_per_m: "Input cost (USD per 1M tokens)",
+      vision_output_usd_per_m: "Output cost (USD per 1M tokens)",
     };
     const hints: Record<string, string> = {
       library_name: "Shown in the band, emails and labels",
@@ -846,13 +861,29 @@ export function registerFinish(
       { legend: "Cards and borrowers", keys: ["card_prefix", "auto_approve_domains", "retention_years"] },
       { legend: "Notices", keys: ["notices_enabled", "due_soon_days", "overdue_days"] },
       { legend: "Desk and phone", keys: ["phone_circ_open", "desk_sound", "auto_lc_subjects", "analytics_token", "copy_sources"] },
+      {
+        legend: "Photo extraction",
+        keys: [
+          "vision_provider",
+          "vision_model",
+          "vision_gateway_url",
+          "vision_monthly_cap_nzd",
+          "vision_nzd_per_usd",
+          "vision_input_usd_per_m",
+          "vision_output_usd_per_m",
+        ],
+      },
     ];
     const booksKeySet = Boolean(values.google_books_api_key);
+    const visionSpend = await monthlyVisionSpend(db, now());
     const { branchOptions } = await import("../services/lookups.ts");
     const branches = await branchOptions(db);
     return c.html(
       <Layout title="Settings" {...staffShell(c, "/staff/settings")} flash={takeFlash(c)}>
         <h1>Settings</h1>
+        <p class="muted">
+          <a href="/staff/sources">Manage catalogue sources</a> · Photo extraction spend ({visionSpend.month}): NZ${visionSpend.totalNzd.toFixed(4)} ({visionSpend.calls} call{visionSpend.calls === 1 ? "" : "s"}).
+        </p>
         <form class="stack" method="post" action="/staff/settings">
           {csrfField(c.get("csrf"))}
           <input type="hidden" name="settings_form" value="1" />
@@ -1316,7 +1347,7 @@ const KIOSK_JS = `(() => {
 })();
 `;
 
-const SW_JS = `const VERSION = "library-shell-3";
+const SW_JS = `const VERSION = "library-shell-5";
 self.addEventListener("install", (event) => {
   event.waitUntil(caches.open(VERSION).then((cache) => cache.addAll([
     "/", "/site.css", "/house-tokens.css", "/house-components.css", "/account", "/app",
@@ -1375,9 +1406,26 @@ const SCAN_JS = `(() => {
   let lastAt = 0;
   let stream = null;
   let scanning = false;
+  let scanTimer = 0;
+  const frameCanvas = document.createElement("canvas");
   const status = (message) => {
     const el = document.querySelector("#scan-status");
     if (el) el.textContent = message;
+  };
+  const stopCamera = () => {
+    scanning = false;
+    if (scanTimer) {
+      window.clearTimeout(scanTimer);
+      scanTimer = 0;
+    }
+    if (stream) {
+      stream.getTracks().forEach((track) => track.stop());
+      stream = null;
+    }
+    const video = document.querySelector("#camera");
+    if (video instanceof HTMLVideoElement) video.srcObject = null;
+    const torch = document.querySelector("#torch");
+    if (torch) torch.hidden = true;
   };
   const showResult = (value) => {
     const box = document.querySelector("#scan-result");
@@ -1385,7 +1433,16 @@ const SCAN_JS = `(() => {
     const start = document.querySelector("#scan");
     if (box) {
       box.hidden = false;
-      box.innerHTML = "<p><span class=\\"status good\\">✓</span> Read <span class=\\"call\\">" + value + "</span></p>";
+      box.textContent = "";
+      const p = document.createElement("p");
+      const badge = document.createElement("span");
+      badge.className = "status good";
+      badge.textContent = "✓";
+      const code = document.createElement("span");
+      code.className = "call";
+      code.textContent = value;
+      p.append(badge, " Read ", code);
+      box.appendChild(p);
     }
     if (actions) actions.hidden = false;
     if (start) start.hidden = true;
@@ -1422,36 +1479,28 @@ const SCAN_JS = `(() => {
     const torch = document.querySelector("#torch");
     if (!(video instanceof HTMLVideoElement) || !(input instanceof HTMLInputElement)) return;
     if (scanning) return;
+    if (!navigator.mediaDevices?.getUserMedia) {
+      status(
+        !window.isSecureContext
+          ? "Camera scanning requires HTTPS. Open the site over HTTPS or type the code instead."
+          : "This browser cannot open the camera. Type the code instead."
+      );
+      document.querySelector("#scan-form")?.removeAttribute("hidden");
+      return;
+    }
     scanning = true;
+    video.playsInline = true;
     video.setAttribute("playsinline", "");
     video.setAttribute("webkit-playsinline", "");
     video.muted = true;
-    let Detector;
-    try {
-      status("Loading scanner…");
-      const load = (await import("/scan-detector.js")).loadBarcodeDetector;
-      Detector = await load();
-    } catch (err) {
-      console.error("scan detector", err);
-      const detail = err && err.message ? String(err.message) : "";
-      status(
-        /wasm|WebAssembly|CSP|compile|instantiate/i.test(detail)
-          ? "Scanner engine failed to load. Type the code instead."
-          : "Camera scanning is unavailable. Type the code instead."
-      );
-      document.querySelector("#scan-form")?.removeAttribute("hidden");
-      scanning = false;
-      return;
-    }
-    if (!navigator.mediaDevices?.getUserMedia) {
-      status("This browser cannot open the camera. Type the code instead.");
-      document.querySelector("#scan-form")?.removeAttribute("hidden");
-      scanning = false;
-      return;
-    }
+    video.autoplay = true;
+
+    // Start detector import and camera capture together so iOS Safari keeps the tap gesture.
+    const detectorPromise = import("/scan-detector.js").then((mod) => mod.loadBarcodeDetector());
+    status("Opening camera…");
     try {
       stream = await navigator.mediaDevices.getUserMedia({
-        video: { facingMode: { ideal: "environment" } },
+        video: { facingMode: { ideal: "environment" }, width: { ideal: 1280 }, height: { ideal: 720 } },
         audio: false,
       });
     } catch {
@@ -1463,13 +1512,13 @@ const SCAN_JS = `(() => {
     video.srcObject = stream;
     try { await video.play(); } catch {
       status("Could not start the camera preview. Type the code instead.");
-      scanning = false;
+      stopCamera();
+      document.querySelector("#scan-form")?.removeAttribute("hidden");
       return;
     }
     if (startBtn) startBtn.hidden = true;
-    status("Point at the barcode on the back of the book");
     const track = stream.getVideoTracks()[0];
-    const caps = track.getCapabilities ? track.getCapabilities() : {};
+    const caps = track && track.getCapabilities ? track.getCapabilities() : {};
     if (torch instanceof HTMLElement) {
       if (caps.torch) {
         torch.hidden = false;
@@ -1478,25 +1527,54 @@ const SCAN_JS = `(() => {
         torch.hidden = true;
       }
     }
+    let Detector;
+    try {
+      status("Loading scanner…");
+      Detector = await detectorPromise;
+    } catch (err) {
+      console.error("scan detector", err);
+      const detail = err && err.message ? String(err.message) : "";
+      status(
+        /wasm|WebAssembly|CSP|compile|instantiate/i.test(detail)
+          ? "Scanner engine failed to load. Type the code instead."
+          : "Camera scanning is unavailable. Type the code instead."
+      );
+      stopCamera();
+      document.querySelector("#scan-form")?.removeAttribute("hidden");
+      return;
+    }
     let detector;
     try { detector = new Detector({ formats }); }
     catch {
       status("Camera scanning is unavailable. Type the code instead.");
-      scanning = false;
+      stopCamera();
+      document.querySelector("#scan-form")?.removeAttribute("hidden");
       return;
     }
+    status("Point at the barcode on the back of the book");
     const tick = async () => {
-      if (!video.srcObject) { scanning = false; return; }
+      if (!video.srcObject || !scanning) { scanning = false; return; }
       let codes = [];
-      try { codes = await detector.detect(video); }
-      catch (err) {
-        const message = err && err.message ? String(err.message) : "";
-        if (/unavailable|wasm|WebAssembly|CSP/i.test(message)) {
-          status("Camera scanning is unavailable. Type the code instead.");
-          scanning = false;
-          return;
+      if (video.readyState >= 2 && video.videoWidth > 0 && video.videoHeight > 0) {
+        const scale = Math.min(1, 720 / video.videoWidth);
+        const w = Math.max(1, Math.round(video.videoWidth * scale));
+        const h = Math.max(1, Math.round(video.videoHeight * scale));
+        if (frameCanvas.width !== w) frameCanvas.width = w;
+        if (frameCanvas.height !== h) frameCanvas.height = h;
+        const ctx = frameCanvas.getContext("2d", { willReadFrequently: true });
+        if (ctx) {
+          ctx.drawImage(video, 0, 0, w, h);
+          try { codes = await detector.detect(frameCanvas); }
+          catch (err) {
+            const message = err && err.message ? String(err.message) : "";
+            if (/unavailable|wasm|WebAssembly|CSP/i.test(message)) {
+              status("Camera scanning is unavailable. Type the code instead.");
+              stopCamera();
+              return;
+            }
+            codes = [];
+          }
         }
-        codes = [];
       }
       const value = codes[0] && codes[0].rawValue;
       const at = Date.now();
@@ -1505,6 +1583,7 @@ const SCAN_JS = `(() => {
         lastAt = at;
         input.value = value;
         showResult(value);
+        stopCamera();
         if (input.form && !input.form.hidden) input.form.requestSubmit();
         else if (input.form) {
           input.form.hidden = false;
@@ -1512,7 +1591,7 @@ const SCAN_JS = `(() => {
         }
         return;
       }
-      requestAnimationFrame(() => { void tick(); });
+      scanTimer = window.setTimeout(() => { void tick(); }, 150);
     };
     void tick();
   }

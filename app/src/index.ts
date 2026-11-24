@@ -25,6 +25,12 @@ export interface Env {
   EMAIL?: SendEmailBinding;
   /** Sender address on a domain onboarded to Email Sending. */
   EMAIL_FROM?: string;
+  /** Vision API key (Wrangler secret) for title-page extraction (IMG-3). */
+  VISION_API_KEY?: string;
+  /** Cloudflare AI Gateway base URL for OpenAI-compatible vision calls (IMG-6). */
+  AI_GATEWAY_URL?: string;
+  /** Optional Cloudflare AI Gateway auth token (Wrangler secret). */
+  AI_GATEWAY_TOKEN?: string;
 }
 
 function mailerFor(env: Env, name: () => string = libraryName): Mailer | undefined {
@@ -42,6 +48,9 @@ const worker = {
       missingUserAgentIsBot: true,
       allowDevSignIn: env.ALLOW_DEV_SIGN_IN === "1",
       mail: mailerFor(env),
+      visionApiKey: env.VISION_API_KEY,
+      aiGatewayUrl: env.AI_GATEWAY_URL,
+      aiGatewayToken: env.AI_GATEWAY_TOKEN,
     });
     return app.fetch(request);
   },

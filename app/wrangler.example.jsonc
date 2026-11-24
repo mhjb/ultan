@@ -19,6 +19,7 @@
   "send_email": [{ "name": "EMAIL" }],
   "vars": {
     "EMAIL_FROM": "library@notices.example.org.nz"
+    // Optional: "AI_GATEWAY_URL": "https://gateway.ai.cloudflare.com/v1/<account>/<gateway>/openai"
   },
   "r2_buckets": [
     {

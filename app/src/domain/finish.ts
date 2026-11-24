@@ -209,25 +209,7 @@ export function weeklySummary(revisions: { action: string; entityType: string; a
   return [...byActor.entries()].map(([actor, counts]) => ({ actor, ...counts }));
 }
 
-export const copySourceSchema = z.object({
-  name: z.string().min(1).max(80),
-  baseUrl: z.string().url().max(200),
-  isbnIndex: z.string().min(1).max(40),
-  titleIndex: z.string().min(1).max(40),
-  authorIndex: z.string().min(1).max(40),
-  schema: z.string().min(1).max(40),
-});
-
-export type CopySource = z.infer<typeof copySourceSchema>;
-
-export const defaultCopySource: CopySource = {
-  name: "Library of Congress",
-  baseUrl: "https://lx2.loc.gov/sru/lcdb",
-  isbnIndex: "bath.isbn",
-  titleIndex: "bath.title",
-  authorIndex: "bath.author",
-  schema: "marcxml",
-};
+export { copySourceSchema, defaultCopySource, type CopySource } from "./copy-cataloguing.ts";
 
 /** COPY-3: a minimal record, flagged for review. */
 export function openLibraryToMarc(book: {
@@ -359,7 +341,7 @@ export const KIOSK_IDLE_MS = 120_000;
 export const SCAN_FORMATS = ["qr_code", "code_128", "code_39", "ean_13"] as const;
 
 /** BRAND-2: secret keys — stored when set, never echoed back in the settings form. */
-export const SECRET_SETTING_KEYS = ["google_client_secret", "vapid_private_key", "topic_llm_key", "google_books_api_key"] as const;
+export const SECRET_SETTING_KEYS = ["google_client_secret", "vapid_private_key", "topic_llm_key", "google_books_api_key", "vision_api_key"] as const;
 
 export function settingIsSecret(key: string): boolean {
   return (SECRET_SETTING_KEYS as readonly string[]).includes(key);

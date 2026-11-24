@@ -1,5 +1,6 @@
 /** MARC-in-JSON, the stored form of a bibliographic or authority record. */
 
+import { z } from "zod";
 import { isbnIndexForms } from "./isbn.ts";
 import { normaliseForSearch, sortKey } from "./text.ts";
 
@@ -17,6 +18,22 @@ export type MarcRecord = {
   leader: string;
   fields: MarcField[];
 };
+
+export const marcDataFieldSchema = z.object({
+  ind1: z.string().max(1),
+  ind2: z.string().max(1),
+  subfields: z.array(z.record(z.string().min(1).max(2), z.string())),
+});
+
+export const marcFieldSchema = z.record(
+  z.string().regex(/^\d{3}$/),
+  z.union([z.string(), marcDataFieldSchema]),
+);
+
+export const marcRecordSchema = z.object({
+  leader: z.string().max(64),
+  fields: z.array(marcFieldSchema).max(500),
+});
 
 export type ExtractedRecord = {
   title: string;
@@ -60,24 +77,28 @@ function decodeXml(value: string): string {
 }
 
 export function marcXmlToRecord(xml: string): MarcRecord {
-  const leader = decodeXml(xml.match(/<leader>([^<]*)<\/leader>/)?.[1] ?? EMPTY_LEADER);
+  const leader = decodeXml(xml.match(/<(?:\w+:)?leader>([^<]*)<\/(?:\w+:)?leader>/)?.[1] ?? EMPTY_LEADER);
   const fields: MarcField[] = [];
-  for (const match of xml.matchAll(/<(controlfield|datafield)\s+tag="([^"]+)"([^>]*)>([\s\S]*?)<\/\1>/g)) {
-    const tag = match[2] ?? "";
-    const body = match[4] ?? "";
+  for (const match of xml.matchAll(/<(?:\w+:)?(controlfield|datafield)\b([^>]*)>([\s\S]*?)<\/(?:\w+:)?\1>/g)) {
+    const attrs = match[2] ?? "";
+    const tagMatch = /\btag=(["'])([^"']+)\1/.exec(attrs);
+    const tag = tagMatch?.[2] ?? "";
+    if (!/^\d{3}$/.test(tag)) continue;
+    const body = match[3] ?? "";
     if (match[1] === "controlfield") {
       fields.push({ [tag]: decodeXml(body) });
       continue;
     }
-    const attrs = match[3] ?? "";
     const subfieldList: MarcSubfield[] = [];
-    for (const sub of body.matchAll(/<subfield code="([^"]+)">([^<]*)<\/subfield>/g)) {
-      subfieldList.push({ [sub[1] ?? ""]: decodeXml(sub[2] ?? "") });
+    for (const sub of body.matchAll(/<(?:\w+:)?subfield\b[^>]*\bcode=(["'])([^"']+)\1[^>]*>([\s\S]*?)<\/(?:\w+:)?subfield>/g)) {
+      subfieldList.push({ [sub[2] ?? ""]: decodeXml(sub[3] ?? "") });
     }
+    const ind1 = (/\bind1=(["'])([^"']*)\1/.exec(attrs)?.[2] || " ").slice(0, 1);
+    const ind2 = (/\bind2=(["'])([^"']*)\1/.exec(attrs)?.[2] || " ").slice(0, 1);
     fields.push({
       [tag]: {
-        ind1: attrs.match(/ind1="([^"]*)"/)?.[1] || " ",
-        ind2: attrs.match(/ind2="([^"]*)"/)?.[1] || " ",
+        ind1,
+        ind2,
         subfields: subfieldList,
       },
     });
@@ -87,7 +108,10 @@ export function marcXmlToRecord(xml: string): MarcRecord {
 
 /** Every MARCXML record in a collection, bibliographic and authority alike. */
 export function marcXmlCollection(xml: string): MarcRecord[] {
-  return xml.split(/<record\b/).slice(1).map((chunk) => marcXmlToRecord(`<record${chunk.split("</record>")[0] ?? ""}</record>`));
+  return xml
+    .split(/<(?:\w+:)?record(?=[\s>])/)
+    .slice(1)
+    .map((chunk) => marcXmlToRecord(`<record${chunk.split(/<\/(?:\w+:)?record>/)[0] ?? ""}</record>`));
 }
 
 export function subfields(field: MarcField): MarcSubfield[] {
@@ -140,8 +164,8 @@ export function extractRecord(record: MarcRecord): ExtractedRecord {
   const yearSource = first(record, "264", "c") || first(record, "260", "c");
   const pubYear = yearSource.match(/\d{4}/)?.[0] ?? "";
   const isbns = fieldsWithTag(record, "020").flatMap((field) => isbnIndexForms(subfield(field, "a")));
-  const classNumber = first(record, "050", "a");
-  const cutter = first(record, "050", "b");
+  const classNumber = first(record, "050", "a") || first(record, "090", "a");
+  const cutter = first(record, "050", "a") ? first(record, "050", "b") : first(record, "090", "b");
   const subjects = record.fields
     .filter((field) => /^6/.test(tagOf(field)))
     .map((field) =>
@@ -186,14 +210,21 @@ export function authorityLinks(record: MarcRecord): AuthorityLink[] {
 
 export type QuickForm = {
   title: string;
+  subtitle?: string;
+  statementOfResponsibility?: string;
   author: string;
+  contributors?: { name: string; role?: string }[];
   isbn: string;
+  lccn?: string;
   edition: string;
+  place?: string;
   publisher: string;
   pubYear: string;
   extent: string;
   series: string;
+  seriesNumber?: string;
   note: string;
+  note588?: string;
   summary: string;
   subjects: string[];
   lcClass: string;
@@ -214,6 +245,7 @@ export function marcFromQuickForm(form: QuickForm): MarcRecord {
       },
     });
   };
+  if (form.lccn?.trim()) push("010", " ", " ", [["a", form.lccn.trim()]]);
   if (form.isbn.trim()) push("020", " ", " ", [["a", form.isbn.trim()]]);
   if (form.lcClass.trim() || form.lcCutter.trim()) {
     push("050", " ", "4", [
@@ -223,20 +255,39 @@ export function marcFromQuickForm(form: QuickForm): MarcRecord {
   }
   if (form.dewey.trim()) push("082", " ", "4", [["a", form.dewey.trim()]]);
   if (form.author.trim()) push("100", "1", " ", [["a", form.author.trim()]]);
-  push("245", form.author.trim() ? "1" : "0", "0", [["a", form.title.trim()]]);
+  push("245", form.author.trim() ? "1" : "0", "0", [
+    ["a", form.title.trim()],
+    ["b", form.subtitle?.trim() ?? ""],
+    ["c", form.statementOfResponsibility?.trim() ?? ""],
+  ]);
   if (form.edition.trim()) push("250", " ", " ", [["a", form.edition.trim()]]);
-  if (form.publisher.trim() || form.pubYear.trim()) {
+  if (form.place?.trim() || form.publisher.trim() || form.pubYear.trim()) {
     push("264", " ", "1", [
+      ["a", form.place?.trim() ?? ""],
       ["b", form.publisher.trim()],
       ["c", form.pubYear.trim()],
     ]);
   }
   if (form.extent.trim()) push("300", " ", " ", [["a", form.extent.trim()]]);
-  if (form.series.trim()) push("490", "0", " ", [["a", form.series.trim()]]);
+  if (form.series.trim() || form.seriesNumber?.trim()) {
+    push("490", "0", " ", [
+      ["a", form.series.trim()],
+      ["v", form.seriesNumber?.trim() ?? ""],
+    ]);
+  }
   if (form.note.trim()) push("500", " ", " ", [["a", form.note.trim()]]);
   if (form.summary.trim()) push("520", " ", " ", [["a", form.summary.trim()]]);
+  if (form.note588?.trim()) push("588", " ", " ", [["a", form.note588.trim()]]);
   for (const subject of form.subjects) {
     if (subject.trim()) push("650", " ", "0", [["a", subject.trim()]]);
+  }
+  for (const contributor of form.contributors ?? []) {
+    if (contributor.name.trim()) {
+      push("700", "1", " ", [
+        ["a", contributor.name.trim()],
+        ["e", contributor.role?.trim() ?? ""],
+      ]);
+    }
   }
   return { leader: EMPTY_LEADER, fields };
 }
@@ -317,14 +368,17 @@ export function marcFromLines(text: string): { ok: true; record: MarcRecord } | 
 }
 
 export function duplicateWarning(
-  records: { id: number; title: string; author: string; isbns: string[] }[],
-  candidate: { id: number; title: string; author: string; isbns: string[] },
+  records: { id: number; title: string; author: string; isbns: string[]; lccn?: string }[],
+  candidate: { id: number; title: string; author: string; isbns: string[]; lccn?: string },
 ): string | null {
   const key = (title: string, author: string) => normaliseForSearch(`${title} ${author}`);
+  const normLccn = (value: string | undefined) => (value ?? "").replace(/\s+/g, "").toLowerCase();
   const mine = key(candidate.title, candidate.author);
+  const myLccn = normLccn(candidate.lccn);
   for (const record of records) {
     if (record.id === candidate.id) continue;
     if (candidate.isbns.some((isbn) => isbn && record.isbns.includes(isbn))) return `ISBN already on record ${record.id}.`;
+    if (myLccn && normLccn(record.lccn) === myLccn) return `LCCN already on record ${record.id}.`;
     if (mine && key(record.title, record.author) === mine) return `Title and author already on record ${record.id}.`;
   }
   return null;

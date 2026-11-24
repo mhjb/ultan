@@ -15,7 +15,6 @@ const desk = [
 
 const catalogue = [
   { href: "/staff/records/new", label: "Add a record" },
-  { href: "/staff/copy", label: "Copy a record" },
   { href: "/staff/call-numbers", label: "Needs a call number" },
   { href: "/staff/covers", label: "Needs a cover" },
   { href: "/staff/authorities", label: "Authorities" },
@@ -41,6 +40,7 @@ const setup = [
   { href: "/staff/rules", label: "Loan rules" },
   { href: "/staff/calendar", label: "Closed days" },
   { href: "/staff/branches", label: "Branches" },
+  { href: "/staff/sources", label: "Catalogue sources" },
   { href: "/staff/settings", label: "Settings" },
   { href: "/staff/users", label: "Staff and kiosks" },
   { href: "/staff/notices/template", label: "Notice template" },

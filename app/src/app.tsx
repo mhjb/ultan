@@ -15,8 +15,19 @@ import {
   replaceTitle245,
   titleNeedsCleanup,
 } from "./domain/cleanup.ts";
-import { analyticsToken, copySourceSchema, defaultCopySource, nearDuplicateGroups, nearHeadingMatches, staffMayUseBranch, usageEvent, weeklySummary } from "./domain/finish.ts";
-import { duplicateWarning, extractRecord, linkExactHeadings, marcFromLines, marcFromQuickForm, marcToLines, normaliseHeading, overlayMarc, type MarcRecord } from "./domain/marc.ts";
+import {
+  cleanImportedMarc,
+  copySourceSchema,
+  createRateLimiter,
+  defaultCopySources,
+  formatCopyRevisionSource,
+  normaliseCopyQuery,
+  parseCopySources,
+  type CopySource,
+} from "./domain/copy-cataloguing.ts";
+import { analyticsToken, build008, nearDuplicateGroups, nearHeadingMatches, staffMayUseBranch, usageEvent, weeklySummary } from "./domain/finish.ts";
+import { imprintToDraftForm, queryFromExtraction, type ImprintDraftForm, type PhotoSlot } from "./domain/imprint.ts";
+import { duplicateWarning, extractRecord, linkExactHeadings, marcFromLines, marcFromQuickForm, marcRecordSchema, marcToLines, normaliseHeading, overlayMarc, type MarcRecord } from "./domain/marc.ts";
 import { googleNameFill, loanIdsToAnonymise, nextCardNumber, patronPhotoKey, registrationIsApproved } from "./domain/patrons.ts";
 import { displayTitle } from "./domain/text.ts";
 import type { Database } from "./db/database.ts";
@@ -53,10 +64,11 @@ import {
   fetchOpenLibraryCoverById,
   suggestOpenLibraryCovers,
 } from "./services/covers.ts";
-import { fetchOpenLibrary } from "./services/openlibrary.ts";
+import { extractFromImprintPhotos, loadVisionConfig, monthlyVisionSpend } from "./services/imprint-extract.ts";
 import { registerFinish } from "./routes/finish.tsx";
 import { fetchGooglePicture } from "./services/patron-photo.ts";
-import { searchLibraryOfCongress } from "./services/sru.ts";
+import { searchCatalogueSources, testCatalogueSource } from "./services/sru.ts";
+import { AddRecordPage, CandidateList, CopySourcesPage, type SourceTestOutcome } from "./web/add-record.tsx";
 import type { ObjectBucket, StoredObject } from "./storage.ts";
 import { branchOptions, loadCodeLabels, lookupOptions } from "./services/lookups.ts";
 import {
@@ -118,6 +130,12 @@ export type AppOptions = {
   allowDevSignIn?: boolean;
   /** Outgoing email (sign-in links). Without it the email sign-in form is hidden. */
   mail?: Mailer;
+  /** Vision API key (Wrangler secret) for title-page photo extraction. */
+  visionApiKey?: string;
+  /** Cloudflare AI Gateway base URL for vision calls. */
+  aiGatewayUrl?: string;
+  /** Optional Cloudflare AI Gateway auth token. */
+  aiGatewayToken?: string;
 };
 
 type SessionRow = {
@@ -372,6 +390,89 @@ async function patronLoans(db: Database, id: number) {
 export function createApp(db: Database, options: AppOptions = {}) {
   const app = new Hono<{ Variables: Vars }>();
   const now = () => options.now?.() ?? new Date();
+  const copySearchLimiter = createRateLimiter({ limit: 30, windowMs: 60_000 });
+
+  async function resolveDefaultBranch(
+    c: Context<{ Variables: Vars }>,
+    branches: { code: string; label: string }[],
+  ): Promise<string> {
+    const valid = new Set(branches.map((b) => b.code));
+    const remembered = getCookie(c, "record_branch");
+    if (remembered && valid.has(remembered)) return remembered;
+    const staffBranch = await db.get<{ branch_code: string | null }>(
+      "select branch_code from staff_users where email = ?",
+      [c.get("email")],
+    );
+    if (staffBranch?.branch_code && valid.has(staffBranch.branch_code)) return staffBranch.branch_code;
+    const main = (await setting(db, "main_branch")) ?? "";
+    if (main && valid.has(main)) return main;
+    return branches[0]?.code ?? "";
+  }
+
+  async function visionStatusSummary() {
+    const config = await loadVisionConfig(db, { gatewayUrl: options.aiGatewayUrl });
+    const spend = await monthlyVisionSpend(db, now());
+    return {
+      configured: Boolean(options.visionApiKey?.trim()),
+      capReached: config.monthlyCapNzd > 0 && spend.totalNzd >= config.monthlyCapNzd,
+      spentNzd: spend.totalNzd,
+      capNzd: config.monthlyCapNzd,
+      model: config.model,
+    };
+  }
+
+  async function renderAddRecord(
+    c: Context<{ Variables: Vars }>,
+    overrides: Partial<{
+      path: string;
+      query: string;
+      authorQuery: string;
+      yearQuery: string;
+      searched: boolean;
+      outcomes: Awaited<ReturnType<typeof searchCatalogueSources>>["outcomes"];
+      candidates: Awaited<ReturnType<typeof searchCatalogueSources>>["candidates"];
+      searchError: string;
+      photoError: string;
+      photoMatchedCatalog: boolean;
+      draft: ImprintDraftForm | null;
+      blankValues: Record<string, string>;
+      blankError: string;
+    }> = {},
+  ) {
+    const branches = await branchOptions(db);
+    const itemTypes = await lookupOptions(db, "item_type");
+    const collections = await lookupOptions(db, "collection");
+    const barcodes = await db.all<{ barcode: string }>("select barcode from items");
+    const nextBarcode = nextItemBarcode(barcodes.map((row) => row.barcode), now().getUTCFullYear());
+    const defaultBranch = await resolveDefaultBranch(c, branches);
+    const visionStatus = await visionStatusSummary();
+    return (
+      <AddRecordPage
+        csrf={c.get("csrf")}
+        path={overrides.path ?? c.req.path}
+        staffEmail={c.get("email")}
+        isAdmin={c.get("staffRole") === "admin"}
+        query={overrides.query ?? ""}
+        authorQuery={overrides.authorQuery ?? ""}
+        yearQuery={overrides.yearQuery ?? ""}
+        searched={overrides.searched ?? false}
+        outcomes={overrides.outcomes ?? []}
+        candidates={overrides.candidates ?? []}
+        searchError={overrides.searchError}
+        photoError={overrides.photoError}
+        photoMatchedCatalog={overrides.photoMatchedCatalog}
+        draft={overrides.draft ?? null}
+        visionStatus={visionStatus}
+        nextBarcode={nextBarcode}
+        branches={branches}
+        defaultBranch={defaultBranch}
+        itemTypes={itemTypes}
+        collections={collections}
+        blankValues={overrides.blankValues}
+        blankError={overrides.blankError}
+      />
+    );
+  }
 
   app.use("*", async (c, next) => {
     const library = await identity(db);
@@ -1325,74 +1426,179 @@ export function createApp(db: Database, options: AppOptions = {}) {
     return c.redirect("/staff/patrons");
   });
 
-  app.get("/staff/copy", async (c) => {
-    const query = c.req.query("q") ?? "";
-    let hits: Awaited<ReturnType<typeof searchLibraryOfCongress>> = [];
-    let failure = "";
-    if (query) {
-      try {
-        let source = defaultCopySource;
-        const configured = await setting(db, "copy_sources");
-        if (configured) {
-          const parsed = z.array(copySourceSchema).safeParse(JSON.parse(configured));
-          if (parsed.success && parsed.data[0]) source = parsed.data[0];
-        }
-        hits = await searchLibraryOfCongress(query, options.fetch, source);
-        if (hits.length === 0 && query.replace(/[^0-9Xx]/g, "").length >= 10) {
-          const marc = await fetchOpenLibrary(query, options.fetch);
-          if (marc) {
-            const extracted = extractRecord(marc);
-            hits = [{ title: extracted.title, author: extracted.author, isbn: extracted.isbns[0] ?? "", marc }];
-          }
-        }
-      } catch (error) {
-        failure = error instanceof Error ? error.message : "The lookup failed.";
+  async function handleCopySearchPage(c: Context<{ Variables: Vars }>, path: string) {
+    const query = (c.req.query("q") ?? "").trim();
+    const authorQuery = (c.req.query("author") ?? "").trim();
+    const yearQuery = (c.req.query("year") ?? "").trim();
+    const hasSearch = Boolean(query || authorQuery || yearQuery);
+    let searched = false;
+    let outcomes: Awaited<ReturnType<typeof searchCatalogueSources>>["outcomes"] = [];
+    let candidates: Awaited<ReturnType<typeof searchCatalogueSources>>["candidates"] = [];
+
+    if (hasSearch) {
+      const rate = copySearchLimiter.check(c.get("email") || "staff", now().getTime());
+      if (!rate.allowed) {
+        return c.html(
+          await renderAddRecord(c, {
+            path,
+            query,
+            authorQuery,
+            yearQuery,
+            searchError: `Too many catalogue searches. Try again in ${rate.retryAfterSeconds} seconds.`,
+          }),
+          429,
+        );
       }
+      const sources = parseCopySources(await setting(db, "copy_sources"));
+      const result = await searchCatalogueSources(
+        { q: query, author: authorQuery, year: yearQuery },
+        sources,
+        { fetch: options.fetch },
+      );
+      searched = result.query.kind !== "empty";
+      outcomes = result.outcomes;
+      candidates = result.candidates;
     }
+
     return c.html(
-      <Layout title="Copy a record" {...staffShell(c)}>
-        <h1>Copy a record</h1>
-        <p>An ISBN goes straight to a Library of Congress search.</p>
-        <form class="stack" action="/staff/copy" method="get">
-          <label class="field">ISBN or title
-            <input class="medium" type="search" name="q" value={query} placeholder="ISBN or title" />
-          </label>
-          <button class="btn primary" type="submit">Search Library of Congress</button>
-        </form>
-        {failure ? <p class="banner" id="copy-error" role="alert">{failure}</p> : null}
-        <ul class="hits">
-          {hits.map((hit) => (
-            <li>
-              <span>{hit.title}</span>
-              <span class="muted">{hit.author}</span>
-              <form class="stack" method="post" action="/staff/copy">
-                {csrfField(c.get("csrf"))}
-                <input type="hidden" name="marc" value={JSON.stringify(hit.marc)} />
-                <label class="field">Overlay record
-                  <input class="short" name="record" placeholder="id" />
-                </label>
-                <button class="btn secondary" type="submit">Import</button>
-              </form>
-            </li>
-          ))}
-        </ul>
-      </Layout>,
+      await renderAddRecord(c, {
+        path,
+        query,
+        authorQuery,
+        yearQuery,
+        searched,
+        outcomes,
+        candidates,
+      }),
     );
+  }
+
+  app.get("/staff/copy", async (c) => handleCopySearchPage(c, "/staff/records/new"));
+
+  app.get("/staff/records/search/stream", async (c) => {
+    const rate = copySearchLimiter.check(c.get("email") || "staff", now().getTime());
+    if (!rate.allowed) {
+      return c.text(`Too many catalogue searches. Try again in ${rate.retryAfterSeconds}s.`, 429, {
+        "retry-after": String(rate.retryAfterSeconds),
+      });
+    }
+    const q = (c.req.query("q") ?? "").trim();
+    const author = (c.req.query("author") ?? "").trim();
+    const year = (c.req.query("year") ?? "").trim();
+    const parsedQuery = normaliseCopyQuery({ q, author, year });
+    if (parsedQuery.kind === "empty") {
+      return c.text("Search query required.", 400);
+    }
+
+    const sources = parseCopySources(await setting(db, "copy_sources"));
+    const csrf = c.get("csrf");
+    const encoder = new TextEncoder();
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        const send = (event: string, data: unknown) => {
+          controller.enqueue(encoder.encode(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`));
+        };
+        const settled: Awaited<ReturnType<typeof searchCatalogueSources>>["outcomes"] = [];
+        void searchCatalogueSources(
+          { q, author, year },
+          sources,
+          {
+            fetch: options.fetch,
+            onSourceResult: async (outcome, partialCandidates) => {
+              settled.push(outcome);
+              settled.sort((a, b) => a.source.sortOrder - b.source.sortOrder);
+              send("source", {
+                source: outcome.source,
+                ok: outcome.ok,
+                timedOut: outcome.timedOut,
+                error: outcome.error,
+                elapsedMs: outcome.elapsedMs,
+                count: outcome.hits.length,
+              });
+              const html = (
+                <CandidateList csrf={csrf} candidates={partialCandidates} outcomes={settled} searched />
+              ).toString();
+              send("update", { html, count: partialCandidates.length });
+            },
+          },
+        )
+          .then((finalResult) => {
+            const html = (
+              <CandidateList
+                csrf={csrf}
+                candidates={finalResult.candidates}
+                outcomes={finalResult.outcomes}
+                searched
+              />
+            ).toString();
+            send("update", { html, count: finalResult.candidates.length });
+            send("done", {
+              totalCandidates: finalResult.candidates.length,
+              totalSources: finalResult.outcomes.length,
+              failedCount: finalResult.outcomes.filter((o) => !o.ok).length,
+            });
+            controller.close();
+          })
+          .catch((error: unknown) => {
+            send("error", { message: error instanceof Error ? error.message : "Search failed." });
+            controller.close();
+          });
+      },
+    });
+
+    return new Response(stream, {
+      status: 200,
+      headers: {
+        "content-type": "text/event-stream; charset=utf-8",
+        "cache-control": "no-cache",
+      },
+    });
   });
 
   app.post("/staff/copy", async (c) => {
-    const marc = parseMarc(c.get("form").marc ?? "");
-    if (!marc) return c.html(<ErrorPage title="Form" message="That form was not valid." staff action={{ href: "/staff", label: "Staff home" }} />, 400);
-    const recordId = Number(c.get("form").record || "0");
+    const form = c.get("form");
+    const rawMarc = parseMarc(form.marc ?? "");
+    const validatedMarc = rawMarc ? marcRecordSchema.safeParse(rawMarc) : null;
+    if (!validatedMarc || !validatedMarc.success) {
+      return c.html(<ErrorPage title="Form" message="That form was not valid." staff action={{ href: "/staff", label: "Staff home" }} />, 400);
+    }
+    const cleaned = cleanImportedMarc(validatedMarc.data, form.sourceCode ?? "");
+    const authorities = await db.all<{ id: number; heading: string; heading_norm: string }>(
+      "select id, heading, heading_norm from authorities",
+    );
+    const marc = linkExactHeadings(cleaned, authorities.map((row) => ({ id: row.id, headingNorm: row.heading_norm })));
+    const extracted = extractRecord(marc);
+    const others = await db.all<{ id: number; title: string; author: string; isbns: string; lccn: string }>(
+      "select id, title, author, isbns, lccn from records",
+    );
+    const revisionSource = formatCopyRevisionSource(form.sourceName ?? "");
+    const recordId = Number(form.record || "0");
+    let targetId = recordId;
+
     if (recordId > 0) {
       const existing = await db.get<{ marc: string }>("select marc from records where id = ?", [recordId]);
       if (!existing) return c.html(<ErrorPage title="Not found" message="Record not found." staff action={{ href: "/staff", label: "Staff home" }} />, 404);
       const local = JSON.parse(existing.marc) as MarcRecord;
-      await updateRecord(db, recordId, overlayMarc(local, marc), { now: now().toISOString(), actor: c.get("email"), source: "copy cataloguing" });
-      return c.redirect(`/staff/records/${recordId}`);
+      await updateRecord(db, recordId, overlayMarc(local, marc), { now: now().toISOString(), actor: c.get("email"), source: revisionSource });
+    } else {
+      targetId = await insertRecord(db, marc, { now: now().toISOString(), actor: c.get("email"), source: revisionSource });
     }
-    const id = await insertRecord(db, marc, { now: now().toISOString(), actor: c.get("email"), source: "copy cataloguing" });
-    return c.redirect(`/staff/records/${id}`);
+
+    const warning = [
+      duplicateWarning(
+        others.map((row) => ({ id: row.id, title: row.title, author: row.author, isbns: JSON.parse(row.isbns) as string[], lccn: row.lccn })),
+        { id: targetId, title: extracted.title, author: extracted.author, isbns: extracted.isbns, lccn: extracted.lccn },
+      ),
+      extracted.callNumber ? lcShapeWarning(extracted.callNumber) : "",
+      nearHeadingMatches(extracted.author, authorities.map((row) => ({ id: row.id, heading: row.heading, headingNorm: row.heading_norm })))
+        .map((match) => `Near match: ${match.heading}`)
+        .join(" "),
+    ].filter(Boolean).join(" ");
+
+    if (form.after === "copy") {
+      return c.redirect(`/staff/records/${targetId}?addCopy=1${warning ? `&warning=${encodeURIComponent(warning)}` : ""}#add-copy`);
+    }
+    return c.redirect(warning ? `/staff/records/${targetId}?warning=${encodeURIComponent(warning)}` : `/staff/records/${targetId}`);
   });
 
   app.post("/staff/backup", async (c) => {
@@ -1589,67 +1795,179 @@ export function createApp(db: Database, options: AppOptions = {}) {
     );
   });
 
-  app.get("/staff/records/new", async (c) => {
-    const branches = await branchOptions(db);
-    const itemTypes = await lookupOptions(db, "item_type");
+  app.get("/staff/records/new", async (c) => handleCopySearchPage(c, "/staff/records/new"));
+
+  app.post("/staff/records/extract", async (c) => {
+    const files = c.get("files");
+    const slotMap: [string, PhotoSlot][] = [
+      ["photo1", "title_page"],
+      ["photo2", "imprint_page"],
+      ["photo3", "cover_spine"],
+    ];
+    const photos: { slot: PhotoSlot; bytes: Uint8Array; type: string }[] = [];
+    for (const [key, slot] of slotMap) {
+      const file = files[key];
+      if (!file || file.bytes.byteLength === 0) continue;
+      if (file.bytes.byteLength > 4 * 1024 * 1024) {
+        return c.html(
+          await renderAddRecord(c, {
+            path: "/staff/records/new",
+            photoError: "Each photograph must be under 4 MB.",
+          }),
+          400,
+        );
+      }
+      if (!/^image\/(jpeg|png|webp)$/i.test(file.type)) {
+        return c.html(
+          await renderAddRecord(c, {
+            path: "/staff/records/new",
+            photoError: "Photographs must be JPEG, PNG, or WebP.",
+          }),
+          400,
+        );
+      }
+      photos.push({ slot, bytes: file.bytes, type: file.type });
+    }
+
+    const extracted = await extractFromImprintPhotos(db, {
+      photos,
+      actor: c.get("email"),
+      now: now(),
+      apiKey: options.visionApiKey,
+      gatewayUrl: options.aiGatewayUrl,
+      gatewayToken: options.aiGatewayToken,
+      fetch: options.fetch,
+    });
+    if (!extracted.ok) {
+      return c.html(
+        await renderAddRecord(c, {
+          path: "/staff/records/new",
+          photoError: extracted.message,
+        }),
+        extracted.status === 429 ? 429 : extracted.status === 400 ? 400 : 502,
+      );
+    }
+
+    const draft = imprintToDraftForm(extracted.extraction, now().toISOString());
+    const autoQuery = queryFromExtraction(extracted.extraction);
+    if (autoQuery) {
+      const sources = parseCopySources(await setting(db, "copy_sources"));
+      const search = await searchCatalogueSources(autoQuery, sources, { fetch: options.fetch });
+      if (search.candidates.length > 0) {
+        return c.html(
+          await renderAddRecord(c, {
+            path: "/staff/records/new",
+            query: autoQuery.isbn || autoQuery.title || "",
+            authorQuery: autoQuery.author ?? "",
+            yearQuery: autoQuery.year ?? "",
+            searched: true,
+            outcomes: search.outcomes,
+            candidates: search.candidates,
+            photoMatchedCatalog: true,
+            draft,
+          }),
+        );
+      }
+      return c.html(
+        await renderAddRecord(c, {
+          path: "/staff/records/new",
+          query: autoQuery.isbn || autoQuery.title || "",
+          authorQuery: autoQuery.author ?? "",
+          yearQuery: autoQuery.year ?? "",
+          searched: true,
+          outcomes: search.outcomes,
+          candidates: [],
+          draft,
+        }),
+      );
+    }
+
     return c.html(
-      <Layout title="New record" {...staffShell(c)}>
-        <h1>New record</h1>
-        <form class="stack" method="post" action="/staff/records">
-          {csrfField(c.get("csrf"))}
-          <label class="field">Title <span class="required-note">Required</span>
-            <input class="medium" name="title" required />
-          </label>
-          <label class="field">Author <input class="medium" name="author" /></label>
-          <label class="field">ISBN <input class="short" name="isbn" /></label>
-          <label class="field">LC class <input class="short" name="lcClass" /></label>
-          <label class="field">Cutter <input class="short" name="lcCutter" /></label>
-          <label class="field">Barcode <span class="required-note">Required</span>
-            <input class="short" name="barcode" required />
-          </label>
-          <label class="field">Home branch <span class="required-note">Required</span>
-            <select class="medium" name="branch" required>
-              {branches.map((option) => <option value={option.code}>{option.label}</option>)}
-            </select>
-          </label>
-          <label class="field">Item type
-            <select class="medium" name="itemType">
-              {(itemTypes.length ? itemTypes : [{ code: "BOOK", label: "Book" }]).map((option) => (
-                <option value={option.code} selected={option.code === "BOOK"}>{option.label}</option>
-              ))}
-            </select>
-          </label>
-          <button class="btn primary" type="submit">Save</button>
-        </form>
-      </Layout>,
+      await renderAddRecord(c, {
+        path: "/staff/records/new",
+        draft,
+      }),
     );
+  });
+
+  const extraMarcSchema = z.object({
+    note588: z.string().max(400).optional(),
+    statementOfResponsibility: z.string().max(400).optional(),
+    contributors: z.array(z.object({ name: z.string().max(200), role: z.string().max(100).optional() })).optional(),
+    lccn: z.string().max(40).optional(),
+    language: z.string().max(20).optional(),
   });
 
   app.post("/staff/records", async (c) => {
     const form = c.get("form");
     const title = z.string().min(1).parse(form.title);
-    const marc = marcFromQuickForm({
+    let extra: z.infer<typeof extraMarcSchema> = {};
+    if (form.extraMarc?.trim()) {
+      try {
+        const parsedExtra = extraMarcSchema.safeParse(JSON.parse(form.extraMarc));
+        if (parsedExtra.success) extra = parsedExtra.data;
+      } catch {
+        // Ignore malformed optional extraMarc JSON.
+      }
+    }
+    const subjects = (form.subjectsText ?? "")
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter(Boolean);
+    const pubYear = (form.pubYear ?? "").trim();
+    let marc = marcFromQuickForm({
       title,
+      subtitle: form.subtitle ?? "",
+      statementOfResponsibility: extra.statementOfResponsibility ?? "",
       author: form.author ?? "",
+      contributors: extra.contributors,
       isbn: form.isbn ?? "",
-      edition: "",
-      publisher: "",
-      pubYear: "",
-      extent: "",
-      series: "",
-      note: "",
-      summary: "",
-      subjects: [],
+      lccn: extra.lccn ?? "",
+      edition: form.edition ?? "",
+      place: form.place ?? "",
+      publisher: form.publisher ?? "",
+      pubYear,
+      extent: form.extent ?? "",
+      series: form.series ?? "",
+      seriesNumber: form.seriesNumber ?? "",
+      note: form.note ?? "",
+      note588: extra.note588 ?? "",
+      summary: form.summary ?? "",
+      subjects,
       lcClass: form.lcClass ?? "",
       lcCutter: form.lcCutter ?? "",
-      dewey: "",
+      dewey: form.dewey ?? "",
     });
-    const recordId = await insertRecord(db, marc, { now: now().toISOString(), actor: c.get("email"), source: "staff edit" });
+    if (extra.language || pubYear) {
+      const f008 = build008({
+        entered: now().toISOString().slice(0, 10),
+        year: pubYear,
+        language: extra.language || "eng",
+      });
+      marc = { ...marc, fields: [{ "008": f008 }, ...marc.fields] };
+    }
+    const authorities = await db.all<{ id: number; heading: string; heading_norm: string }>(
+      "select id, heading, heading_norm from authorities",
+    );
+    marc = linkExactHeadings(marc, authorities.map((row) => ({ id: row.id, headingNorm: row.heading_norm })));
+    const source = form.draftSource === "photo" ? "Extracted from title page photographs" : "staff edit";
+    const recordId = await insertRecord(db, marc, { now: now().toISOString(), actor: c.get("email"), source });
+
+    const branch = (form.branch ?? "").trim();
+    if (branch) {
+      setCookie(c, "record_branch", branch, {
+        path: "/",
+        maxAge: 60 * 60 * 24 * 30,
+        httpOnly: true,
+        sameSite: "Lax",
+        secure: options.secureCookies ?? false,
+      });
+    }
     const callNumber = [form.lcClass ?? "", form.lcCutter ?? ""].filter(Boolean).join(" ");
     await insertItem(db, {
       recordId,
-      homeBranch: form.branch ?? "",
-      currentBranch: form.branch ?? "",
+      homeBranch: branch,
+      currentBranch: branch,
       barcode: form.barcode ?? "",
       callNumber,
       itemType: form.itemType || "BOOK",
@@ -1660,7 +1978,127 @@ export function createApp(db: Database, options: AppOptions = {}) {
       now: now().toISOString(),
       actor: c.get("email"),
     });
-    return c.redirect(`/staff/records/${recordId}`);
+
+    const extracted = extractRecord(marc);
+    const others = await db.all<{ id: number; title: string; author: string; isbns: string; lccn: string }>(
+      "select id, title, author, isbns, lccn from records",
+    );
+    const warning = [
+      duplicateWarning(
+        others.map((row) => ({ id: row.id, title: row.title, author: row.author, isbns: JSON.parse(row.isbns) as string[], lccn: row.lccn })),
+        { id: recordId, title: extracted.title, author: extracted.author, isbns: extracted.isbns, lccn: extracted.lccn },
+      ),
+      extracted.callNumber ? lcShapeWarning(extracted.callNumber) : "",
+    ].filter(Boolean).join(" ");
+
+    return c.redirect(warning ? `/staff/records/${recordId}?warning=${encodeURIComponent(warning)}` : `/staff/records/${recordId}`);
+  });
+
+  app.get("/staff/sources", async (c) => {
+    if (c.get("staffRole") !== "admin") {
+      return c.html(<ErrorPage title="Sources" message="An admin has to do that." staff action={{ href: "/staff", label: "Staff home" }} />, 403);
+    }
+    const sources = parseCopySources(await setting(db, "copy_sources"));
+    const editId = c.req.query("edit") ?? "";
+    const editing = editId ? sources.find((s) => s.id === editId) ?? null : null;
+    return c.html(
+      <CopySourcesPage
+        csrf={c.get("csrf")}
+        staffEmail={c.get("email")}
+        isAdmin
+        sources={sources}
+        editing={editing}
+        flash={takeFlash(c)}
+      />,
+    );
+  });
+
+  app.post("/staff/sources", async (c) => {
+    if (c.get("staffRole") !== "admin") {
+      return c.html(<ErrorPage title="Sources" message="An admin has to do that." staff action={{ href: "/staff", label: "Staff home" }} />, 403);
+    }
+    const form = c.get("form");
+    if (form.reset === "1") {
+      await db.run(
+        "insert into settings (key, value) values ('copy_sources', ?) on conflict(key) do update set value = excluded.value",
+        [JSON.stringify(defaultCopySources)],
+      );
+      return flashRedirect(c, "/staff/sources", "Reset to starting catalogue sources.");
+    }
+    const parsed = copySourceSchema.safeParse({
+      id: form.id?.trim() || undefined,
+      code: form.code?.trim() || undefined,
+      name: form.name ?? "",
+      protocol: "sru",
+      baseUrl: form.baseUrl ?? "",
+      version: form.version === "1.2" ? "1.2" : "1.1",
+      isbnIndex: form.isbnIndex ?? "",
+      titleIndex: form.titleIndex ?? "",
+      authorIndex: form.authorIndex ?? "",
+      lccnIndex: form.lccnIndex ?? "",
+      yearIndex: form.yearIndex ?? "",
+      schema: form.schema ?? "",
+      enabled: form.enabled === "1",
+      sortOrder: Number(form.sortOrder || "100"),
+    });
+    if (!parsed.success) {
+      return c.html(<ErrorPage title="Catalogue sources" message="That source configuration was not valid." staff action={{ href: "/staff/sources", label: "Back" }} />, 400);
+    }
+    const current = parseCopySources(await setting(db, "copy_sources"));
+    const updated = current.some((s) => s.id === parsed.data.id)
+      ? current.map((s) => (s.id === parsed.data.id ? parsed.data : s))
+      : [...current, parsed.data];
+    updated.sort((a, b) => a.sortOrder - b.sortOrder || a.name.localeCompare(b.name));
+    await db.run(
+      "insert into settings (key, value) values ('copy_sources', ?) on conflict(key) do update set value = excluded.value",
+      [JSON.stringify(updated)],
+    );
+    return flashRedirect(c, "/staff/sources", `Saved ${parsed.data.name}.`);
+  });
+
+  app.post("/staff/sources/:id/delete", async (c) => {
+    if (c.get("staffRole") !== "admin") {
+      return c.html(<ErrorPage title="Sources" message="An admin has to do that." staff action={{ href: "/staff", label: "Staff home" }} />, 403);
+    }
+    const id = decodeURIComponent(c.req.param("id"));
+    const current = parseCopySources(await setting(db, "copy_sources"));
+    const next = current.filter((s) => s.id !== id);
+    await db.run(
+      "insert into settings (key, value) values ('copy_sources', ?) on conflict(key) do update set value = excluded.value",
+      [JSON.stringify(next)],
+    );
+    return flashRedirect(c, "/staff/sources", "Removed catalogue source.");
+  });
+
+  app.post("/staff/sources/:id/test", async (c) => {
+    if (c.get("staffRole") !== "admin") {
+      return c.html(<ErrorPage title="Sources" message="An admin has to do that." staff action={{ href: "/staff", label: "Staff home" }} />, 403);
+    }
+    const id = decodeURIComponent(c.req.param("id"));
+    const sources = parseCopySources(await setting(db, "copy_sources"));
+    const source: CopySource | undefined = sources.find((s) => s.id === id);
+    if (!source) {
+      return c.html(<ErrorPage title="Catalogue sources" message="Source not found." staff action={{ href: "/staff/sources", label: "Back" }} />, 404);
+    }
+    const isbn = (c.get("form").isbn ?? "").trim() || "9780140449136";
+    const result = await testCatalogueSource(source, isbn, options.fetch);
+    const testResult: SourceTestOutcome = {
+      sourceName: source.name,
+      ok: result.ok,
+      count: result.count,
+      elapsedMs: result.elapsedMs,
+      sampleTitle: result.sampleTitle,
+      error: result.error,
+    };
+    return c.html(
+      <CopySourcesPage
+        csrf={c.get("csrf")}
+        staffEmail={c.get("email")}
+        isAdmin
+        sources={sources}
+        testResult={testResult}
+      />,
+    );
   });
 
   app.get("/staff/records/:id", async (c) => {
@@ -1677,7 +2115,8 @@ export function createApp(db: Database, options: AppOptions = {}) {
     const branches = await branchOptions(db);
     const itemTypes = await lookupOptions(db, "item_type");
     const collections = await lookupOptions(db, "collection");
-    const mainBranch = (await setting(db, "main_branch")) ?? branches[0]?.code ?? "";
+    const defaultBranch = await resolveDefaultBranch(c, branches);
+    const openAddCopy = c.req.query("addCopy") === "1";
     const hasCover = Boolean(options.bucket && (await options.bucket.get(coverRecordKey(page.record.id))));
     return c.html(
       <Layout title={page.record.title} {...staffShell(c, "/staff/records")}>
@@ -1732,7 +2171,7 @@ export function createApp(db: Database, options: AppOptions = {}) {
             </tbody>
           </table>
         )}
-        <details class="fold">
+        <details class="fold" id="add-copy" open={openAddCopy}>
           <summary>+ Add a copy</summary>
           <form class="stack" method="post" action={`/staff/records/${page.record.id}/items`}>
             {csrfField(c.get("csrf"))}
@@ -1741,7 +2180,7 @@ export function createApp(db: Database, options: AppOptions = {}) {
             <label class="field">Home branch
               <select class="medium" name="branch" required>
                 {branches.map((option) => (
-                  <option value={option.code} selected={option.code === mainBranch}>{option.label}</option>
+                  <option value={option.code} selected={option.code === defaultBranch}>{option.label}</option>
                 ))}
               </select>
             </label>
@@ -1810,10 +2249,18 @@ export function createApp(db: Database, options: AppOptions = {}) {
     const barcodes = await db.all<{ barcode: string }>("select barcode from items");
     const typed = (c.get("form").barcode ?? "").trim();
     const barcode = typed || nextItemBarcode(barcodes.map((row) => row.barcode), now().getUTCFullYear());
+    const branch = z.string().min(1).max(20).parse(c.get("form").branch);
+    setCookie(c, "record_branch", branch, {
+      path: "/",
+      maxAge: 60 * 60 * 24 * 30,
+      httpOnly: true,
+      sameSite: "Lax",
+      secure: options.secureCookies ?? false,
+    });
     await insertItem(db, {
       recordId,
-      homeBranch: z.string().min(1).max(20).parse(c.get("form").branch),
-      currentBranch: z.string().min(1).max(20).parse(c.get("form").branch),
+      homeBranch: branch,
+      currentBranch: branch,
       barcode,
       callNumber: c.get("form").callNumber ?? "",
       itemType: c.get("form").itemType || "BOOK",

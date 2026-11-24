@@ -15,6 +15,9 @@ export async function createNodeApp() {
     bootstrapAdminEmail: process.env.BOOTSTRAP_ADMIN_EMAIL,
     googleClientId: process.env.GOOGLE_CLIENT_ID,
     googleClientSecret: process.env.GOOGLE_CLIENT_SECRET,
+    visionApiKey: process.env.VISION_API_KEY,
+    aiGatewayUrl: process.env.AI_GATEWAY_URL,
+    aiGatewayToken: process.env.AI_GATEWAY_TOKEN,
   });
 }
 

@@ -1,6 +1,6 @@
 {
   "name": "library",
-  "version": "0.3.30",
+  "version": "0.4.2",
   "private": true,
   "type": "module",
   "engines": {
@@ -21,7 +21,8 @@
     "test:unit": "vitest run --config vitest.unit.config.ts",
     "test:workers": "vitest run --config vitest.workers.config.ts",
     "db:generate": "drizzle-kit generate",
-    "koha:export": "tsx scripts/koha-export.ts"
+    "koha:export": "tsx scripts/koha-export.ts",
+    "eval:imprint": "tsx scripts/eval-imprint.ts"
   },
   "dependencies": {
     "barcode-detector": "^3.2.3",

@@ -8,7 +8,7 @@ if (!existsSync(spec)) {
   process.exit(0);
 }
 
-const prefixes = "OPAC|CAT|BR|KOHA|REF|NOTE|LBL|REP|ADM|AUTH|TOPIC|COPY|CIRC|PAT|ACCT|PWA|SCAN|KIOSK|EXP|BRAND";
+const prefixes = "OPAC|CAT|BR|KOHA|REF|NOTE|LBL|REP|ADM|AUTH|TOPIC|COPY|IMG|CIRC|PAT|ACCT|PWA|SCAN|KIOSK|EXP|BRAND";
 const idPattern = new RegExp(`\\b(?:${prefixes})-\\d+\\b`, "g");
 const ids = [...new Set(readFileSync(spec, "utf8").match(idPattern) ?? [])].sort();
 const testsDir = fileURLToPath(new URL("../tests", import.meta.url));

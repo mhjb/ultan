@@ -5,3 +5,7 @@ EMAIL_FROM=notices@example.org.nz
 APP_TIMEZONE=Pacific/Auckland
 # Local wrangler dev only: staff sign-in without a password on localhost. Never set in production.
 ALLOW_DEV_SIGN_IN=1
+# Optional title-page photo extraction (IMG-3, IMG-6)
+VISION_API_KEY=
+AI_GATEWAY_URL=
+AI_GATEWAY_TOKEN=
