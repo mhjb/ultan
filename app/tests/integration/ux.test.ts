@@ -1164,4 +1164,14 @@ describe("UI review behaviours", () => {
     page = await (await app.request("http://example.org.nz/staff/patrons/1", { headers: { cookie: staff.cookie } })).text();
     expect(page).toContain("gets them either way");
   });
+  it("CAT-4 the Add a copy form has no shelving Location field", async () => {
+    const db = await database();
+    await catalogue(db);
+    const staff = await session(db, { token: "staff-no-location", email: "staff@example.org.nz", role: "admin" });
+    const app = createApp(db, { now: () => now });
+    const html = await (await app.request("http://example.org.nz/staff/records/1", { headers: { cookie: staff.cookie } })).text();
+    expect(html).toContain("Add copy");
+    expect(html).not.toContain('name="location"');
+  });
+
 });

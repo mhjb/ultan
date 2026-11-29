@@ -1772,7 +1772,7 @@ export function StaffHoldsReportPage(props: StaffHoldsReportPageProps) {
                   <tr>
                     <th>Call number</th>
                     <th>Title</th>
-                    <th>Location</th>
+                    <th>Pickup branch</th>
                     <th>Barcode</th>
                     <th>Patron</th>
                     <th>Placed</th>
@@ -1789,7 +1789,7 @@ export function StaffHoldsReportPage(props: StaffHoldsReportPageProps) {
                         </cite>
                         {row.author ? <div class="muted">{row.author}</div> : null}
                       </td>
-                      <td>{row.location ? `${row.location} (${row.pickupBranch})` : row.pickupBranch}</td>
+                      <td>{row.pickupBranch}</td>
                       <td class="call">{row.barcode || "—"}</td>
                       <td>
                         <a href={`/staff/patrons/${row.patronId}`}>{row.patronName}</a>

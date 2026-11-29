@@ -2237,7 +2237,6 @@ export function createApp(db: Database, options: AppOptions = {}) {
                 {collections.map((option) => <option value={option.code}>{option.label}</option>)}
               </select>
             </label>
-            <label class="field">Location <input class="short" name="location" /></label>
             <label class="field">Enumeration <input class="short" name="enumchron" /></label>
             <label class="field inline-check">
               <input type="checkbox" name="notForLoan" value="1" />
