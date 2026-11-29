@@ -1042,4 +1042,84 @@ describe("UI review behaviours", () => {
     expect(css).toContain("[hidden] { display: none !important; }");
   });
 
+  it("NOTE-6 previews and emails a borrower from the Holds report, and only when it should", async () => {
+    const db = await database();
+    await catalogue(db);
+    await db.run("insert into settings (key, value) values ('contact_email', 'desk@example.org.nz') on conflict(key) do update set value = excluded.value");
+    await db.run(
+      "insert into holds (record_id, patron_id, pickup_branch, placed_at, status, priority, item_id, waiting_since, expires_at) values (1, 1, 'NORTH', ?, 'waiting', 0, 1, ?, '2026-11-18T00:00:00.000Z')",
+      [now.toISOString(), now.toISOString()],
+    );
+    await db.run(
+      "insert into holds (record_id, patron_id, pickup_branch, placed_at, status, priority) values (1, 1, 'NORTH', ?, 'queued', 1)",
+      [now.toISOString()],
+    );
+    const sent: { to: string; subject: string; text: string; replyTo?: string }[] = [];
+    let outcome: { ok: boolean; error?: string } = { ok: true };
+    const app = createApp(db, { now: () => now, mail: async (message) => { sent.push(message); return outcome; } });
+    const staff = await session(db, { token: "staff-hold-mail", email: "staff@example.org.nz", role: "admin" });
+    const post = (id: number) =>
+      app.request(`http://example.org.nz/staff/holds/${id}/email`, {
+        method: "POST",
+        headers: { cookie: staff.cookie, "content-type": "application/x-www-form-urlencoded" },
+        body: `csrf=${staff.csrf}`,
+        redirect: "manual",
+      });
+    const preview = async (id: number) =>
+      (await app.request(`http://example.org.nz/staff/holds/${id}/email`, { headers: { cookie: staff.cookie } })).text();
+    const flashOf = (response: Response) => decodeURIComponent(response.headers.get("set-cookie") ?? "");
+
+    // The report links to a preview; the preview shows the exact email but no Send while notices are off.
+    const report = await (await app.request("http://example.org.nz/staff/reports/holds", { headers: { cookie: staff.cookie } })).text();
+    expect(report).toContain('href="/staff/holds/1/email"');
+    let page = await preview(1);
+    expect(page).toContain("ada@example.org.nz");
+    expect(page).toContain("desk@example.org.nz");
+    expect(page).toContain("Your hold is ready at");
+    expect(page).toContain("Kia ora Ada,");
+    expect(page).toContain("Notices are switched off in Settings");
+    expect(page).not.toContain(">Send<");
+    expect(flashOf(await post(1))).toContain("Notices are switched off");
+    expect(sent).toHaveLength(0);
+
+    await db.run("insert into settings (key, value) values ('notices_enabled', '1') on conflict(key) do update set value = excluded.value");
+    page = await preview(1);
+    expect(page).toContain(">Send<");
+
+    // A hold that is only queued is not ready.
+    expect(flashOf(await post(2))).toContain("not waiting for pickup");
+    expect(sent).toHaveLength(0);
+
+    const ok = await post(1);
+    expect(ok.status).toBe(302);
+    expect(flashOf(ok)).toContain("Emailed Ada Example");
+    expect(sent).toHaveLength(1);
+    expect(sent[0]!.to).toBe("ada@example.org.nz");
+    expect(sent[0]!.replyTo).toBe("desk@example.org.nz");
+    expect(page).toContain(sent[0]!.subject);
+    expect(sent[0]!.text).toContain("Example title");
+    const logged = await db.get<{ kind: string; status: string }>("select kind, status from notices order by id desc limit 1");
+    expect(logged).toEqual({ kind: "hold_ready", status: "sent" });
+
+    const after = await (await app.request("http://example.org.nz/staff/reports/holds", { headers: { cookie: staff.cookie } })).text();
+    expect(after).toContain("Email again");
+    expect(after).toContain("Emailed ");
+    // The Holds report is a staff page: staff header and menu, not the public "Sign in".
+    expect(after).toContain('id="staff-shell"');
+    expect(after).toContain("Staff</p>");
+    expect(after).not.toContain(">Sign in<");
+    expect(await preview(1)).toContain(">Send again<");
+
+    outcome = { ok: false, error: "boom" };
+    expect(flashOf(await post(1))).toContain("failed: boom");
+    const failed = await db.get<{ status: string; error: string }>("select status, error from notices order by id desc limit 1");
+    expect(failed).toEqual({ status: "failed", error: "boom" });
+
+    await db.run("update patrons set email = '' where id = 1");
+    outcome = { ok: true };
+    sent.length = 0;
+    expect(flashOf(await post(1))).toContain("No email address");
+    expect(sent).toHaveLength(0);
+  });
+
 });

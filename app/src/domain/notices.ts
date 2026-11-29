@@ -24,3 +24,23 @@ export function renderNotice(body: string, patron: Record<string, string>, items
   );
   return withItems.replace(/\{\{patron\.([a-z0-9_]+)\}\}/g, (_token, key: string) => patron[key] ?? "");
 }
+
+/** NOTE-6: the "your hold is ready" email staff send from the Holds report. Plain text, no library names baked in. */
+export function holdReadyEmail(input: {
+  firstName: string;
+  title: string;
+  pickupBranch: string;
+  expires?: string;
+  libraryName: string;
+  address?: string;
+  contactEmail?: string;
+}): { subject: string; text: string } {
+  const lines = [input.firstName.trim() ? `Kia ora ${input.firstName.trim()},` : "Kia ora,", ""];
+  lines.push(`"${input.title}" is ready for you to pick up at ${input.pickupBranch}.`);
+  if (input.expires) lines.push(`We'll keep it for you until ${input.expires}.`);
+  if (input.address?.trim()) lines.push("", input.address.trim());
+  if (input.contactEmail?.trim()) lines.push("", "If you no longer need it, or have any questions, reply to this email.");
+  lines.push("", "Ngā mihi,", input.libraryName);
+  return { subject: `Your hold is ready at ${input.libraryName}`, text: lines.join("\n") };
+}
+

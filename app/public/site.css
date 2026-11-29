@@ -1359,3 +1359,23 @@ dd { margin: 0; }
   .out-now-list li { grid-template-columns: 1fr auto; }
   .out-now-list .out-main { grid-column: 1 / -1; }
 }
+
+/* NOTE-6: Email and Cancel side by side in the Holds report */
+.row-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.row-actions form { margin: 0; }
+
+/* NOTE-6: hold email preview */
+.email-preview-head { display: grid; grid-template-columns: max-content 1fr; gap: 4px 16px; margin: 16px 0; }
+.email-preview-head dt { font-weight: 600; }
+.email-preview-head dd { margin: 0; }
+.email-preview {
+  white-space: pre-wrap;
+  font-family: var(--sans);
+  font-size: 16px;
+  line-height: 24px;
+  background: var(--receipt);
+  border: 1px solid var(--concrete);
+  padding: 16px;
+  max-width: 40rem;
+  margin: 0 0 16px;
+}

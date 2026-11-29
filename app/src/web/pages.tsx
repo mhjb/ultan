@@ -1593,6 +1593,8 @@ function facetHref(facet: Facet, state: SearchState): string {
 
 export type StaffHoldsReportPageProps = {
   data: StaffHoldsReportData;
+  /** patron id → when a "hold ready" email last went to them (NOTE-6). */
+  emailed?: Record<number, string>;
   branches: { code: string; label: string }[];
   selectedBranch: string;
   timeZone: string;
@@ -1680,10 +1682,25 @@ export function StaffHoldsReportPage(props: StaffHoldsReportPageProps) {
                         )}
                       </td>
                       <td>
-                        <form method="post" action={`/staff/holds/${row.holdId}/cancel`}>
-                          {csrfField(csrf)}
-                          <button class="btn secondary" type="submit">Cancel</button>
-                        </form>
+                        <div class="row-actions">
+                          {row.patronEmail ? (
+                            <a
+                              class="btn secondary"
+                              href={`/staff/holds/${row.holdId}/email${selectedBranch ? `?branch=${encodeURIComponent(selectedBranch)}` : ""}`}
+                            >
+                              {props.emailed?.[row.patronId] && props.emailed[row.patronId]! >= (row.waitingSince ?? "") ? "Email again" : "Email"}
+                            </a>
+                          ) : null}
+                          <form method="post" action={`/staff/holds/${row.holdId}/cancel`}>
+                            {csrfField(csrf)}
+                            <button class="btn secondary" type="submit">Cancel</button>
+                          </form>
+                        </div>
+                        {!row.patronEmail ? (
+                          <div class="muted">No email on file</div>
+                        ) : props.emailed?.[row.patronId] && props.emailed[row.patronId]! >= (row.waitingSince ?? "") ? (
+                          <div class="muted">Emailed {formatDate(props.emailed[row.patronId]!, timeZone, now)}</div>
+                        ) : null}
                       </td>
                     </tr>
                   ))}

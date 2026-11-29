@@ -58,6 +58,8 @@ import { absoluteUrl, catalogueDescription, recordDescription, SocialHead } from
 import { staffShell } from "./web/staff-context.ts";
 import { dumpDatabase } from "./jobs/backup.ts";
 import { previewNotices } from "./jobs/notices.ts";
+import { formatDate } from "./domain/clock.ts";
+import { holdReadyEmail } from "./domain/notices.ts";
 import {
   coverIsbnKey,
   coverRecordKey,
@@ -3263,9 +3265,14 @@ export function createApp(db: Database, options: AppOptions = {}) {
     const library = await identity(db);
     const shell = staffShell(c, "/staff/reports/holds");
     const data = organizeStaffHolds(holds);
+    const sentRows = await db.all<{ patron_id: number; at: string }>(
+      "select patron_id, max(sent_at) as at from notices where kind = 'hold_ready' and status = 'sent' group by patron_id",
+    );
+    const emailed = Object.fromEntries(sentRows.map((row) => [row.patron_id, row.at]));
     return c.html(
       <StaffHoldsReportPage
         data={data}
+        emailed={emailed}
         branches={branches}
         selectedBranch={branch}
         timeZone={library.zone}
@@ -3290,6 +3297,107 @@ export function createApp(db: Database, options: AppOptions = {}) {
       return c.html(<MessagePage title="Hold" message="Hold could not be cancelled or was not found." staff />, 404);
     }
     return flashRedirect(c, "/staff/reports/holds", "Hold cancelled.");
+  });
+
+  /** NOTE-6: the hold-ready email for one hold, and whether it may go out. Used by the preview and the send. */
+  async function holdEmailDraft(holdId: number) {
+    const hold = await db.get<{
+      patron_id: number;
+      status: string;
+      pickup_branch: string;
+      expires_at: string | null;
+      title: string;
+      first_name: string;
+      preferred_name: string;
+      surname: string;
+      email: string;
+    }>(
+      `select h.patron_id, h.status, h.pickup_branch, h.expires_at, r.title,
+              p.first_name, p.preferred_name, p.surname, p.email
+       from holds h join records r on r.id = h.record_id join patrons p on p.id = h.patron_id
+       where h.id = ?`,
+      [holdId],
+    );
+    if (!hold) return null;
+    const who = `${hold.preferred_name || hold.first_name} ${hold.surname}`.trim();
+    const library = await identity(db);
+    const branch = (await branchOptions(db)).find((b) => b.code === hold.pickup_branch);
+    const contactEmail = (await setting(db, "contact_email")) ?? "";
+    const message = holdReadyEmail({
+      firstName: hold.preferred_name || hold.first_name,
+      title: displayTitle(hold.title) || hold.title,
+      pickupBranch: branch?.label ?? hold.pickup_branch,
+      expires: hold.expires_at ? formatDate(hold.expires_at, library.zone, now()) : undefined,
+      libraryName: libraryName(),
+      address: (await setting(db, "library_address")) ?? "",
+      contactEmail,
+    });
+    // Off until staff turn it on, so a staging copy of real borrowers is never emailed by accident.
+    const switchedOff = (await setting(db, "notices_enabled")) !== "1";
+    const blocked =
+      hold.status !== "waiting"
+        ? "This hold is not waiting for pickup, so there is nothing to tell them yet."
+        : !hold.email
+          ? `No email address on file for ${who}.`
+          : !options.mail
+            ? "Email is not set up on this server, so nothing can be sent."
+            : switchedOff
+              ? "Notices are switched off in Settings, so nothing can be sent."
+              : null;
+    return { hold, who, message, replyTo: contactEmail || undefined, blocked };
+  }
+
+  app.get("/staff/holds/:id/email", async (c) => {
+    const holdId = Number(c.req.param("id"));
+    const draft = await holdEmailDraft(holdId);
+    if (!draft) return c.html(<MessagePage title="Hold" message="That hold was not found." staff />, 404);
+    const branch = c.req.query("branch") ?? "";
+    const back = `/staff/reports/holds${branch ? `?branch=${encodeURIComponent(branch)}` : ""}`;
+    const lastSent = await db.get<{ at: string }>(
+      "select max(sent_at) as at from notices where patron_id = ? and kind = 'hold_ready' and status = 'sent'",
+      [draft.hold.patron_id],
+    );
+    const library = await identity(db);
+    const shell = staffShell(c, "/staff/reports/holds");
+    return c.html(
+      <Layout title="Hold email" {...shell}>
+        <p><a href={back}>← Holds</a></p>
+        <h1>Hold email</h1>
+        <p class="muted">This is exactly what {draft.who} will receive.</p>
+        <dl class="email-preview-head">
+          <dt>To</dt><dd>{draft.hold.email || "—"}</dd>
+          {draft.replyTo ? <><dt>Reply to</dt><dd>{draft.replyTo}</dd></> : null}
+          <dt>Subject</dt><dd>{draft.message.subject}</dd>
+        </dl>
+        <pre class="email-preview">{draft.message.text}</pre>
+        {lastSent?.at ? <p class="muted">Last emailed about a hold {formatDate(lastSent.at, library.zone, now())}.</p> : null}
+        {draft.blocked ? <p class="banner" role="status">{draft.blocked}</p> : null}
+        <div class="row-actions">
+          {draft.blocked ? null : (
+            <form method="post" action={`/staff/holds/${holdId}/email`}>
+              {csrfField(c.get("csrf"))}
+              <input type="hidden" name="branch" value={branch} />
+              <button class="btn primary" type="submit">{lastSent?.at ? "Send again" : "Send"}</button>
+            </form>
+          )}
+          <a class="btn secondary" href={back}>Back to Holds</a>
+        </div>
+      </Layout>,
+    );
+  });
+
+  app.post("/staff/holds/:id/email", async (c) => {
+    const form = c.get("form");
+    const back = `/staff/reports/holds${form.branch ? `?branch=${encodeURIComponent(form.branch)}` : ""}`;
+    const draft = await holdEmailDraft(Number(c.req.param("id")));
+    if (!draft) return c.html(<MessagePage title="Hold" message="That hold was not found." staff />, 404);
+    if (draft.blocked) return flashRedirect(c, back, `${draft.blocked} Nothing was sent.`);
+    const result = await options.mail!({ to: draft.hold.email, subject: draft.message.subject, text: draft.message.text, replyTo: draft.replyTo });
+    await db.run(
+      "insert into notices (patron_id, kind, body, sent_at, status, error) values (?, 'hold_ready', ?, ?, ?, ?)",
+      [draft.hold.patron_id, draft.message.text, now().toISOString(), result.ok ? "sent" : "failed", result.error ?? ""],
+    );
+    return flashRedirect(c, back, result.ok ? `Emailed ${draft.who}.` : `The email to ${draft.who} failed: ${result.error ?? "unknown error"}`);
   });
 
   app.get("/staff/notices", async (c) => {
