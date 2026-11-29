@@ -1395,3 +1395,6 @@ dd { margin: 0; }
   .home-layout .home-columns { display: contents; }
   .home-layout .recently-returned { order: 1; margin-top: 24px; }
 }
+
+/* NOTE-6: one Email per borrower on the Holds report */
+.hold-email { margin-top: 8px; display: flex; flex-direction: column; gap: 4px; align-items: flex-start; }

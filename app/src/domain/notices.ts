@@ -26,13 +26,11 @@ export function renderNotice(body: string, patron: Record<string, string>, items
   return withItems.replace(/\{\{patron\.([a-z0-9_]+)\}\}/g, (_token, key: string) => patron[key] ?? "");
 }
 
-/** NOTE-6 / NOTE-8: the "your hold is ready" email, from the hold_ready template (or its default). */
+/** NOTE-6 / NOTE-8: one "ready to pick up" email per borrower, listing every hold waiting for them. */
 export function holdReadyEmail(
   input: {
     firstName: string;
-    title: string;
-    pickupBranch: string;
-    expires?: string;
+    items: { title: string; pickupBranch: string; expires?: string }[];
     libraryName: string;
     address?: string;
   },
@@ -41,17 +39,19 @@ export function holdReadyEmail(
   const chosen = template ?? templateDefinition("hold_ready")!;
   const values = {
     "patron.first_name": input.firstName,
-    "item.title": input.title,
-    "hold.pickup_branch": input.pickupBranch,
-    "hold.expires": input.expires ?? "",
     "library.name": input.libraryName,
     "library.address": input.address ?? "",
   };
+  const items = input.items.map((item) => ({
+    "item.title": item.title,
+    "item.pickup_branch": item.pickupBranch,
+    "item.expires": item.expires ?? "",
+  }));
   // No name on file: take the name (and the space before it) out, so "Kia ora {{patron.first_name}}," reads "Kia ora,"
   // instead of the whole greeting line being dropped as empty.
   const body = input.firstName.trim() ? chosen.body : chosen.body.replace(/ ?\{\{\s*patron\.first_name\s*\}\}/g, "");
-  const text = fillTemplate(body, values);
-  return { subject: fillSubject(chosen.subject, values), text };
+  const first = items[0] ?? {};
+  return { subject: fillSubject(chosen.subject, { ...values, ...first }), text: fillTemplate(body, values, items) };
 }
 
 /**

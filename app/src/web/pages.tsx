@@ -1672,6 +1672,17 @@ export type StaffHoldsReportPageProps = {
   flash?: string | null;
 };
 
+/** NOTE-6: waiting holds grouped by borrower, in the order each borrower first appears. */
+function groupByPatron<T extends { patronId: number }>(rows: T[]): T[][] {
+  const groups = new Map<number, T[]>();
+  for (const row of rows) {
+    const group = groups.get(row.patronId) ?? [];
+    group.push(row);
+    groups.set(row.patronId, group);
+  }
+  return [...groups.values()];
+}
+
 export function StaffHoldsReportPage(props: StaffHoldsReportPageProps) {
   const { data, branches, selectedBranch, timeZone, now, csrf } = props;
   const { waiting, toPull, onLoan, totalCount } = data;
@@ -1722,54 +1733,61 @@ export function StaffHoldsReportPage(props: StaffHoldsReportPageProps) {
                   </tr>
                 </thead>
                 <tbody>
-                  {waiting.map((row) => (
-                    <tr>
-                      <td>
-                        <a href={`/staff/patrons/${row.patronId}`}>{row.patronName}</a>
-                        <br />
-                        <span class="call muted">{row.patronCard}</span>
-                      </td>
-                      <td>
-                        <cite class="work">
-                          <a href={`/staff/records/${row.recordId}`}>{displayTitle(row.title)}</a>
-                        </cite>
-                        {row.author ? <div class="muted">{row.author}</div> : null}
-                      </td>
-                      <td class="call">{row.callNumber || "—"}</td>
-                      <td class="call">{row.barcode || "—"}</td>
-                      <td>{row.pickupBranch}</td>
-                      <td>
-                        {row.expiresAt ? (
-                          <time datetime={row.expiresAt.slice(0, 10)}>
-                            {formatDate(row.expiresAt, timeZone, now)}
-                          </time>
-                        ) : (
-                          "—"
-                        )}
-                      </td>
-                      <td>
-                        <div class="row-actions">
-                          {row.patronEmail ? (
-                            <a
-                              class="btn secondary"
-                              href={`/staff/holds/${row.holdId}/email${selectedBranch ? `?branch=${encodeURIComponent(selectedBranch)}` : ""}`}
-                            >
-                              {props.emailed?.[row.patronId] && props.emailed[row.patronId]! >= (row.waitingSince ?? "") ? "Email again" : "Email"}
-                            </a>
-                          ) : null}
+                  {groupByPatron(waiting).map((group) => {
+                    const first = group[0]!;
+                    const emailedAt = props.emailed?.[first.patronId];
+                    const upToDate = Boolean(emailedAt && group.every((row) => (row.waitingSince ?? "") <= emailedAt));
+                    const emailHref = `/staff/patrons/${first.patronId}/holds-email${selectedBranch ? `?branch=${encodeURIComponent(selectedBranch)}` : ""}`;
+                    return group.map((row, index) => (
+                      <tr class={index === 0 ? "hold-group-start" : "hold-group-cont"}>
+                        {index === 0 ? (
+                          <td rowspan={group.length}>
+                            <a href={`/staff/patrons/${row.patronId}`}>{row.patronName}</a>
+                            <br />
+                            <span class="call muted">{row.patronCard}</span>
+                            <div class="hold-email">
+                              {row.patronEmail ? (
+                                <a class="btn secondary" href={emailHref}>
+                                  {upToDate ? "Email again" : "Email"}
+                                </a>
+                              ) : (
+                                <div class="muted">No email on file</div>
+                              )}
+                              {row.patronEmail && emailedAt ? (
+                                <div class="muted">
+                                  {upToDate ? "Emailed" : "Last emailed"} {formatDate(emailedAt, timeZone, now)}
+                                </div>
+                              ) : null}
+                            </div>
+                          </td>
+                        ) : null}
+                        <td>
+                          <cite class="work">
+                            <a href={`/staff/records/${row.recordId}`}>{displayTitle(row.title)}</a>
+                          </cite>
+                          {row.author ? <div class="muted">{row.author}</div> : null}
+                        </td>
+                        <td class="call">{row.callNumber || "—"}</td>
+                        <td class="call">{row.barcode || "—"}</td>
+                        <td>{row.pickupBranch}</td>
+                        <td>
+                          {row.expiresAt ? (
+                            <time datetime={row.expiresAt.slice(0, 10)}>
+                              {formatDate(row.expiresAt, timeZone, now)}
+                            </time>
+                          ) : (
+                            "—"
+                          )}
+                        </td>
+                        <td>
                           <form method="post" action={`/staff/holds/${row.holdId}/cancel`}>
                             {csrfField(csrf)}
                             <button class="btn secondary" type="submit">Cancel</button>
                           </form>
-                        </div>
-                        {!row.patronEmail ? (
-                          <div class="muted">No email on file</div>
-                        ) : props.emailed?.[row.patronId] && props.emailed[row.patronId]! >= (row.waitingSince ?? "") ? (
-                          <div class="muted">Emailed {formatDate(props.emailed[row.patronId]!, timeZone, now)}</div>
-                        ) : null}
-                      </td>
-                    </tr>
-                  ))}
+                        </td>
+                      </tr>
+                    ));
+                  })}
                 </tbody>
               </table>
             </section>

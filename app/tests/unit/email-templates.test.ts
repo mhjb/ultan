@@ -15,8 +15,9 @@ describe("NOTE-8 email templates", () => {
 
   it("refuses a sign-in template without the link, or an empty subject", () => {
     expect(templateProblems("sign_in", "Sign in", "No link here")).toEqual(["The message must keep {{link}}."]);
-    expect(templateProblems("hold_ready", " ", "Body")).toEqual(["The subject is empty."]);
-    expect(templateProblems("hold_ready", "S", "Body")).toEqual([]);
+    expect(templateProblems("hold_ready", " ", "{{item.title}}")).toEqual(["The subject is empty."]);
+    expect(templateProblems("hold_ready", "S", "Body")).toEqual(["The message must keep {{item.title}}."]);
+    expect(templateProblems("digest", "S", "Body")).toEqual([]);
   });
 
   it("builds the sign-in email from a template, and always includes the link", () => {

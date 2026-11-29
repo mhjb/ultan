@@ -21,27 +21,29 @@ export type TemplateDefinition = {
 export const TEMPLATES: TemplateDefinition[] = [
   {
     kind: "hold_ready",
-    name: "Hold ready for pickup",
-    when: "Sent from the Holds report when staff press Email on a hold waiting for pickup. Staff can still change the words for one email before sending.",
+    name: "Holds ready for pickup",
+    when: "Sent from the Holds report when staff press Email for a borrower: one email listing every book waiting for them. Staff can still change the words for one email before sending.",
     placeholders: [
       { token: "{{patron.first_name}}", meaning: "borrower's preferred or first name" },
-      { token: "{{item.title}}", meaning: "title of the book" },
-      { token: "{{hold.pickup_branch}}", meaning: "branch to collect from" },
-      { token: "{{hold.expires}}", meaning: "last day it is kept, e.g. Mon, 7 Dec" },
+      { token: "{{#items}} … {{/items}}", meaning: "repeat the lines between for each book waiting" },
+      { token: "{{item.title}}", meaning: "title of the book (inside the repeat)" },
+      { token: "{{item.pickup_branch}}", meaning: "branch to collect it from (inside the repeat)" },
+      { token: "{{item.expires}}", meaning: "last day it is kept, e.g. Mon, 7 Dec (inside the repeat)" },
       { token: "{{library.name}}", meaning: "library name" },
       { token: "{{library.address}}", meaning: "address from Settings" },
     ],
-    required: [],
-    subject: "Your hold is ready at {{library.name}}",
+    required: ["{{item.title}}"],
+    subject: "Ready to pick up at {{library.name}}",
     body: [
       "Kia ora {{patron.first_name}},",
       "",
-      '"{{item.title}}" is ready for you to pick up at {{hold.pickup_branch}}.',
-      "We'll keep it for you until {{hold.expires}}.",
+      "Ready for you to pick up:",
+      "{{#items}}• {{item.title}}: collect from {{item.pickup_branch}} by {{item.expires}}",
+      "{{/items}}",
       "",
       "{{library.address}}",
       "",
-      "If you no longer need it, or have any questions, reply to this email.",
+      "If you no longer need any of these, or have any questions, reply to this email.",
       "",
       "Ngā mihi,",
       "{{library.name}}",
@@ -97,17 +99,34 @@ export function templateProblems(kind: TemplateKind, subject: string, body: stri
   return problems;
 }
 
+const TOKEN = /\{\{\s*([a-z0-9_.]+)\s*\}\}/gi;
+
+function substitute(text: string, values: Record<string, string>): string {
+  return text.replace(TOKEN, (match, key: string) => (key in values ? (values[key] ?? "").trim() : match));
+}
+
 /**
- * Fill `{{name}}` placeholders. A line whose placeholders all came out empty is dropped
- * (e.g. the address line when no address is set), and runs of blank lines collapse to one.
+ * Fill `{{name}}` placeholders. Book details come from `items`: the lines between `{{#items}}` and `{{/items}}`
+ * repeat for each book, and so does any other line that mentions `{{item.…}}` (so an older one-book wording
+ * still lists every book). A line whose placeholders all came out empty is dropped (e.g. the address line when
+ * no address is set), and runs of blank lines collapse to one.
  */
-export function fillTemplate(text: string, values: Record<string, string>): string {
-  const lines = text.split("\n").flatMap((line) => {
-    const tokens = [...line.matchAll(/\{\{\s*([a-z0-9_.]+)\s*\}\}/gi)];
+export function fillTemplate(text: string, values: Record<string, string>, items: Record<string, string>[] = []): string {
+  const looped = text.replace(/\{\{#items\}\}([\s\S]*?)\{\{\/items\}\}\n?/g, (_match, inner: string) =>
+    items.map((item) => {
+      const filled = substitute(inner, item);
+      return filled.endsWith("\n") ? filled : `${filled}\n`;
+    }).join(""),
+  );
+  const repeated = looped.split("\n").flatMap((line) =>
+    /\{\{\s*item\./i.test(line) ? items.map((item) => substitute(line, item)) : [line],
+  );
+  const lines = repeated.flatMap((line) => {
+    const tokens = [...line.matchAll(TOKEN)];
     if (tokens.length === 0) return [line];
     const filled = tokens.map((token) => (values[token[1]!] ?? "").trim());
     if (filled.every((value) => value === "")) return [];
-    return [line.replace(/\{\{\s*([a-z0-9_.]+)\s*\}\}/gi, (_match, key: string) => (values[key] ?? "").trim())];
+    return [line.replace(TOKEN, (_match, key: string) => (values[key] ?? "").trim())];
   });
   return lines.join("\n").replace(/\n{3,}/g, "\n\n").trim();
 }
