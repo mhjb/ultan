@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { openLibraryToMarc } from "../domain/finish.ts";
+import { lcFromOpenLibrary } from "../domain/lc-lookup.ts";
 
 const bookSchema = z.object({
   title: z.string().optional(),
@@ -29,6 +30,7 @@ export async function fetchOpenLibrary(isbn: string, fetchImpl: typeof fetch = f
   const record = z.record(z.string(), bookSchema).safeParse(payload);
   if (!record.success) return null;
   const book = Object.values(record.data)[0];
+  const lcClass = lcFromOpenLibrary(payload) ?? undefined;
   if (!book?.title) return null;
   return openLibraryToMarc({
     title: book.title,
@@ -36,5 +38,6 @@ export async function fetchOpenLibrary(isbn: string, fetchImpl: typeof fetch = f
     publisher: book.publishers?.[0]?.name ?? "",
     year: book.publish_date?.match(/\d{4}/)?.[0] ?? "",
     isbn: digits,
+    lcClass,
   });
 }

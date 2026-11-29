@@ -1,3 +1,4 @@
+import { splitLcFor050 } from "./lc-lookup.ts";
 import { z } from "zod";
 import { mmToDots, labelRow, type LabelTemplate } from "./labels.ts";
 import {
@@ -218,9 +219,15 @@ export function openLibraryToMarc(book: {
   publisher: string;
   year: string;
   isbn: string;
+  /** CAT-11: Open Library's LC classification, written as 050 so "Use this record" pre-fills the call number. */
+  lcClass?: string;
 }): MarcRecord {
   const fields: MarcField[] = [];
   if (book.isbn) fields.push({ "020": { ind1: " ", ind2: " ", subfields: [{ a: book.isbn }] } });
+  if (book.lcClass) {
+    const { a, b } = splitLcFor050(book.lcClass);
+    fields.push({ "050": { ind1: " ", ind2: "4", subfields: b ? [{ a }, { b }] : [{ a }] } });
+  }
   if (book.authors[0]) fields.push({ "100": { ind1: "1", ind2: " ", subfields: [{ a: book.authors[0] }] } });
   fields.push({ "245": { ind1: "1", ind2: "0", subfields: [{ a: book.title || "Untitled" }] } });
   const publication: MarcSubfield[] = [];

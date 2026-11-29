@@ -1167,6 +1167,7 @@ describe("UI review behaviours", () => {
     page = await (await app.request("http://example.org.nz/staff/patrons/1", { headers: { cookie: staff.cookie } })).text();
     expect(page).toContain("gets them either way");
   });
+
   it("CAT-4 the Add a copy form has no shelving Location field", async () => {
     const db = await database();
     await catalogue(db);
@@ -1219,6 +1220,33 @@ describe("UI review behaviours", () => {
       body: `csrf=${staff.csrf}&branch=NORTH&barcode=a00731`,
     });
     expect(checkin.status).toBe(200);
+  });
+
+  it("CAT-11 suggests an LC call number on Add a copy when the record has none", async () => {
+    const db = await database();
+    await insertRecord(db, marcFromQuickForm({
+      title: "Body theology", author: "Nelson, James B.", isbn: "9780664251802", edition: "", publisher: "", pubYear: "1992",
+      extent: "", series: "", note: "", summary: "", subjects: [], lcClass: "", lcCutter: "", dewey: "",
+    }), { now: now.toISOString(), actor: "test", source: "staff edit" });
+    const staff = await session(db, { token: "staff-cn", email: "staff@example.org.nz", role: "admin" });
+    const fake = (async (input: string | URL | Request) => {
+      const url = String(input);
+      if (url.includes("api.lib.harvard.edu") && url.includes("identifier=")) {
+        return new Response(JSON.stringify({ items: { mods: { classification: { "@authority": "lcc", "#text": "BT743 .N35 1992" } } } }));
+      }
+      return new Response("{}");
+    }) as typeof fetch;
+    const app = createApp(db, { now: () => now, fetch: fake });
+    const page = await (await app.request("http://example.org.nz/staff/records/1", { headers: { cookie: staff.cookie } })).text();
+    expect(page).toContain('hx-get="/staff/records/1/call-number-suggestion"');
+    const hint = await (await app.request("http://example.org.nz/staff/records/1/call-number-suggestion", { headers: { cookie: staff.cookie } })).text();
+    expect(hint).toContain('data-suggested-call-number="BT743 .N35 1992"');
+    expect(hint).toContain("Harvard Library");
+    // A record whose copy already has a call number reuses it and does not look anything up.
+    await insertItem(db, { recordId: 1, homeBranch: "NORTH", currentBranch: "NORTH", barcode: "A00001", callNumber: "BT743 .N35 1992", itemType: "BOOK", now: now.toISOString(), actor: "test" });
+    const again = await (await app.request("http://example.org.nz/staff/records/1", { headers: { cookie: staff.cookie } })).text();
+    expect(again).not.toContain("call-number-suggestion");
+    expect(again).toContain('name="callNumber" value="BT743 .N35 1992"');
   });
 
   it("UX-CSP switches and the sort menu submit through autosubmit.js, not inline handlers the policy blocks", () => {

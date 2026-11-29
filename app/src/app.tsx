@@ -60,6 +60,7 @@ import { dumpDatabase } from "./jobs/backup.ts";
 import { previewNotices } from "./jobs/notices.ts";
 import { formatDate } from "./domain/clock.ts";
 import { holdReadyEmail, noticesAllowed } from "./domain/notices.ts";
+import { findLcCallNumber } from "./services/call-number-lookup.ts";
 import {
   coverIsbnKey,
   coverRecordKey,
@@ -2141,6 +2142,26 @@ export function createApp(db: Database, options: AppOptions = {}) {
     );
   });
 
+  /** CAT-11: suggest an LC call number from Harvard Library or Open Library for a record that has none. */
+  app.get("/staff/records/:id/call-number-suggestion", async (c) => {
+    const record = await db.get<{ marc: string }>("select marc from records where id = ?", [Number(c.req.param("id"))]);
+    if (!record) return c.html(<p class="field-hint">Record not found.</p>, 404);
+    const extracted = extractRecord(JSON.parse(record.marc) as MarcRecord);
+    const found = await findLcCallNumber(
+      { isbns: extracted.isbns, title: extracted.title, author: extracted.author, year: extracted.pubYear },
+      options.fetch ?? fetch,
+    );
+    if (!found) {
+      return c.html(<p class="field-hint">No LC call number found at Harvard Library or Open Library. Type one in, or leave it for the Needs a call number list.</p>);
+    }
+    return c.html(
+      <p class="field-hint call-number-suggestion" data-suggested-call-number={found.callNumber}>
+        Suggested: <span class="call">{found.callNumber}</span>, from {found.source} (matched by {found.matchedBy}). Check it before saving.{" "}
+        <button type="button" class="btn secondary" data-use-call-number={found.callNumber}>Use it</button>
+      </p>,
+    );
+  });
+
   app.get("/staff/records/:id", async (c) => {
     const page = await recordPage(db, Number(c.req.param("id")));
     if (!page) {
@@ -2157,6 +2178,9 @@ export function createApp(db: Database, options: AppOptions = {}) {
     const collections = await lookupOptions(db, "collection");
     const defaultBranch = await resolveDefaultBranch(c, branches);
     const openAddCopy = c.req.query("addCopy") === "1";
+    // CAT-9 / CAT-11: the record's 050/090, else another copy's call number; if neither, look one up after the page loads.
+    const copyCallNumber = page.holdings.map((holding) => holding.callNumber).find((value) => value && value.trim()) ?? "";
+    const defaultCallNumber = extracted.callNumber || copyCallNumber;
     const hasCover = Boolean(options.bucket && (await options.bucket.get(coverRecordKey(page.record.id))));
     return c.html(
       <Layout title={page.record.title} {...staffShell(c, "/staff/records")}>
@@ -2221,7 +2245,17 @@ export function createApp(db: Database, options: AppOptions = {}) {
           <form class="stack" method="post" action={`/staff/records/${page.record.id}/items`}>
             {csrfField(c.get("csrf"))}
             <label class="field">Barcode <input class="short" name="barcode" value={nextBarcode} /></label>
-            <label class="field">Call number <input class="short" name="callNumber" value={extracted.callNumber} /></label>
+            <label class="field">Call number <input class="short" name="callNumber" value={defaultCallNumber} data-call-number /></label>
+            {defaultCallNumber ? null : (
+              <p
+                class="field-hint"
+                hx-get={`/staff/records/${page.record.id}/call-number-suggestion`}
+                hx-trigger="load"
+                hx-swap="outerHTML"
+              >
+                Looking for an LC call number…
+              </p>
+            )}
             <label class="field">Home branch
               <select class="medium" name="branch" required>
                 {branches.map((option) => (
