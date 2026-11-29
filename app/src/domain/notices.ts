@@ -1,4 +1,4 @@
-import { fillSubject, fillTemplate, templateDefinition } from "./email-templates.ts";
+import { fillSubject, fillTemplate, renderEmailBody, templateDefinition } from "./email-templates.ts";
 import { calendarDate, diffDays } from "./clock.ts";
 
 export function noticeForLoan(
@@ -30,12 +30,12 @@ export function renderNotice(body: string, patron: Record<string, string>, items
 export function holdReadyEmail(
   input: {
     firstName: string;
-    items: { title: string; pickupBranch: string; expires?: string }[];
+    items: { title: string; author?: string; pickupBranch: string; expires?: string }[];
     libraryName: string;
     address?: string;
   },
   template?: { subject: string; body: string },
-): { subject: string; text: string } {
+): { subject: string; text: string; html: string; source: string } {
   const chosen = template ?? templateDefinition("hold_ready")!;
   const values = {
     "patron.first_name": input.firstName,
@@ -44,14 +44,19 @@ export function holdReadyEmail(
   };
   const items = input.items.map((item) => ({
     "item.title": item.title,
+    "item.author": item.author ?? "",
     "item.pickup_branch": item.pickupBranch,
     "item.expires": item.expires ?? "",
+    // Names used before holds were grouped per borrower (v0.10–0.11), kept so saved wording still works.
+    "hold.pickup_branch": item.pickupBranch,
+    "hold.expires": item.expires ?? "",
   }));
   // No name on file: take the name (and the space before it) out, so "Kia ora {{patron.first_name}}," reads "Kia ora,"
   // instead of the whole greeting line being dropped as empty.
   const body = input.firstName.trim() ? chosen.body : chosen.body.replace(/ ?\{\{\s*patron\.first_name\s*\}\}/g, "");
   const first = items[0] ?? {};
-  return { subject: fillSubject(chosen.subject, { ...values, ...first }), text: fillTemplate(body, values, items) };
+  const source = fillTemplate(body, values, items);
+  return { subject: fillSubject(chosen.subject, { ...values, ...first }), source, ...renderEmailBody(source) };
 }
 
 /**

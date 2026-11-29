@@ -1,4 +1,4 @@
-import { fillSubject, fillTemplate, templateDefinition } from "../domain/email-templates.ts";
+import { fillSubject, fillTemplate, renderEmailBody, templateDefinition } from "../domain/email-templates.ts";
 import type { SendResult } from "../jobs/notices.ts";
 
 export type MailMessage = { to: string; subject: string; text: string; html?: string; replyTo?: string };
@@ -39,10 +39,6 @@ export function cloudflareMailer(binding: SendEmailBinding, fromAddress: string,
   };
 }
 
-function escapeHtml(value: string): string {
-  return value.replace(/[&<>"']/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[ch]!);
-}
-
 /**
  * The one-time sign-in email, from the sign_in template (NOTE-8). Plain text first; the HTML part is the
  * same words in paragraphs, with the link shown as a button.
@@ -56,15 +52,6 @@ export function signInMessage(
   const bodyTemplate = chosen.body.includes("{{link}}") ? chosen.body : `${chosen.body}\n\n{{link}}`;
   const values = { link: input.link, minutes: String(input.minutes), "library.name": input.libraryName };
   const subject = fillSubject(chosen.subject, values);
-  const text = fillTemplate(bodyTemplate, values);
-  const href = escapeHtml(input.link);
-  const html = text
-    .split(/\n{2,}/)
-    .map((paragraph) =>
-      paragraph.trim() === input.link
-        ? `<p><a href="${href}" style="display:inline-block;padding:10px 16px;background:#1f3a5f;color:#ffffff;text-decoration:none;border-radius:4px">Sign in</a></p>\n<p style="color:#555">Or paste this address into your browser:<br>${href}</p>`
-        : `<p>${escapeHtml(paragraph).replace(/\n/g, "<br>")}</p>`,
-    )
-    .join("\n");
+  const { text, html } = renderEmailBody(fillTemplate(bodyTemplate, values), { button: { url: input.link, label: "Sign in" } });
   return { to: input.to, subject, text, html, replyTo: input.replyTo };
 }

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { fillSubject, fillTemplate, TEMPLATES, templateProblems } from "../../src/domain/email-templates.ts";
+import { fillSubject, fillTemplate, renderEmailBody, TEMPLATES, templateProblems } from "../../src/domain/email-templates.ts";
 import { signInMessage } from "../../src/services/mail.ts";
 
 describe("NOTE-8 email templates", () => {
@@ -29,5 +29,21 @@ describe("NOTE-8 email templates", () => {
     const lost = signInMessage(input, { subject: "S", body: "Hello" });
     expect(lost.text).toContain(input.link);
     expect(signInMessage(input).text).toContain("expires in 30 minutes");
+  });
+
+  it("renders allowed formatting as HTML, shows anything else as text, and keeps a plain-text part", () => {
+    const { text, html } = renderEmailBody(
+      'Kia ora,\n\n<em>Body</em> & <strong>soul</strong><br>next\n<script>x()</script> <a href="https://example.org.nz/a">our site</a> <a href="javascript:x()">bad</a>',
+    );
+    expect(html).toContain("<p>Kia ora,</p>");
+    expect(html).toContain("<em>Body</em> &amp; <strong>soul</strong><br>next<br>&lt;script&gt;x()&lt;/script&gt;");
+    expect(html).toContain('<a href="https://example.org.nz/a">our site</a>');
+    expect(html).toContain('&lt;a href="javascript:x()"&gt;bad</a>');
+    expect(text).toBe('Kia ora,\n\nBody & soul\nnext\n<script>x()</script> our site (https://example.org.nz/a) <a href="javascript:x()">bad</a>');
+  });
+
+  it("turns the sign-in link paragraph into a button", () => {
+    const { html } = renderEmailBody("Use this:\n\nhttps://example.org.nz/auth/link/abc", { button: { url: "https://example.org.nz/auth/link/abc", label: "Sign in" } });
+    expect(html).toMatch(/<a href="https:\/\/example\.org\.nz\/auth\/link\/abc" style="[^"]+">Sign in<\/a>/);
   });
 });

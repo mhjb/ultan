@@ -5,7 +5,7 @@ import { z } from "zod";
 import { newToken, sha256 } from "../auth/tokens.ts";
 import type { Database } from "../db/database.ts";
 import { loadTemplate, revisionStatement, setting, updateRecord } from "../db/queries.ts";
-import { TEMPLATES, templateDefinition, templateProblems } from "../domain/email-templates.ts";
+import { ALLOWED_TAGS_HINT, TEMPLATES, templateDefinition, templateProblems } from "../domain/email-templates.ts";
 import { bibtex, ris, type CitationSource } from "../domain/citations.ts";
 import {
   KOHA_CONSUMERS,
@@ -1134,6 +1134,10 @@ export function registerFinish(
         <p class="muted">
           The words of every email the library sends. Placeholders in double braces are filled in for each borrower; a line whose
           placeholders are all empty (for example no address in Settings) is left out. {failed?.n ?? 0} failed sends are on the dashboard.
+        </p>
+        <p class="muted">
+          Emails go out with formatting and as plain text. A blank line starts a new paragraph. You can use {ALLOWED_TAGS_HINT};
+          anything else is shown as typed.
         </p>
         {isAdmin ? null : <p class="banner">Only an admin can change templates.</p>}
         {stored.map(({ definition, current }) => (

@@ -1,4 +1,5 @@
-import { noticeForLoan, noticesAllowed, renderNotice } from "../domain/notices.ts";
+import { fillSubject, fillTemplate, renderEmailBody } from "../domain/email-templates.ts";
+import { noticeForLoan, noticesAllowed } from "../domain/notices.ts";
 import type { Database } from "../db/database.ts";
 import { loadTemplate, setting } from "../db/queries.ts";
 
@@ -7,7 +8,7 @@ export type SendResult = { ok: boolean; error?: string };
 export async function runNotices(
   db: Database,
   now: Date,
-  send: (message: { to: string; subject: string; text: string }) => Promise<SendResult>,
+  send: (message: { to: string; subject: string; text: string; html?: string }) => Promise<SendResult>,
   sendPush?: (message: { endpoint: string; keys: string; text: string }) => Promise<SendResult>,
 ): Promise<{ sent: number; failed: number; skipped?: "disabled" }> {
   // Off until staff turn it on (Settings → Notices), so a staging copy of real borrowers is never emailed by accident.
@@ -18,11 +19,9 @@ export async function runNotices(
   let sent = 0;
   let failed = 0;
   for (const [patronId, group] of byPatron) {
-    const template = await loadTemplate(db, "digest");
-    const body = renderNotice(template?.body ?? "{{patron.first_name}}\n{{#items}}{{item.title}}\n{{/items}}", {
-      first_name: group.firstName,
-    }, group.items.map((item) => ({ title: item.title })));
-    const result = await send({ to: group.email, subject: template?.subject ?? "Library notice", text: body });
+    const message = digestMessage(await loadTemplate(db, "digest"), group);
+    const body = message.text;
+    const result = await send({ to: group.email, subject: message.subject, text: message.text, html: message.html });
     await db.run(
       "insert into notices (patron_id, kind, body, sent_at, status, error) values (?, 'digest', ?, ?, ?, ?)",
       [patronId, body, now.toISOString(), result.ok ? "sent" : "failed", result.error ?? ""],
@@ -45,13 +44,8 @@ export async function previewNotices(db: Database, now: Date): Promise<{ to: str
   const messages = [];
   for (const group of byPatron.values()) {
     const template = await loadTemplate(db, "digest");
-    messages.push({
-      to: group.email,
-      subject: template?.subject ?? "Library notice",
-      text: renderNotice(template?.body ?? "{{patron.first_name}}\n{{#items}}{{item.title}}\n{{/items}}", {
-        first_name: group.firstName,
-      }, group.items.map((item) => ({ title: item.title }))),
-    });
+    const message = digestMessage(template, group);
+    messages.push({ to: group.email, subject: message.subject, text: message.text });
   }
   return messages;
 }
@@ -66,22 +60,34 @@ async function noticeGroups(db: Database, now: Date) {
     first_name: string;
     notices_enabled: number;
     title: string;
+    author: string;
     due_at: string;
   }>(
-    `select l.patron_id, p.email, p.first_name, p.notices_enabled, r.title, l.due_at
+    `select l.patron_id, p.email, p.first_name, p.notices_enabled, r.title, r.author, l.due_at
      from loans l
      join patrons p on p.id = l.patron_id
      join items i on i.id = l.item_id
      join records r on r.id = i.record_id
      where l.returned_at is null and p.email != ''`,
   );
-  const byPatron = new Map<number, { email: string; firstName: string; noticesEnabled: number; items: { title: string; kind: string }[] }>();
+  const byPatron = new Map<number, { email: string; firstName: string; noticesEnabled: number; items: { title: string; author: string; kind: string }[] }>();
   for (const loan of loans) {
     const kind = noticeForLoan(loan.due_at, now, zone, dueSoonDays, overdueDays);
     if (!kind) continue;
     const group = byPatron.get(loan.patron_id) ?? { email: loan.email, firstName: loan.first_name, noticesEnabled: loan.notices_enabled, items: [] };
-    group.items.push({ title: loan.title, kind });
+    group.items.push({ title: loan.title, author: loan.author ?? "", kind });
     byPatron.set(loan.patron_id, group);
   }
   return byPatron;
+}
+
+/** NOTE-8: the morning email for one borrower, from the digest template, with HTML and plain-text parts. */
+function digestMessage(
+  template: { subject: string; body: string },
+  group: { firstName: string; items: { title: string; author: string }[] },
+): { subject: string; text: string; html: string } {
+  const values = { "patron.first_name": group.firstName };
+  const items = group.items.map((item) => ({ "item.title": item.title, "item.author": item.author }));
+  const source = fillTemplate(template.body, values, items);
+  return { subject: fillSubject(template.subject, values), ...renderEmailBody(source) };
 }

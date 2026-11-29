@@ -60,6 +60,7 @@ import { dumpDatabase } from "./jobs/backup.ts";
 import { previewNotices } from "./jobs/notices.ts";
 import { formatDate } from "./domain/clock.ts";
 import { holdReadyEmail, noticesAllowed } from "./domain/notices.ts";
+import { renderEmailBody } from "./domain/email-templates.ts";
 import { findLcCallNumber } from "./services/call-number-lookup.ts";
 import {
   coverIsbnKey,
@@ -3490,8 +3491,8 @@ export function createApp(db: Database, options: AppOptions = {}) {
       [patronId],
     );
     if (!patron) return null;
-    const holds = await db.all<{ id: number; pickup_branch: string; expires_at: string | null; waiting_since: string | null; title: string }>(
-      `select h.id, h.pickup_branch, h.expires_at, h.waiting_since, r.title
+    const holds = await db.all<{ id: number; pickup_branch: string; expires_at: string | null; waiting_since: string | null; title: string; author: string }>(
+      `select h.id, h.pickup_branch, h.expires_at, h.waiting_since, r.title, r.author
        from holds h join records r on r.id = h.record_id
        where h.patron_id = ? and h.status = 'waiting'
        order by h.waiting_since, h.id`,
@@ -3505,6 +3506,7 @@ export function createApp(db: Database, options: AppOptions = {}) {
       firstName: patron.preferred_name || patron.first_name,
       items: holds.map((hold) => ({
         title: displayTitle(hold.title) || hold.title,
+        author: hold.author ?? "",
         pickupBranch: branches.find((b) => b.code === hold.pickup_branch)?.label ?? hold.pickup_branch,
         expires: hold.expires_at ? formatDate(hold.expires_at, library.zone, now()) : undefined,
       })),
@@ -3565,7 +3567,7 @@ export function createApp(db: Database, options: AppOptions = {}) {
               {draft.replyTo ? <><dt>Reply to</dt><dd>{draft.replyTo}</dd></> : null}
               <dt>Subject</dt><dd>{draft.message.subject}</dd>
             </dl>
-            <pre class="email-preview">{draft.message.text}</pre>
+            <div class="email-preview" dangerouslySetInnerHTML={{ __html: draft.message.html }} />
           </>
         ) : null}
         {lastSent?.at ? <p class="muted">Last emailed about holds {formatDate(lastSent.at, library.zone, now())}.</p> : null}
@@ -3592,8 +3594,12 @@ export function createApp(db: Database, options: AppOptions = {}) {
               <input class="medium" name="subject" value={draft.message.subject} required maxlength={200} />
             </label>
             <label class="field">Message
-              <textarea class="email-preview" name="body" rows={14} required maxlength={4000}>{draft.message.text}</textarea>
+              <textarea class="email-preview" name="body" rows={14} required maxlength={4000}>{draft.message.source}</textarea>
             </label>
+            <details class="fold">
+              <summary>How it looks</summary>
+              <div class="email-preview" dangerouslySetInnerHTML={{ __html: draft.message.html }} />
+            </details>
             <p class="field-hint">Changes here are for this email only. <a href="/staff/notices/templates#hold_ready">Edit the template</a> to change it for every hold email.</p>
             <div class="row-actions">
               <button class="btn primary" type="submit">{sentSinceWaiting ? "Send again" : "Send"}</button>
@@ -3614,8 +3620,9 @@ export function createApp(db: Database, options: AppOptions = {}) {
     if (draft.blocked) return flashRedirect(c, back, `${draft.blocked} Nothing was sent.`);
     // NOTE-8: staff may have changed the words for this one email on the preview.
     const subject = z.string().trim().max(200).parse(form.subject ?? "").replace(/\s+/g, " ") || draft.message.subject;
-    const text = z.string().max(4000).parse(form.body ?? "").replace(/\r\n/g, "\n").trim() || draft.message.text;
-    const result = await options.mail!({ to: draft.patron.email, subject, text, replyTo: draft.replyTo });
+    const source = z.string().max(4000).parse(form.body ?? "").replace(/\r\n/g, "\n").trim() || draft.message.source;
+    const { text, html } = renderEmailBody(source);
+    const result = await options.mail!({ to: draft.patron.email, subject, text, html, replyTo: draft.replyTo });
     await db.run(
       "insert into notices (patron_id, kind, body, sent_at, status, error) values (?, 'hold_ready', ?, ?, ?, ?)",
       [draft.patron.id, text, now().toISOString(), result.ok ? "sent" : "failed", result.error ?? ""],

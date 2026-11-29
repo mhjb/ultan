@@ -1393,6 +1393,8 @@ dd { margin: 0; }
 .home-columns .label { margin-top: 0; }
 .home-columns { display: grid; column-gap: 40px; row-gap: 32px; grid-template-columns: repeat(auto-fit, minmax(18rem, 1fr)); align-items: start; }
 .new-shelves li.with-cover { align-items: start; }
+.new-shelves li { border-top: 0; padding: 12px 0; }
+.new-shelves { margin-top: 4px; }
 /* When the two lists sit side by side, every row has room for a two-line title, author and call number
    (24 + 24 + 24 + 20), so rows line up across the lists. Stacked lists keep their natural heights. */
 .home-columns { container-type: inline-size; }
@@ -1421,3 +1423,8 @@ dd { margin: 0; }
 
 /* NOTE-6: one Email per borrower on the Holds report */
 .hold-email { margin-top: 8px; display: flex; flex-direction: column; gap: 4px; align-items: flex-start; }
+
+/* NOTE-8: rendered email preview */
+div.email-preview { white-space: normal; }
+div.email-preview p { margin: 0 0 12px; }
+div.email-preview p:last-child { margin-bottom: 0; }

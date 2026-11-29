@@ -1093,8 +1093,8 @@ describe("UI review behaviours", () => {
     expect(page).toContain("desk@example.org.nz");
     expect(page).toContain("Ready to pick up at");
     expect(page).toContain("Kia ora Ada,");
-    expect(page).toContain("• Example title: collect from North Branch by");
-    expect(page).toContain("• Second book: collect from North Branch by");
+    expect(page).toContain("• <em>Example title</em>: collect from North Branch by");
+    expect(page).toContain("• <em>Second book</em>: collect from North Branch by");
     expect(page).toContain("not switched on for Ada Example");
     expect(page).toContain(`action="/staff/patrons/1/notices"`);
     expect(page).not.toContain(">Send<");
@@ -1125,17 +1125,20 @@ describe("UI review behaviours", () => {
     expect(sent).toHaveLength(1);
     expect(sent[0]!.to).toBe("ada@example.org.nz");
     expect(sent[0]!.replyTo).toBe("desk@example.org.nz");
-    expect(sent[0]!.text).toContain("Example title");
+    expect(sent[0]!.text).toContain("• Example title: collect from North Branch");
     expect(sent[0]!.text).toContain("Second book");
+    expect(sent[0]!.text).not.toContain("<em>");
+    expect((sent[0] as { html?: string }).html).toContain("<em>Example title</em>");
     const logged = await db.get<{ kind: string; status: string; n: number }>("select kind, status, (select count(*) from notices) as n from notices order by id desc limit 1");
     expect(logged).toEqual({ kind: "hold_ready", status: "sent", n: 1 });
 
     // NOTE-8: the preview's words can be changed for this one email; the log keeps what was sent.
     expect(page).toContain('name="body"');
-    const edited = await post(1, `&subject=${encodeURIComponent("Your books are in")}&body=${encodeURIComponent("Kia ora Ada,\r\nBoth are on the shelf. PS see you Friday.")}`);
+    const edited = await post(1, `&subject=${encodeURIComponent("Your books are in")}&body=${encodeURIComponent("Kia ora Ada,\r\nBoth are on the shelf. PS see you <strong>Friday</strong>.")}`);
     expect(flashOf(edited)).toContain("Emailed Ada Example");
     expect(sent[1]!.subject).toBe("Your books are in");
     expect(sent[1]!.text).toBe("Kia ora Ada,\nBoth are on the shelf. PS see you Friday.");
+    expect((sent[1] as { html?: string }).html).toContain("see you <strong>Friday</strong>.");
     expect(await db.get("select body from notices order by id desc limit 1")).toEqual({ body: sent[1]!.text });
 
     const after = await (await app.request("http://example.org.nz/staff/reports/holds", { headers: { cookie: staff.cookie } })).text();
@@ -1316,6 +1319,11 @@ describe("UI review behaviours", () => {
     let preview = await (await app.request("http://example.org.nz/staff/patrons/1/holds-email", { headers: { cookie: admin.cookie } })).text();
     expect(preview).toContain("Ready for Ada");
     expect(preview).toContain("Hi Ada, ready:\n- Example title at North Branch");
+    // Wording saved before holds were grouped (hold.* names) still fills in, once per book, and can use the author.
+    await save(admin.cookie, "hold_ready", `action=save&subject=S&body=${encodeURIComponent("<em>{{item.title}}</em> by {{item.author}} is at {{hold.pickup_branch}}.\nKept until {{hold.expires}}.")}`);
+    preview = await (await app.request("http://example.org.nz/staff/patrons/1/holds-email", { headers: { cookie: admin.cookie } })).text();
+    expect(preview).toContain("<em>Example title</em> by A. Example is at North Branch.");
+    expect(preview).toMatch(/Kept until [A-Z][a-z]{2}, \d+ [A-Z][a-z]+/);
     await save(admin.cookie, "hold_ready", "action=reset");
     preview = await (await app.request("http://example.org.nz/staff/patrons/1/holds-email", { headers: { cookie: admin.cookie } })).text();
     expect(preview).toContain("Kia ora Ada,");
