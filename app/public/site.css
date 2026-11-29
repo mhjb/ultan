@@ -299,6 +299,9 @@ input.short, select.short { max-width: 20rem; }
 input.medium, select.medium { max-width: 32rem; }
 .search input[type="search"] { width: 100%; }
 
+/* The hidden attribute always wins over component display rules (SCAN-4: Start camera and Torch hide when not needed). */
+[hidden] { display: none !important; }
+
 button, .button, .btn {
   display: inline-flex;
   align-items: center;

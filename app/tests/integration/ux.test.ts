@@ -1038,6 +1038,8 @@ describe("UI review behaviours", () => {
     const css = readFileSync(fileURLToPath(new URL("../../public/site.css", import.meta.url)), "utf8");
     expect(css).toContain(".desk-scan-open { display: inline-flex; }");
     expect(css).not.toContain(".desk-scan-open { display: none; }");
+    // Start camera and Torch are buttons with display: inline-flex; the hidden attribute must still hide them.
+    expect(css).toContain("[hidden] { display: none !important; }");
   });
 
 });
