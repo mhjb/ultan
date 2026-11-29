@@ -1300,4 +1300,11 @@ describe("UI review behaviours", () => {
     preview = await (await app.request("http://example.org.nz/staff/holds/1/email", { headers: { cookie: admin.cookie } })).text();
     expect(preview).toContain("Kia ora Ada,");
   });
+  it("HOUSE-1 section labels are not underlined, so only links are", () => {
+    const css = readFileSync(fileURLToPath(new URL("../../public/house-components.css", import.meta.url)), "utf8");
+    const label = css.slice(css.indexOf(".label {"), css.indexOf("}", css.indexOf(".label {")));
+    expect(label).not.toContain("border-bottom");
+    expect(label).not.toContain("text-decoration");
+  });
+
 });

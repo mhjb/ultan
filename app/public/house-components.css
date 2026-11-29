@@ -22,8 +22,7 @@ cite, .work { font-style: italic; }
   line-height: 18px;
   letter-spacing: 0.14em;
   text-transform: uppercase;
-  border-bottom: 4px solid var(--buttercup);
-  padding-bottom: 4px;
+  /* Ultan: no buttercup rule under section labels, because underlines here mean links (HOUSE-1 exception). */
 }
 
 ul.squares { list-style: none; padding: 0; display: flex; flex-direction: column; gap: 8px; margin: 12px 0; }
