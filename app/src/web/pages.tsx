@@ -632,6 +632,7 @@ export type PatronFields = {
   restriction_note: string;
   restricted_until: string;
   phone_circ_enabled: number;
+  notices_enabled?: number;
   photo_key?: string | null;
   status?: string;
 };
@@ -725,6 +726,8 @@ export function PatronEditPage(props: {
   staffEmail?: string;
   /** Present only for admins: the borrower's staff account, if any, and branch choices. */
   flash?: string;
+  /** Whether notices are on for everyone in Settings (NOTE-7 explains the per-borrower switch against it). */
+  noticesLibraryWide?: boolean;
   staffAccess?: { account: { role: string; branch_code: string | null; active: number } | null; branches: { code: string; label: string }[] };
 }) {
   const action = props.patron.id == null ? "/staff/patrons" : `/staff/patrons/${props.patron.id}`;
@@ -757,6 +760,15 @@ export function PatronEditPage(props: {
           id={props.patron.id}
           csrf={props.csrf}
           enabled={props.patron.phone_circ_enabled === 1}
+        />
+      ) : null}
+      {!isNew && props.patron.id != null ? (
+        <NoticesToggle
+          id={props.patron.id}
+          csrf={props.csrf}
+          enabled={props.patron.notices_enabled === 1}
+          libraryWide={props.noticesLibraryWide ?? false}
+          hasEmail={Boolean(props.patron.email)}
         />
       ) : null}
       <p class="label">Loans</p>
@@ -1197,6 +1209,47 @@ export type DeskPatron = {
   onLoan?: number;
   overdue?: number;
 };
+
+export function NoticesToggle(props: {
+  id: number;
+  csrf: string;
+  enabled: boolean;
+  libraryWide: boolean;
+  hasEmail: boolean;
+  saved?: boolean;
+  next?: string;
+}) {
+  const hint = !props.hasEmail
+    ? "No email address on file, so nothing can be sent."
+    : props.libraryWide
+      ? "Notices are on for everyone in Settings, so this borrower gets them either way."
+      : "Notices are off for everyone in Settings. Tick this to send this borrower's notices anyway: the morning notices, and hold emails from the Holds report.";
+  return (
+    <form
+      class="phone-circ-toggle notices-toggle"
+      method="post"
+      action={`/staff/patrons/${props.id}/notices`}
+      hx-post={props.next ? undefined : `/staff/patrons/${props.id}/notices`}
+      hx-target={props.next ? undefined : "closest .notices-toggle"}
+      hx-swap={props.next ? undefined : "outerHTML"}
+    >
+      {csrfField(props.csrf)}
+      {props.next ? <input type="hidden" name="next" value={props.next} /> : null}
+      <label class="field inline-check">
+        <input
+          type="checkbox"
+          name="notices_enabled"
+          value="1"
+          checked={props.enabled}
+          onchange="this.form.requestSubmit()"
+        />
+        Send this borrower email notices
+      </label>
+      <span class="muted" role="status">{props.saved ? "Saved" : props.enabled || props.libraryWide ? "On" : "Off"}</span>
+      <p class="field-hint">{hint}</p>
+    </form>
+  );
+}
 
 export function PhoneCircToggle(props: { id: number; csrf: string; enabled: boolean; saved?: boolean }) {
   return (

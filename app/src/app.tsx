@@ -59,7 +59,7 @@ import { staffShell } from "./web/staff-context.ts";
 import { dumpDatabase } from "./jobs/backup.ts";
 import { previewNotices } from "./jobs/notices.ts";
 import { formatDate } from "./domain/clock.ts";
-import { holdReadyEmail } from "./domain/notices.ts";
+import { holdReadyEmail, noticesAllowed } from "./domain/notices.ts";
 import {
   coverIsbnKey,
   coverRecordKey,
@@ -89,6 +89,7 @@ import {
   PatronEditPage,
   PatronListPage,
   PatronSuggestList,
+  NoticesToggle,
   PhoneCircToggle,
   RecordPage,
   RegisterPage,
@@ -375,7 +376,7 @@ async function loadPatron(db: Database, id: number) {
   return db.get<PatronFields & { id: number; card_number: string; anonymised_at: string | null; photo_key: string | null }>(
     `select id, card_number, surname, first_name, preferred_name, category, email, phone,
             coalesce(expiry, '') as expiry, staff_note, restriction_note, coalesce(restricted_until, '') as restricted_until,
-            phone_circ_enabled, anonymised_at, photo_key, status
+            phone_circ_enabled, notices_enabled, anonymised_at, photo_key, status
      from patrons where id = ?`,
     [id],
   );
@@ -1359,6 +1360,7 @@ export function createApp(db: Database, options: AppOptions = {}) {
         path={shell.path}
         staffEmail={shell.staffEmail}
         staffAccess={staffAccess}
+        noticesLibraryWide={(await setting(db, "notices_enabled")) === "1"}
         flash={takeFlash(c)}
       />,
     );
@@ -1377,6 +1379,32 @@ export function createApp(db: Database, options: AppOptions = {}) {
       [fields.surname, fields.first_name, fields.preferred_name, fields.category, fields.email, fields.phone, fields.expiry || null, fields.staff_note, fields.restriction_note, fields.restricted_until || null, phoneCirc, id],
     );
     return c.redirect(`/staff/patrons/${id}`);
+  });
+
+  app.post("/staff/patrons/:id/notices", async (c) => {
+    const id = Number(c.req.param("id"));
+    const form = c.get("form");
+    const enabled = form.notices_enabled === "1" ? 1 : 0;
+    const existing = await db.get<{ notices_enabled: number; email: string }>("select notices_enabled, email from patrons where id = ?", [id]);
+    if (!existing) {
+      return c.html(
+        <ErrorPage title="Borrower" message="Borrower not found." staff action={{ href: "/staff/patrons", label: "Borrowers" }} />,
+        404,
+      );
+    }
+    await db.run("update patrons set notices_enabled = ? where id = ?", [enabled, id]);
+    if (existing.notices_enabled !== enabled) {
+      await db.run(
+        `insert into audit_log (at, actor_type, actor_id, action, patron_id, details) values (?, 'staff', ?, ?, ?, ?)`,
+        [now().toISOString(), c.get("email"), enabled === 1 ? "notices-on" : "notices-off", id, "{}"],
+      );
+    }
+    const libraryWide = (await setting(db, "notices_enabled")) === "1";
+    if (isHtmx(c)) {
+      return c.html(<NoticesToggle id={id} csrf={c.get("csrf")} enabled={enabled === 1} libraryWide={libraryWide} hasEmail={Boolean(existing.email)} saved />);
+    }
+    const next = form.next && form.next.startsWith("/staff/") ? form.next : `/staff/patrons/${id}`;
+    return flashRedirect(c, next, enabled === 1 ? "Email notices are on for this borrower." : "Email notices are off for this borrower.");
   });
 
   app.post("/staff/patrons/:id/phone-circ", async (c) => {
@@ -3299,7 +3327,7 @@ export function createApp(db: Database, options: AppOptions = {}) {
     return flashRedirect(c, "/staff/reports/holds", "Hold cancelled.");
   });
 
-  /** NOTE-6: the hold-ready email for one hold, and whether it may go out. Used by the preview and the send. */
+  /** NOTE-6 / NOTE-7: the hold-ready email for one hold, and whether it may go out. Used by the preview and the send. */
   async function holdEmailDraft(holdId: number) {
     const hold = await db.get<{
       patron_id: number;
@@ -3311,9 +3339,10 @@ export function createApp(db: Database, options: AppOptions = {}) {
       preferred_name: string;
       surname: string;
       email: string;
+      notices_enabled: number;
     }>(
       `select h.patron_id, h.status, h.pickup_branch, h.expires_at, r.title,
-              p.first_name, p.preferred_name, p.surname, p.email
+              p.first_name, p.preferred_name, p.surname, p.email, p.notices_enabled
        from holds h join records r on r.id = h.record_id join patrons p on p.id = h.patron_id
        where h.id = ?`,
       [holdId],
@@ -3332,8 +3361,8 @@ export function createApp(db: Database, options: AppOptions = {}) {
       address: (await setting(db, "library_address")) ?? "",
       contactEmail,
     });
-    // Off until staff turn it on, so a staging copy of real borrowers is never emailed by accident.
-    const switchedOff = (await setting(db, "notices_enabled")) !== "1";
+    const libraryWide = (await setting(db, "notices_enabled")) === "1";
+    const switchedOff = !noticesAllowed(libraryWide, hold.notices_enabled);
     const blocked =
       hold.status !== "waiting"
         ? "This hold is not waiting for pickup, so there is nothing to tell them yet."
@@ -3342,9 +3371,9 @@ export function createApp(db: Database, options: AppOptions = {}) {
           : !options.mail
             ? "Email is not set up on this server, so nothing can be sent."
             : switchedOff
-              ? "Notices are switched off in Settings, so nothing can be sent."
+              ? `Notices are off for everyone in Settings, and not switched on for ${who}.`
               : null;
-    return { hold, who, message, replyTo: contactEmail || undefined, blocked };
+    return { hold, who, message, replyTo: contactEmail || undefined, libraryWide, switchedOff, blocked };
   }
 
   app.get("/staff/holds/:id/email", async (c) => {
@@ -3353,6 +3382,7 @@ export function createApp(db: Database, options: AppOptions = {}) {
     if (!draft) return c.html(<MessagePage title="Hold" message="That hold was not found." staff />, 404);
     const branch = c.req.query("branch") ?? "";
     const back = `/staff/reports/holds${branch ? `?branch=${encodeURIComponent(branch)}` : ""}`;
+    const self = `/staff/holds/${holdId}/email${branch ? `?branch=${encodeURIComponent(branch)}` : ""}`;
     const lastSent = await db.get<{ at: string }>(
       "select max(sent_at) as at from notices where patron_id = ? and kind = 'hold_ready' and status = 'sent'",
       [draft.hold.patron_id],
@@ -3372,6 +3402,16 @@ export function createApp(db: Database, options: AppOptions = {}) {
         <pre class="email-preview">{draft.message.text}</pre>
         {lastSent?.at ? <p class="muted">Last emailed about a hold {formatDate(lastSent.at, library.zone, now())}.</p> : null}
         {draft.blocked ? <p class="banner" role="status">{draft.blocked}</p> : null}
+        {draft.switchedOff && draft.hold.email && draft.hold.status === "waiting" ? (
+          <NoticesToggle
+            id={draft.hold.patron_id}
+            csrf={c.get("csrf")}
+            enabled={false}
+            libraryWide={draft.libraryWide}
+            hasEmail
+            next={self}
+          />
+        ) : null}
         <div class="row-actions">
           {draft.blocked ? null : (
             <form method="post" action={`/staff/holds/${holdId}/email`}>

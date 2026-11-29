@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { holdReadyEmail } from "../../src/domain/notices.ts";
+import { holdReadyEmail, noticesAllowed } from "../../src/domain/notices.ts";
 
 describe("NOTE-6 hold ready email", () => {
   it("says what is ready, where, and until when", () => {
@@ -26,5 +26,14 @@ describe("NOTE-6 hold ready email", () => {
     expect(message.text.startsWith("Kia ora,")).toBe(true);
     expect(message.text).not.toContain("keep it for you");
     expect(message.text).not.toContain("reply to this email");
+  });
+});
+
+describe("NOTE-7 notices for one borrower at a time", () => {
+  it("allows a borrower when notices are on for everyone, or switched on for them", () => {
+    expect(noticesAllowed(false, 0)).toBe(false);
+    expect(noticesAllowed(false, 1)).toBe(true);
+    expect(noticesAllowed(true, 0)).toBe(true);
+    expect(noticesAllowed(false, null)).toBe(false);
   });
 });

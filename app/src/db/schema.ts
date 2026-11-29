@@ -97,6 +97,7 @@ export const patrons = sqliteTable("patrons", {
   anonymisedAt: text("anonymised_at"),
   status: text("status").notNull().default("active"),
   phoneCircEnabled: integer("phone_circ_enabled").notNull().default(0),
+  noticesEnabled: integer("notices_enabled").notNull().default(0),
   phoneCircUntil: text("phone_circ_until"),
   phoneCircNote: text("phone_circ_note").notNull().default(""),
   extra: text("extra").notNull().default("{}"),

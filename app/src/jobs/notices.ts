@@ -1,4 +1,4 @@
-import { noticeForLoan, renderNotice } from "../domain/notices.ts";
+import { noticeForLoan, noticesAllowed, renderNotice } from "../domain/notices.ts";
 import type { Database } from "../db/database.ts";
 import { setting } from "../db/queries.ts";
 
@@ -11,8 +11,10 @@ export async function runNotices(
   sendPush?: (message: { endpoint: string; keys: string; text: string }) => Promise<SendResult>,
 ): Promise<{ sent: number; failed: number; skipped?: "disabled" }> {
   // Off until staff turn it on (Settings → Notices), so a staging copy of real borrowers is never emailed by accident.
-  if ((await setting(db, "notices_enabled")) !== "1") return { sent: 0, failed: 0, skipped: "disabled" };
-  const byPatron = await noticeGroups(db, now);
+  // While it is off, borrowers switched on one at a time (NOTE-7) still get theirs.
+  const libraryWide = (await setting(db, "notices_enabled")) === "1";
+  const byPatron = new Map([...(await noticeGroups(db, now))].filter(([, group]) => noticesAllowed(libraryWide, group.noticesEnabled)));
+  if (!libraryWide && byPatron.size === 0) return { sent: 0, failed: 0, skipped: "disabled" };
   let sent = 0;
   let failed = 0;
   for (const [patronId, group] of byPatron) {
@@ -66,21 +68,22 @@ async function noticeGroups(db: Database, now: Date) {
     patron_id: number;
     email: string;
     first_name: string;
+    notices_enabled: number;
     title: string;
     due_at: string;
   }>(
-    `select l.patron_id, p.email, p.first_name, r.title, l.due_at
+    `select l.patron_id, p.email, p.first_name, p.notices_enabled, r.title, l.due_at
      from loans l
      join patrons p on p.id = l.patron_id
      join items i on i.id = l.item_id
      join records r on r.id = i.record_id
      where l.returned_at is null and p.email != ''`,
   );
-  const byPatron = new Map<number, { email: string; firstName: string; items: { title: string; kind: string }[] }>();
+  const byPatron = new Map<number, { email: string; firstName: string; noticesEnabled: number; items: { title: string; kind: string }[] }>();
   for (const loan of loans) {
     const kind = noticeForLoan(loan.due_at, now, zone, dueSoonDays, overdueDays);
     if (!kind) continue;
-    const group = byPatron.get(loan.patron_id) ?? { email: loan.email, firstName: loan.first_name, items: [] };
+    const group = byPatron.get(loan.patron_id) ?? { email: loan.email, firstName: loan.first_name, noticesEnabled: loan.notices_enabled, items: [] };
     group.items.push({ title: loan.title, kind });
     byPatron.set(loan.patron_id, group);
   }

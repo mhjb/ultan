@@ -44,3 +44,10 @@ export function holdReadyEmail(input: {
   return { subject: `Your hold is ready at ${input.libraryName}`, text: lines.join("\n") };
 }
 
+/**
+ * NOTE-7: a borrower gets email notices when notices are on for everyone (Settings), or when staff
+ * have switched them on for that one borrower, so emails can be tried out a person at a time.
+ */
+export function noticesAllowed(libraryWide: boolean, borrowerSwitch: number | boolean | null | undefined): boolean {
+  return libraryWide || borrowerSwitch === 1 || borrowerSwitch === true;
+}

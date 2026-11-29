@@ -1077,12 +1077,20 @@ describe("UI review behaviours", () => {
     expect(page).toContain("desk@example.org.nz");
     expect(page).toContain("Your hold is ready at");
     expect(page).toContain("Kia ora Ada,");
-    expect(page).toContain("Notices are switched off in Settings");
+    expect(page).toContain("not switched on for Ada Example");
+    expect(page).toContain(`action="/staff/patrons/1/notices"`);
     expect(page).not.toContain(">Send<");
-    expect(flashOf(await post(1))).toContain("Notices are switched off");
+    expect(flashOf(await post(1))).toContain("Notices are off for everyone");
     expect(sent).toHaveLength(0);
 
-    await db.run("insert into settings (key, value) values ('notices_enabled', '1') on conflict(key) do update set value = excluded.value");
+    // NOTE-7: switching notices on for this one borrower from the preview comes back to the preview, ready to send.
+    const switched = await app.request("http://example.org.nz/staff/patrons/1/notices", {
+      method: "POST",
+      headers: { cookie: staff.cookie, "content-type": "application/x-www-form-urlencoded" },
+      body: `csrf=${staff.csrf}&notices_enabled=1&next=${encodeURIComponent("/staff/holds/1/email")}`,
+      redirect: "manual",
+    });
+    expect(switched.headers.get("location")).toBe("/staff/holds/1/email");
     page = await preview(1);
     expect(page).toContain(">Send<");
 
@@ -1122,4 +1130,38 @@ describe("UI review behaviours", () => {
     expect(sent).toHaveLength(0);
   });
 
+  it("NOTE-7 switches email notices on for one borrower at a time, logged and shown on the borrower page", async () => {
+    const db = await database();
+    await catalogue(db);
+    const staff = await session(db, { token: "staff-notices-one", email: "staff@example.org.nz", role: "admin" });
+    const app = createApp(db, { now: () => now });
+    let page = await (await app.request("http://example.org.nz/staff/patrons/1", { headers: { cookie: staff.cookie } })).text();
+    expect(page).toContain("Send this borrower email notices");
+    expect(page).toContain("Notices are off for everyone in Settings");
+    const on = await app.request("http://example.org.nz/staff/patrons/1/notices", {
+      method: "POST",
+      headers: { cookie: staff.cookie, "content-type": "application/x-www-form-urlencoded", "HX-Request": "true" },
+      body: `csrf=${staff.csrf}&notices_enabled=1`,
+    });
+    expect(await on.text()).toContain("Saved");
+    expect(await db.get("select notices_enabled from patrons where id = 1")).toEqual({ notices_enabled: 1 });
+    expect(await db.get("select action from audit_log where action like 'notices-%' order by id desc limit 1")).toEqual({ action: "notices-on" });
+
+    // The morning run sends only to switched-on borrowers while notices are off for everyone.
+    await db.run("insert into patrons (card_number, surname, first_name, category, email, expiry, status) values ('C0002', 'Other', 'Bo', 'STUDENT', 'bo@example.org.nz', '2027-01-01', 'active')");
+    await insertItem(db, { recordId: 1, homeBranch: "NORTH", currentBranch: "NORTH", barcode: "2026-0002", callNumber: "X", itemType: "BOOK", now: now.toISOString(), actor: "test" });
+    const due = "2026-11-10T00:00:00.000Z";
+    await db.run("insert into loans (item_id, patron_id, checked_out_at, due_at, channel) values (1, 1, '2026-10-01T00:00:00.000Z', ?, 'desk')", [due]);
+    await db.run("insert into loans (item_id, patron_id, checked_out_at, due_at, channel) values (2, 2, '2026-10-01T00:00:00.000Z', ?, 'desk')", [due]);
+    await db.run("insert into settings (key, value) values ('timezone', 'UTC') on conflict(key) do update set value = excluded.value");
+    const { runNotices } = await import("../../src/jobs/notices.ts");
+    const to: string[] = [];
+    const result = await runNotices(db, now, async (message) => { to.push(message.to); return { ok: true }; });
+    expect(result.sent).toBe(1);
+    expect(to).toEqual(["ada@example.org.nz"]);
+
+    await db.run("insert into settings (key, value) values ('notices_enabled', '1') on conflict(key) do update set value = excluded.value");
+    page = await (await app.request("http://example.org.nz/staff/patrons/1", { headers: { cookie: staff.cookie } })).text();
+    expect(page).toContain("gets them either way");
+  });
 });
