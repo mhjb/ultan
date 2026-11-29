@@ -1383,3 +1383,15 @@ dd { margin: 0; }
 /* NOTE-8: email templates page and the editable hold email */
 .template-section { border-top: 1px solid var(--concrete); padding-top: 16px; margin-top: 24px; }
 .template-section textarea, .email-compose textarea { width: 100%; max-width: 40rem; font-family: var(--sans); font-size: 16px; line-height: 24px; }
+
+/* OPAC-10: home page shows Recently added and Recently returned side by side when there is room */
+.home-columns { display: grid; gap: 24px; grid-template-columns: repeat(auto-fit, minmax(18rem, 1fr)); align-items: start; }
+.home-columns .label { margin-top: 0; }
+@media (min-width: 40.01rem) {
+  .home-layout { grid-template-columns: 16rem minmax(0, 1fr); }
+  .home-layout .home-main { max-width: none; }
+}
+@media (max-width: 40rem) {
+  .home-layout .home-columns { display: contents; }
+  .home-layout .recently-returned { order: 1; margin-top: 24px; }
+}

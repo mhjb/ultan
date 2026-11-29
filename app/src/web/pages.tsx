@@ -148,6 +148,8 @@ export function HomePage(props: {
   offset?: number;
   openingLine?: string;
   newTitles?: SearchHit[];
+  /** OPAC-10: titles back on the shelf most recently. */
+  returnedTitles?: SearchHit[];
   head?: Child;
   liveFragment?: boolean;
 }) {
@@ -206,31 +208,42 @@ export function HomePage(props: {
       )}
     </aside>
   );
+  const shelfList = (hits: SearchHit[]) => (
+    <ul class="hits new-shelves">
+      {hits.map((hit) => (
+        <li class="with-cover">
+          <CoverSlot recordId={hit.id} callNumber={hit.callNumber} />
+          <div>
+            <a class="title" href={`/records/${hit.id}`}>{displayTitle(hit.title) || "Untitled"}</a>
+            {hitAuthorLine(hit)}
+            {hit.callNumber ? (
+              <div class="call">
+                <a href={`/?q=${encodeURIComponent(`cn:${hit.callNumber}`)}`}>{hit.callNumber}</a>
+              </div>
+            ) : null}
+          </div>
+        </li>
+      ))}
+    </ul>
+  );
   const emptyMain = (
     <div class="home-main results-column">
       {props.openingLine ? <p class="muted home-hours">{props.openingLine}</p> : null}
-      {props.newTitles && props.newTitles.length > 0 ? (
-        <section class="recently-added">
-          <p class="label">Recently added</p>
-          <ul class="hits new-shelves">
-            {props.newTitles.map((hit) => (
-              <li class="with-cover">
-                <CoverSlot recordId={hit.id} callNumber={hit.callNumber} />
-                <div>
-                  <a class="title" href={`/records/${hit.id}`}>{displayTitle(hit.title) || "Untitled"}</a>
-                  {hitAuthorLine(hit)}
-                  {hit.callNumber ? (
-                    <div class="call">
-                      <a href={`/?q=${encodeURIComponent(`cn:${hit.callNumber}`)}`}>{hit.callNumber}</a>
-                    </div>
-                  ) : null}
-                </div>
-              </li>
-            ))}
-          </ul>
-          <p><a href="/?sort=newest">More recently added</a></p>
-        </section>
-      ) : null}
+      <div class="home-columns">
+        {props.newTitles && props.newTitles.length > 0 ? (
+          <section class="recently-added">
+            <p class="label">Recently added</p>
+            {shelfList(props.newTitles)}
+            <p><a href="/?sort=newest">More recently added</a></p>
+          </section>
+        ) : null}
+        {props.returnedTitles && props.returnedTitles.length > 0 ? (
+          <section class="recently-returned">
+            <p class="label">Recently returned</p>
+            {shelfList(props.returnedTitles)}
+          </section>
+        ) : null}
+      </div>
     </div>
   );
   const appliedCount = props.selected?.length ?? 0;

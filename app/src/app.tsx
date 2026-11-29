@@ -45,7 +45,7 @@ import {
   staffCancelHold,
   staffHoldsReport,
 } from "./services/circulation.ts";
-import { recordPage, searchRecords } from "./services/search.ts";
+import { recentlyReturned, recordPage, searchRecords } from "./services/search.ts";
 import { flashRedirect, takeFlash } from "./web/flash.ts";
 import { isHtmx, renderDesk, renderDeskError } from "./web/htmx.ts";
 import { csrfField, Layout } from "./web/layout.tsx";
@@ -750,6 +750,7 @@ export function createApp(db: Database, options: AppOptions = {}) {
     const newest = filtering
       ? []
       : (await searchRecords(db, "", { sort: "newest", limit: 8, offset: 0 })).hits;
+    const returned = filtering ? [] : await recentlyReturned(db, 8);
     const origin = new URL(c.req.url).origin;
     const homeProps = {
       query,
@@ -769,6 +770,7 @@ export function createApp(db: Database, options: AppOptions = {}) {
       sort: c.req.query("sort") ?? "relevance",
       openingLine: openingLine || undefined,
       newTitles: newest,
+      returnedTitles: returned,
       classCounts: LC_CLASSES.map((row) => ({
         letter: row.letter,
         name: row.name,

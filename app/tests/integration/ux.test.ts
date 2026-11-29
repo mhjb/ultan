@@ -1300,6 +1300,7 @@ describe("UI review behaviours", () => {
     preview = await (await app.request("http://example.org.nz/staff/holds/1/email", { headers: { cookie: admin.cookie } })).text();
     expect(preview).toContain("Kia ora Ada,");
   });
+
   it("HOUSE-1 section labels are not underlined, so only links are", () => {
     const css = readFileSync(fileURLToPath(new URL("../../public/house-components.css", import.meta.url)), "utf8");
     const label = css.slice(css.indexOf(".label {"), css.indexOf("}", css.indexOf(".label {")));
@@ -1307,4 +1308,38 @@ describe("UI review behaviours", () => {
     expect(label).not.toContain("text-decoration");
   });
 
+  it("OPAC-10 the home page lists recently returned titles that are back on the shelf, without dates or borrowers", async () => {
+    const db = await database();
+    const recordId = await catalogue(db);
+    const second = await insertRecord(db, marcFromQuickForm({
+      title: "Second book", author: "B. Example", isbn: "", edition: "", publisher: "", pubYear: "2020", extent: "", series: "",
+      note: "", summary: "", subjects: [], lcClass: "BT738.5", lcCutter: ".F3", dewey: "",
+    }), { now: now.toISOString(), actor: "test", source: "staff edit" });
+    await insertItem(db, { recordId: second, homeBranch: "NORTH", currentBranch: "NORTH", barcode: "A00002", callNumber: "BT738.5 .F3 2020", itemType: "BOOK", now: now.toISOString(), actor: "test" });
+    const third = await insertRecord(db, marcFromQuickForm({
+      title: "Out again", author: "C. Example", isbn: "", edition: "", publisher: "", pubYear: "2020", extent: "", series: "",
+      note: "", summary: "", subjects: [], lcClass: "", lcCutter: "", dewey: "",
+    }), { now: now.toISOString(), actor: "test", source: "staff edit" });
+    await insertItem(db, { recordId: third, homeBranch: "NORTH", currentBranch: "NORTH", barcode: "A00003", callNumber: "BX1 .C3", itemType: "BOOK", now: now.toISOString(), actor: "test" });
+    const items = await db.all<{ id: number; barcode: string }>("select id, barcode from items");
+    const id = (barcode: string) => items.find((row) => row.barcode === barcode)!.id;
+    const loan = (item: number, returned: string | null) =>
+      db.run("insert into loans (item_id, patron_id, checked_out_at, due_at, returned_at, channel) values (?, 1, '2026-10-01T00:00:00.000Z', '2026-10-20T00:00:00.000Z', ?, 'desk')", [item, returned]);
+    await loan(id("2026-0001"), "2026-11-01T00:00:00.000Z");
+    await loan(id("2026-0001"), "2026-11-09T00:00:00.000Z");
+    await loan(id("A00002"), "2026-11-10T00:00:00.000Z");
+    await loan(id("A00003"), "2026-11-08T00:00:00.000Z");
+    await loan(id("A00003"), null); // borrowed again: not on the shelf
+    const app = createApp(db, { now: () => now });
+    const html = await (await app.request("http://example.org.nz/")).text();
+    const section = html.slice(html.indexOf("Recently returned"));
+    expect(section).toContain("Second book");
+    expect(section).toContain("Example title");
+    expect(section.indexOf("Second book")).toBeLessThan(section.indexOf("Example title"));
+    expect(section.split("Example title").length - 1).toBe(1);
+    expect(section).not.toContain("Out again");
+    expect(section).not.toContain("Ada");
+    expect(section).not.toContain("2026-11-");
+    expect(recordId).toBeGreaterThan(0);
+  });
 });

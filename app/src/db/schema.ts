@@ -121,6 +121,7 @@ export const loans = sqliteTable(
   (table) => [
     uniqueIndex("loans_one_open_per_item").on(table.itemId).where(sql`returned_at is null`),
     index("loans_patron").on(table.patronId),
+    index("loans_returned_at").on(table.returnedAt).where(sql`returned_at is not null`),
   ],
 );
 

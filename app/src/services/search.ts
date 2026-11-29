@@ -363,3 +363,33 @@ export async function recordPage(db: Database, id: number) {
   }
   return { record, holdings };
 }
+
+/**
+ * OPAC-10: titles checked in most recently that are back on the shelf, newest first, one row per record.
+ * Reads the newest returns through loans_returned_at, so a home page view stays cheap. No dates or borrowers.
+ */
+export async function recentlyReturned(db: Database, limit = 8): Promise<SearchHit[]> {
+  const rows = await db.all<SearchHit & { returnedAt: string }>(
+    `select r.id, r.title, r.author, r.pub_year as pubYear,
+            coalesce(nullif(trim(i.call_number), ''), nullif(trim(r.lc_class), ''), '') as callNumber,
+            l.returned_at as returnedAt
+     from loans l
+     join items i on i.id = l.item_id
+     join records r on r.id = i.record_id
+     where l.returned_at is not null
+       and i.lost = 0 and i.withdrawn = 0
+       and not exists (select 1 from loans o where o.item_id = i.id and o.returned_at is null)
+     order by l.returned_at desc
+     limit ?`,
+    [limit * 5],
+  );
+  const seen = new Set<number>();
+  const hits: SearchHit[] = [];
+  for (const row of rows) {
+    if (seen.has(row.id)) continue;
+    seen.add(row.id);
+    hits.push({ id: row.id, title: row.title, author: row.author, pubYear: row.pubYear, callNumber: row.callNumber });
+    if (hits.length === limit) break;
+  }
+  return hits;
+}
