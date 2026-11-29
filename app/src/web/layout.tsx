@@ -52,6 +52,7 @@ export function Layout(props: {
         {props.head}
         {loadHtmx ? <script src="/vendor/htmx.min.js"></script> : null}
         {props.kiosk ? null : <script src="/covers.js" defer />}
+        {props.kiosk ? null : <script src="/autosubmit.js" defer />}
       </head>
       <body
         class={[dense ? "app" : "", props.kiosk ? "kiosk-body" : ""].filter(Boolean).join(" ") || undefined}

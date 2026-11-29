@@ -281,7 +281,7 @@ export function HomePage(props: {
             {hiddenSearchFields(state, ["sort"])}
             <label class="field" for="sort">
               <span class="visually-hidden">Sort</span>
-              <select class="short" id="sort" name="sort" onchange="this.form.submit()" aria-label="Sort">
+              <select class="short" id="sort" name="sort" data-autosubmit aria-label="Sort">
                 <option value="relevance" selected={!sort || sort === "relevance"}>Relevance</option>
                 <option value="title" selected={sort === "title"}>Title</option>
                 <option value="author" selected={sort === "author"}>Author</option>
@@ -1241,7 +1241,7 @@ export function NoticesToggle(props: {
           name="notices_enabled"
           value="1"
           checked={props.enabled}
-          onchange="this.form.requestSubmit()"
+          data-autosubmit
         />
         Send this borrower email notices
       </label>
@@ -1268,7 +1268,7 @@ export function PhoneCircToggle(props: { id: number; csrf: string; enabled: bool
           name="phone_circ_enabled"
           value="1"
           checked={props.enabled}
-          onchange="this.form.requestSubmit()"
+          data-autosubmit
         />
         May check out and return with own phone
       </label>

@@ -1174,4 +1174,11 @@ describe("UI review behaviours", () => {
     expect(html).not.toContain('name="location"');
   });
 
+  it("UX-CSP switches and the sort menu submit through autosubmit.js, not inline handlers the policy blocks", () => {
+    const pages = readFileSync(fileURLToPath(new URL("../../src/web/pages.tsx", import.meta.url)), "utf8");
+    expect(pages).not.toMatch(/onchange="/);
+    expect(pages).toContain("data-autosubmit");
+    const layout = readFileSync(fileURLToPath(new URL("../../src/web/layout.tsx", import.meta.url)), "utf8");
+    expect(layout).toContain("/autosubmit.js");
+  });
 });
