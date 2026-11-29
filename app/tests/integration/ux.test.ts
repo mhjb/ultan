@@ -6,6 +6,7 @@ import { applyMigrationFiles } from "../../src/db/migrate.ts";
 import { openSqlite } from "../../src/db/sqlite.ts";
 import { marcFromQuickForm } from "../../src/domain/marc.ts";
 import { insertItem, insertRecord } from "../../src/db/queries.ts";
+import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
 const migrations = fileURLToPath(new URL("../../migrations", import.meta.url));
@@ -946,4 +947,97 @@ describe("UI review behaviours", () => {
     const after = await (await app.request("http://example.org.nz/staff/covers", { headers: { cookie: staff.cookie } })).text();
     expect(after).toContain("No covers needed on this page");
   });
+
+  it("CIRC-11 finds an item by barcode whatever the case or spacing", async () => {
+    const db = await database();
+    const recordId = await catalogue(db);
+    await insertItem(db, {
+      recordId,
+      homeBranch: "NORTH",
+      currentBranch: "NORTH",
+      barcode: "A05476",
+      callNumber: "HM665 .W4513",
+      itemType: "BOOK",
+      now: now.toISOString(),
+      actor: "test",
+    });
+    const staff = await session(db, { token: "staff-case", email: "staff@example.org.nz", role: "admin" });
+    const app = createApp(db, { now: () => now });
+    const post = (barcode: string) =>
+      app.request("http://example.org.nz/staff/checkin", {
+        method: "POST",
+        headers: { cookie: staff.cookie, "content-type": "application/x-www-form-urlencoded", "HX-Request": "true" },
+        body: `csrf=${staff.csrf}&branch=NORTH&barcode=${encodeURIComponent(barcode)}`,
+      });
+    for (const typed of ["a05476", "A05476", "  a05476 "]) {
+      const response = await post(typed);
+      expect(response.status).toBe(200);
+      const html = await response.text();
+      expect(html).not.toContain("not in the catalogue");
+      expect(html).toContain(">A05476<");
+      expect(html).toContain("Example title");
+    }
+    expect((await post("a99999")).status).toBe(422);
+    const found = await app.request("http://example.org.nz/staff/search?q=a05476", { headers: { cookie: staff.cookie }, redirect: "manual" });
+    expect(found.headers.get("location")).toBe(`/staff/records/${recordId}`);
+  });
+
+  it("CIRC-12 lists what is out now, overdue first, and a return removes it from the list", async () => {
+    const db = await database();
+    const recordId = await catalogue(db);
+    await insertItem(db, {
+      recordId,
+      homeBranch: "NORTH",
+      currentBranch: "NORTH",
+      barcode: "A00002",
+      callNumber: "BS2095 .H86 2018",
+      itemType: "BOOK",
+      now: now.toISOString(),
+      actor: "test",
+    });
+    await db.run(
+      "insert into loans (item_id, patron_id, checked_out_at, due_at, channel) values (1, 1, '2026-11-05T00:00:00.000Z', '2026-12-01T00:00:00.000Z', 'desk')",
+    );
+    await db.run(
+      "insert into loans (item_id, patron_id, checked_out_at, due_at, channel) values (2, 1, '2026-10-20T00:00:00.000Z', '2026-11-05T00:00:00.000Z', 'desk')",
+    );
+    const staff = await session(db, { token: "staff-out", email: "staff@example.org.nz", role: "admin" });
+    const app = createApp(db, { now: () => now });
+    const html = await (await app.request("http://example.org.nz/staff/checkin", { headers: { cookie: staff.cookie } })).text();
+    expect(html).toContain("Out now");
+    expect(html).toContain("(2)");
+    expect(html).toContain("Ada Example");
+    expect(html).toContain('name="barcode" value="2026-0001"');
+    expect(html).toContain('name="barcode" value="A00002"');
+    expect(html).toContain("Overdue, due 2026-11-05");
+    expect(html).toContain("Due 2026-12-01");
+    expect(html.indexOf('data-out-barcode="A00002"')).toBeLessThan(html.indexOf('data-out-barcode="2026-0001"'));
+    expect(html).toContain('data-scan-continuous="1"');
+    const returned = await app.request("http://example.org.nz/staff/checkin", {
+      method: "POST",
+      headers: { cookie: staff.cookie, "content-type": "application/x-www-form-urlencoded" },
+      body: `csrf=${staff.csrf}&branch=NORTH&barcode=2026-0001`,
+    });
+    const after = await returned.text();
+    expect(after).toContain("from Ada Example");
+    expect(after).toContain("Out now");
+    expect(after).toContain("(1)");
+    expect(after).not.toContain('name="barcode" value="2026-0001"');
+    expect(after).toContain('name="barcode" value="A00002"');
+  });
+
+  it("CIRC-4 Enter in the check-in barcode box presses Return and the box clears for the next item", () => {
+    const js = readFileSync(fileURLToPath(new URL("../../public/staff-shell.js", import.meta.url)), "utf8");
+    expect(js).toContain('event.key !== "Enter"');
+    expect(js).toContain('form.closest("#checkin-desk")');
+    expect(js).toContain("form.requestSubmit(");
+    expect(js).toContain('input.value = "";');
+  });
+
+  it("SCAN-6 shows the Scan button on desktop too", () => {
+    const css = readFileSync(fileURLToPath(new URL("../../public/site.css", import.meta.url)), "utf8");
+    expect(css).toContain(".desk-scan-open { display: inline-flex; }");
+    expect(css).not.toContain(".desk-scan-open { display: none; }");
+  });
+
 });

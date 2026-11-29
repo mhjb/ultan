@@ -101,6 +101,7 @@
   const sheet = document.getElementById("desk-scan-sheet");
   let deskTarget = null;
   let deskAutoSubmit = true;
+  let deskContinuous = false;
   let deskStream = null;
   let deskScanning = false;
   let deskTimer = 0;
@@ -140,6 +141,7 @@
         row?.querySelector('input[name="barcode"]') ||
         document.querySelector('input[name="barcode"]');
       deskAutoSubmit = openBtn.getAttribute("data-scan-submit") !== "0";
+      deskContinuous = openBtn.getAttribute("data-scan-continuous") === "1";
       sheet.showModal();
       void startDeskCamera();
       return;
@@ -256,12 +258,18 @@
         lastAt = at;
         if (deskTarget instanceof HTMLInputElement) {
           deskTarget.value = value;
-          deskTarget.focus();
+          if (!deskContinuous) deskTarget.focus();
           if (deskAutoSubmit) deskTarget.form?.requestSubmit();
         }
         if (navigator.vibrate) navigator.vibrate(50);
-        closeDeskScan();
-        return;
+        deskBeep();
+        if (deskContinuous) {
+          // SCAN-4: stay open for the next item; the result appears in the status line.
+          deskStatus("Read " + value + "…");
+        } else {
+          closeDeskScan();
+          return;
+        }
       }
       deskTimer = window.setTimeout(() => {
         void tick();
@@ -269,4 +277,89 @@
     };
     void tick();
   }
+
+  // SCAN-4: a short tick on every read.
+  let deskAudio = null;
+  function deskBeep() {
+    try {
+      const Ctx = window.AudioContext || window.webkitAudioContext;
+      if (!Ctx) return;
+      deskAudio = deskAudio || new Ctx();
+      const osc = deskAudio.createOscillator();
+      const gain = deskAudio.createGain();
+      osc.frequency.value = 880;
+      gain.gain.value = 0.08;
+      osc.connect(gain);
+      gain.connect(deskAudio.destination);
+      osc.start();
+      osc.stop(deskAudio.currentTime + 0.08);
+    } catch {
+      /* sound is optional */
+    }
+  }
+
+  // CIRC-4 / CIRC-12: after each check-in, show the result in the scan sheet, drop the returned
+  // item from the Out now list, and clear the barcode box ready for the next one.
+  document.body.addEventListener("htmx:afterSwap", (event) => {
+    const target = event.target;
+    if (!(target instanceof HTMLElement) || target.id !== "checkin-live") return;
+    const first = target.firstElementChild;
+    if (!(first instanceof HTMLElement)) return;
+    if (sheet instanceof HTMLDialogElement && sheet.open) deskStatus(first.textContent.replace(/\s+/g, " ").trim());
+    const returned = first.getAttribute("data-returned");
+    if (returned) {
+      document.querySelectorAll("[data-out-barcode]").forEach((row) => {
+        if (row.getAttribute("data-out-barcode").toLowerCase() === returned.toLowerCase()) row.remove();
+      });
+      updateOutCount();
+    }
+    const input = document.querySelector('#checkin-desk input[name="barcode"]');
+    if (input instanceof HTMLInputElement) {
+      input.value = "";
+      if (!(sheet instanceof HTMLDialogElement && sheet.open)) input.focus();
+    }
+  });
+  function updateOutCount() {
+    const out = document.querySelector("[data-out-count]");
+    const rows = document.querySelectorAll("#out-now-list [data-out-barcode]").length;
+    if (out) out.textContent = "(" + rows + ")";
+  }
+
+  // CIRC-12: filter the Out now list as you type.
+  document.body.addEventListener("input", (event) => {
+    const field = event.target;
+    if (!(field instanceof HTMLInputElement) || !field.hasAttribute("data-filter-list")) return;
+    const list = document.querySelector(field.getAttribute("data-filter-list"));
+    if (!list) return;
+    const needle = field.value.trim().toLowerCase();
+    list.querySelectorAll("li").forEach((row) => {
+      row.hidden = needle !== "" && !row.textContent.toLowerCase().includes(needle);
+    });
+  });
+
+  // Returns from the Out now list go to the branch chosen above.
+  document.body.addEventListener("change", (event) => {
+    const select = event.target;
+    if (!(select instanceof HTMLSelectElement) || select.id !== "checkin-branch") return;
+    document.querySelectorAll("[data-branch-sync]").forEach((input) => {
+      input.value = select.value;
+    });
+  });
+
+  // CIRC-4: Enter in the Check in barcode box presses Return (a USB scanner sends Enter too).
+  // Handling it here, and cancelling the browser's own submit, means exactly one request goes out.
+  document.body.addEventListener("keydown", (event) => {
+    const input = event.target;
+    if (event.key !== "Enter" || event.isComposing) return;
+    if (!(input instanceof HTMLInputElement) || input.name !== "barcode") return;
+    const form = input.form;
+    if (!form || !form.closest("#checkin-desk")) return;
+    event.preventDefault();
+    if (input.value.trim() === "") {
+      input.focus();
+      return;
+    }
+    const button = form.querySelector('button[type="submit"]');
+    form.requestSubmit(button instanceof HTMLButtonElement ? button : undefined);
+  });
 })();

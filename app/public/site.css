@@ -1030,7 +1030,7 @@ dd { margin: 0; }
 .staff-bottom-bar {
   display: none;
 }
-.desk-scan-open { display: none; }
+.desk-scan-open { display: inline-flex; }
 
 @media (max-width: 40rem) {
   .hits li { grid-template-columns: 1fr; }
@@ -1324,4 +1324,35 @@ dd { margin: 0; }
   .facets-sheet-footer,
   .facets-advanced { display: none; }
   .staff-bottom-bar { display: none !important; }
+}
+
+/* SCAN-6: the scan sheet is a centred panel on desktop, full screen on phones. */
+@media (min-width: 40.01rem) {
+  .desk-scan-sheet[open] {
+    width: min(40rem, 100%);
+    height: auto;
+    max-height: 90vh;
+    margin: auto;
+    border: 1.5px solid var(--ink);
+  }
+}
+
+/* CIRC-12: out-now list on Check in */
+.out-now { margin-top: 32px; }
+.out-now h2 { margin: 0 0 8px; }
+.out-now-list { list-style: none; padding: 0; margin: 16px 0; }
+.out-now-list li {
+  display: grid;
+  grid-template-columns: 1fr auto auto;
+  align-items: center;
+  gap: 8px 16px;
+  padding: 8px 0;
+  border-top: 1px solid var(--concrete);
+}
+.out-now-list li[hidden] { display: none; }
+.out-now-list .out-due { font-family: var(--mono); font-size: 13px; line-height: 20px; white-space: nowrap; }
+.out-now-list .out-due.overdue { color: var(--color-status-critical); font-weight: 600; }
+@media (max-width: 40rem) {
+  .out-now-list li { grid-template-columns: 1fr auto; }
+  .out-now-list .out-main { grid-column: 1 / -1; }
 }

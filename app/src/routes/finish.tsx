@@ -251,7 +251,7 @@ export function registerFinish(
   app.post("/app/use", async (c) => {
     const patronId = c.get("patronId");
     if (patronId == null) return c.html(<ErrorPage title="Sign in" message="Sign in required." action={{ href: "/auth", label: "Sign in" }} />, 401);
-    const item = await db.get<{ id: number }>("select id from items where barcode = ?", [z.string().min(1).parse(c.get("form").barcode)]);
+    const item = await db.get<{ id: number }>("select id from items where barcode = ? collate nocase", [z.string().min(1).parse(c.get("form").barcode)]);
     if (!item) return c.html(<MessagePage title="In library" message="That barcode is not in the catalogue." />, 400);
     await db.batch([
       { sql: "insert into local_uses (item_id, at, actor_type) values (?, ?, 'patron phone')", params: [item.id, now().toISOString()] },
@@ -367,7 +367,7 @@ export function registerFinish(
   app.get("/staff/search", async (c) => {
     const q = (c.req.query("q") ?? "").trim();
     if (!q) return c.redirect("/staff");
-    const byBarcode = await db.get<{ record_id: number }>("select record_id from items where barcode = ?", [q]);
+    const byBarcode = await db.get<{ record_id: number }>("select record_id from items where barcode = ? collate nocase", [q]);
     if (byBarcode) return c.redirect(`/staff/records/${byBarcode.record_id}`);
     const byCard = await db.get<{ id: number }>("select id from patrons where card_number = ?", [q]);
     if (byCard) return c.redirect(`/staff/patrons/${byCard.id}`);
@@ -381,7 +381,7 @@ export function registerFinish(
     const batch = newToken();
     let changed = 0;
     for (const barcode of barcodes) {
-      const item = await db.get<{ id: number; collection: string }>("select id, collection from items where barcode = ?", [barcode]);
+      const item = await db.get<{ id: number; collection: string }>("select id, collection from items where barcode = ? collate nocase", [barcode]);
       if (!item || item.collection === collection) continue;
       await db.batch([
         { sql: "update items set collection = ? where id = ?", params: [collection, item.id] },
@@ -1187,7 +1187,7 @@ export function registerFinish(
   });
 
   app.post("/staff/labels/queue", async (c) => {
-    const item = await db.get<{ id: number }>("select id from items where barcode = ?", [z.string().min(1).parse(c.get("form").barcode)]);
+    const item = await db.get<{ id: number }>("select id from items where barcode = ? collate nocase", [z.string().min(1).parse(c.get("form").barcode)]);
     if (!item) return c.html(<ErrorPage title="Labels" message="That barcode is not in the catalogue." staff action={{ href: "/staff/labels", label: "Back" }} />, 400);
     await db.run("insert into label_queue (item_id, kind, added_at) values (?, 'pair', ?)", [item.id, now().toISOString()]);
     return c.redirect("/staff/labels");

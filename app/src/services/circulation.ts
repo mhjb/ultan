@@ -51,7 +51,7 @@ type PatronRow = {
 
 type RuleRow = LoanRule & { category: string; itemType: string; branch: string | null };
 
-const ITEM_SQL = "select * from items where barcode = ?";
+const ITEM_SQL = "select * from items where barcode = ? collate nocase";
 
 export async function loadRules(db: Database): Promise<RuleRow[]> {
   const rows = await db.all<{
@@ -127,7 +127,7 @@ export async function checkoutBarcode(
     const allowed = patron.phone_circ_enabled === 1 && (!patron.phone_circ_until || patron.phone_circ_until >= today);
     if (!allowed) return { ok: false, code: "NOT_FOR_LOAN", message: "Phone check-out is not switched on for this borrower." };
   }
-  const item = await db.get<ItemRow>(ITEM_SQL, [input.barcode]);
+  const item = await db.get<ItemRow>(ITEM_SQL, [input.barcode.trim()]);
   const typeNotForLoan = item ? await itemTypeNotForLoan(db, item.item_type) : false;
   const openLoan = item
     ? await db.get<{ patron_id: number; due_at: string; renewals: number }>(
@@ -216,9 +216,16 @@ export async function checkoutBarcode(
 export async function checkinBarcode(
   db: Database,
   input: { barcode: string; branch: string; actor: string; now: Date; channel: "desk" | "phone" },
-): Promise<{ ok: true; holdFor?: string; message: string } | { ok: false; message: string }> {
-  const item = await db.get<ItemRow>(ITEM_SQL, [input.barcode]);
+): Promise<{ ok: true; holdFor?: string; message: string; barcode: string; borrower?: string } | { ok: false; message: string }> {
+  const item = await db.get<ItemRow>(ITEM_SQL, [input.barcode.trim()]);
   if (!item) return { ok: false, message: "That barcode is not in the catalogue." };
+  const loaned = await db.get<{ borrower: string | null }>(
+    `select trim(coalesce(nullif(p.preferred_name, ''), p.first_name, '') || ' ' || coalesce(p.surname, '')) as borrower
+     from loans l left join patrons p on p.id = l.patron_id
+     where l.item_id = ? and l.returned_at is null`,
+    [item.id],
+  );
+  const borrower = loaned?.borrower || undefined;
   const hold = await db.get<{ id: number; patron_id: number; first_name: string; surname: string }>(
     `select h.id, h.patron_id, p.first_name, p.surname
      from holds h join patrons p on p.id = h.patron_id
@@ -248,9 +255,45 @@ export async function checkinBarcode(
   }
   await db.batch(statements);
   if (hold) {
-    return { ok: true, holdFor: `${hold.first_name} ${hold.surname}`.trim(), message: "Leave this on the holds shelf." };
+    return { ok: true, holdFor: `${hold.first_name} ${hold.surname}`.trim(), message: "Leave this on the holds shelf.", barcode: item.barcode, borrower };
   }
-  return { ok: true, message: "Checked in." };
+  return { ok: true, message: "Checked in.", barcode: item.barcode, borrower };
+}
+
+export type OutLoan = { barcode: string; title: string; borrower: string; dueDate: string; overdue: boolean };
+
+/** CIRC-12: every open loan, overdue first, so staff can return items with one click. */
+export async function openLoansForCheckin(
+  db: Database,
+  now: Date,
+  limit = 500,
+): Promise<{ rows: OutLoan[]; total: number }> {
+  const { zone } = await identity(db);
+  const nowIso = now.toISOString();
+  const rows = await db.all<{ barcode: string; title: string; borrower: string | null; due_at: string }>(
+    `select i.barcode, r.title,
+            trim(coalesce(nullif(p.preferred_name, ''), p.first_name, '') || ' ' || coalesce(p.surname, '')) as borrower,
+            l.due_at
+     from loans l
+     join items i on i.id = l.item_id
+     join records r on r.id = i.record_id
+     left join patrons p on p.id = l.patron_id
+     where l.returned_at is null
+     order by (l.due_at < ?) desc, l.due_at, r.title
+     limit ?`,
+    [nowIso, limit],
+  );
+  const count = await db.get<{ n: number }>("select count(*) as n from loans where returned_at is null");
+  return {
+    total: count?.n ?? rows.length,
+    rows: rows.map((row) => ({
+      barcode: row.barcode,
+      title: row.title,
+      borrower: row.borrower ?? "",
+      dueDate: calendarDate(new Date(row.due_at), zone),
+      overdue: row.due_at < nowIso,
+    })),
+  };
 }
 
 export async function renewLoan(
@@ -617,7 +660,7 @@ export async function setItemLost(
   db: Database,
   input: { barcode: string; lost: boolean; actor: string; now: Date },
 ): Promise<{ ok: true } | { ok: false; message: string }> {
-  const item = await db.get<{ id: number }>("select id from items where barcode = ?", [input.barcode]);
+  const item = await db.get<{ id: number }>("select id from items where barcode = ? collate nocase", [input.barcode]);
   if (!item) return { ok: false, message: "That barcode is not in the catalogue." };
   const statements: Statement[] = [
     { sql: "update items set lost = ? where id = ?", params: [input.lost ? 1 : 0, item.id] },

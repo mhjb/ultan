@@ -37,6 +37,7 @@ import {
   cancelHold,
   checkinBarcode,
   checkoutBarcode,
+  openLoansForCheckin,
   placeHold,
   recordHoldQueue,
   renewLoan,
@@ -1665,7 +1666,7 @@ export function createApp(db: Database, options: AppOptions = {}) {
     const barcode = z.string().min(1).parse(form.barcode);
     const limited = await db.get<{ branch_code: string | null }>("select branch_code from staff_users where email = ?", [c.get("email")]);
     const located = await db.get<{ current_branch: string; title?: string; call_number?: string }>(
-      `select i.current_branch, i.call_number, r.title from items i join records r on r.id = i.record_id where i.barcode = ?`,
+      `select i.current_branch, i.call_number, r.title from items i join records r on r.id = i.record_id where i.barcode = ? collate nocase`,
       [barcode],
     );
     if (located && !staffMayUseBranch(limited?.branch_code ?? null, located.current_branch)) {
@@ -1731,6 +1732,7 @@ export function createApp(db: Database, options: AppOptions = {}) {
         staffEmail={c.get("email")}
         branches={branches}
         branch={remembered}
+        outNow={await openLoansForCheckin(db, now())}
       />,
     );
   });
@@ -1749,8 +1751,9 @@ export function createApp(db: Database, options: AppOptions = {}) {
     }
     const branch = z.string().min(1).max(20).parse(form.branch);
     setCookie(c, "checkin_branch", branch, { path: "/", maxAge: 60 * 60 * 24 * 30, httpOnly: true });
+    const typed = z.string().trim().min(1).parse(form.barcode);
     const result = await checkinBarcode(db, {
-      barcode: z.string().min(1).parse(form.barcode),
+      barcode: typed,
       branch,
       actor: c.get("email"),
       now: now(),
@@ -1761,12 +1764,14 @@ export function createApp(db: Database, options: AppOptions = {}) {
         ? result.message
         : "Shelve")
       : result.message;
+    const barcode = result.ok ? result.barcode : typed;
     const title = await db.get<{ title: string }>(
-      `select r.title from items i join records r on r.id = i.record_id where i.barcode = ?`,
-      [form.barcode],
+      `select r.title from items i join records r on r.id = i.record_id where i.barcode = ? collate nocase`,
+      [barcode],
     );
     const row = {
-      barcode: form.barcode ?? "",
+      barcode,
+      borrower: result.ok ? result.borrower : undefined,
       title: title?.title,
       message: result.message,
       ok: result.ok,
@@ -1774,9 +1779,13 @@ export function createApp(db: Database, options: AppOptions = {}) {
     };
     if (isHtmx(c)) {
       return c.html(
-        <li class={row.ok ? (row.action.startsWith("Hold") || row.action.startsWith("Send") ? "status warning" : "status good") : "status critical"}>
+        <li
+          class={row.ok ? (row.action.startsWith("Hold") || row.action.startsWith("Send") ? "status warning" : "status good") : "status critical"}
+          data-returned={row.ok ? row.barcode : undefined}
+        >
           <span class="call">{row.barcode}</span>
           {row.title ? <> · <cite>{row.title}</cite></> : null}
+          {row.borrower ? <span class="muted"> · from {row.borrower}</span> : null}
           <strong class="desk-action">{row.action}</strong>
         </li>,
         result.ok ? 200 : 422,
@@ -1790,6 +1799,7 @@ export function createApp(db: Database, options: AppOptions = {}) {
         branches={branches}
         branch={branch}
         rows={[row]}
+        outNow={await openLoansForCheckin(db, now())}
       />,
       result.ok ? 200 : 422,
     );
@@ -3298,7 +3308,7 @@ export function createApp(db: Database, options: AppOptions = {}) {
     const item = barcode
       ? await db.get<{ barcode: string; call_number: string; home_branch: string; title: string }>(
           `select i.barcode, i.call_number, i.home_branch, r.title
-           from items i join records r on r.id = i.record_id where i.barcode = ?`,
+           from items i join records r on r.id = i.record_id where i.barcode = ? collate nocase`,
           [barcode],
         )
       : undefined;
@@ -3337,7 +3347,7 @@ export function createApp(db: Database, options: AppOptions = {}) {
     const barcode = z.string().min(1).parse(c.req.query("barcode"));
     const item = await db.get<{ barcode: string; call_number: string; home_branch: string; title: string }>(
       `select i.barcode, i.call_number, i.home_branch, r.title
-       from items i join records r on r.id = i.record_id where i.barcode = ?`,
+       from items i join records r on r.id = i.record_id where i.barcode = ? collate nocase`,
       [barcode],
     );
     if (!item) return c.html(<ErrorPage title="Labels" message="That barcode is not in the catalogue." staff action={{ href: "/staff/labels", label: "Back" }} />, 404);
@@ -3467,7 +3477,7 @@ export function createApp(db: Database, options: AppOptions = {}) {
 
   app.post("/staff/stocktake", async (c) => {
     const barcode = z.string().min(1).parse(c.get("form").barcode);
-    const item = await db.get<{ id: number }>("select id from items where barcode = ?", [barcode]);
+    const item = await db.get<{ id: number }>("select id from items where barcode = ? collate nocase", [barcode]);
     if (!item) return c.html(<MessagePage title="Stocktake" message="That barcode is not in the catalogue." staff />, 400);
     await db.run("update items set date_last_seen = ? where id = ?", [now().toISOString(), item.id]);
     return c.redirect("/staff/stocktake");

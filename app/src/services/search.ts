@@ -53,7 +53,7 @@ export async function searchRecords(
       : await db.get<SearchHit>(
           `select r.id, r.title, r.author, r.pub_year as pubYear,
              coalesce(nullif(trim(i.call_number), ''), nullif(trim(r.lc_class), ''), '') as callNumber
-           from items i join records r on r.id = i.record_id where i.barcode = ?`,
+           from items i join records r on r.id = i.record_id where i.barcode = ? collate nocase`,
           [parsed.value],
         );
     const hits = hit ? [await withAvailability(db, hit)] : [];

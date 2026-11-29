@@ -1419,11 +1419,17 @@ export function DeskCheckoutPage(props: {
   );
 }
 
+export type OutNow = {
+  total: number;
+  rows: { barcode: string; title: string; borrower: string; dueDate: string; overdue: boolean }[];
+};
+
 export function DeskCheckinWorkspace(props: {
   csrf: string;
   branches: { code: string; label: string }[];
   branch?: string;
-  rows?: { barcode: string; title?: string; message: string; ok: boolean; action?: string }[];
+  rows?: { barcode: string; title?: string; borrower?: string; message: string; ok: boolean; action?: string }[];
+  outNow?: OutNow;
 }) {
   return (
     <div id="checkin-desk" class="desk-workspace">
@@ -1437,7 +1443,7 @@ export function DeskCheckinWorkspace(props: {
       >
         {csrfField(props.csrf)}
         <label class="field">Branch
-          <select class="medium" name="branch" required>
+          <select class="medium" name="branch" id="checkin-branch" required>
             {props.branches.map((branch) => (
               <option value={branch.code} selected={branch.code === props.branch}>{branch.label}</option>
             ))}
@@ -1446,11 +1452,11 @@ export function DeskCheckinWorkspace(props: {
         <div class="desk-barcode-row">
           <div class="inline-form">
             <label class="field">Barcode <span class="required-note">Required</span>
-              <input class="short" name="barcode" required autofocus />
+              <input class="short" name="barcode" required autofocus autocomplete="off" autocapitalize="characters" />
             </label>
             <button class="btn primary" type="submit">Return</button>
           </div>
-          <button type="button" class="btn secondary desk-scan-open" data-desk-scan>Scan</button>
+          <button type="button" class="btn secondary desk-scan-open" data-desk-scan data-scan-continuous="1">Scan with camera</button>
         </div>
       </form>
       <ul id="checkin-live" class="desk-session" aria-live="polite">
@@ -1458,10 +1464,50 @@ export function DeskCheckinWorkspace(props: {
           <li class={row.ok ? (row.action?.startsWith("Hold") || row.action?.startsWith("Send") ? "status warning" : "status good") : "status critical"}>
             <span class="call">{row.barcode}</span>
             {row.title ? <> · <cite>{row.title}</cite></> : null}
+            {row.borrower ? <span class="muted"> · from {row.borrower}</span> : null}
             <strong class="desk-action">{row.action ?? row.message}</strong>
           </li>
         ))}
       </ul>
+      {props.outNow ? (
+        <section class="out-now" aria-labelledby="out-now-heading">
+          <h2 id="out-now-heading">Out now <span class="muted" data-out-count>({props.outNow.total})</span></h2>
+          {props.outNow.rows.length === 0 ? (
+            <p class="empty">Nothing is out.</p>
+          ) : (
+            <form
+              method="post"
+              action="/staff/checkin"
+              hx-post="/staff/checkin"
+              hx-target="#checkin-live"
+              hx-swap="afterbegin"
+            >
+              {csrfField(props.csrf)}
+              <input type="hidden" name="branch" value={props.branch ?? ""} data-branch-sync />
+              <label class="field">Filter
+                <input class="medium" type="search" data-filter-list="#out-now-list" placeholder="Title, barcode or borrower" autocomplete="off" />
+              </label>
+              <ul id="out-now-list" class="out-now-list">
+                {props.outNow.rows.map((row) => (
+                  <li data-out-barcode={row.barcode}>
+                    <span class="out-main">
+                      <cite>{displayTitle(row.title) || "Untitled"}</cite>
+                      <span class="muted"> · <span class="call">{row.barcode}</span>{row.borrower ? <> · {row.borrower}</> : null}</span>
+                    </span>
+                    <span class={row.overdue ? "out-due overdue" : "out-due"}>
+                      {row.overdue ? "Overdue, due " : "Due "}{row.dueDate}
+                    </span>
+                    <button class="btn secondary" type="submit" name="barcode" value={row.barcode}>Return</button>
+                  </li>
+                ))}
+              </ul>
+              {props.outNow.total > props.outNow.rows.length ? (
+                <p class="muted">Showing {props.outNow.rows.length} of {props.outNow.total}, overdue first. Type or scan the barcode for the rest.</p>
+              ) : null}
+            </form>
+          )}
+        </section>
+      ) : null}
     </div>
   );
 }
@@ -1472,7 +1518,8 @@ export function DeskCheckinPage(props: {
   staffEmail?: string;
   branches: { code: string; label: string }[];
   branch?: string;
-  rows?: { barcode: string; title?: string; message: string; ok: boolean; action?: string }[];
+  rows?: { barcode: string; title?: string; borrower?: string; message: string; ok: boolean; action?: string }[];
+  outNow?: OutNow;
 }) {
   return (
     <Layout
