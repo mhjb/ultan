@@ -1321,6 +1321,22 @@ describe("UI review behaviours", () => {
     expect(preview).toContain("Kia ora Ada,");
   });
 
+  it("UX-130 home page spacing: hours beside Advanced search, aligned column labels, rows that line up", async () => {
+    const db = await database();
+    await catalogue(db);
+    await db.run("insert into settings (key, value) values ('opening_hours', '9.30am–3pm weekdays') on conflict(key) do update set value = excluded.value");
+    const app = createApp(db, { now: () => now });
+    const html = await (await app.request("http://example.org.nz/")).text();
+    const meta = html.slice(html.indexOf('class="search-meta"'), html.indexOf('id="catalogue-live"'));
+    expect(meta).toContain("Advanced search");
+    expect(meta).toContain("9.30am–3pm weekdays");
+    expect(html.indexOf("home-hours")).toBeLessThan(html.indexOf('id="catalogue-live"'));
+    const css = readFileSync(fileURLToPath(new URL("../../public/site.css", import.meta.url)), "utf8");
+    expect(css).toContain(".home-columns .label { margin-top: 0; }");
+    expect(css).toContain("-webkit-line-clamp: 2;");
+    expect(css).toContain("@container (min-width: 37rem)");
+  });
+
   it("HOUSE-1 section labels are not underlined, so only links are", () => {
     const css = readFileSync(fileURLToPath(new URL("../../public/house-components.css", import.meta.url)), "utf8");
     const label = css.slice(css.indexOf(".label {"), css.indexOf("}", css.indexOf(".label {")));
@@ -1356,7 +1372,7 @@ describe("UI review behaviours", () => {
     expect(section).toContain("Second book");
     expect(section).toContain("Example title");
     expect(section.indexOf("Second book")).toBeLessThan(section.indexOf("Example title"));
-    expect(section.split("Example title").length - 1).toBe(1);
+    expect(section.split(">Example title<").length - 1).toBe(1);
     expect(section).not.toContain("Out again");
     expect(section).not.toContain("Ada");
     expect(section).not.toContain("2026-11-");

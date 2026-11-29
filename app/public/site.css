@@ -1384,16 +1384,39 @@ dd { margin: 0; }
 .template-section { border-top: 1px solid var(--concrete); padding-top: 16px; margin-top: 24px; }
 .template-section textarea, .email-compose textarea { width: 100%; max-width: 40rem; font-family: var(--sans); font-size: 16px; line-height: 24px; }
 
-/* OPAC-10: home page shows Recently added and Recently returned side by side when there is room */
-.home-columns { display: grid; gap: 24px; grid-template-columns: repeat(auto-fit, minmax(18rem, 1fr)); align-items: start; }
+/* OPAC-10 / UX-130: catalogue home. Hours sit on the Advanced search line; every column's first label shares
+   one top line; columns are separated by clear gutters; list rows share one height so the two lists line up. */
+.search-meta { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: 4px 24px; margin: 12px 0 0; }
+.search-meta p { margin: 0; }
+.home-layout { margin-top: 40px; }
+.home-layout .how-to-borrow > .label:first-child,
 .home-columns .label { margin-top: 0; }
+.home-columns { display: grid; column-gap: 40px; row-gap: 32px; grid-template-columns: repeat(auto-fit, minmax(18rem, 1fr)); align-items: start; }
+.new-shelves li.with-cover { align-items: start; }
+/* When the two lists sit side by side, every row has room for a two-line title, author and call number
+   (24 + 24 + 24 + 20), so rows line up across the lists. Stacked lists keep their natural heights. */
+.home-columns { container-type: inline-size; }
+@container (min-width: 37rem) {
+  .new-shelves li.with-cover > div { min-height: 92px; }
+}
+.new-shelves .title {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  overflow: hidden;
+}
+.new-shelves li > div > .muted { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 @media (min-width: 40.01rem) {
-  .home-layout { grid-template-columns: 16rem minmax(0, 1fr); }
+  .home-layout { grid-template-columns: 16rem minmax(0, 1fr); column-gap: 48px; }
   .home-layout .home-main { max-width: none; }
 }
 @media (max-width: 40rem) {
+  .home-layout { margin-top: 24px; }
   .home-layout .home-columns { display: contents; }
-  .home-layout .recently-returned { order: 1; margin-top: 24px; }
+  .home-layout .recently-returned { order: 1; margin-top: 32px; }
+  /* Two stacked lists of eight push How to borrow a long way down a phone: show four of each there. */
+  .home-layout .new-shelves li:nth-child(n+5) { display: none; }
 }
 
 /* NOTE-6: one Email per borrower on the Holds report */

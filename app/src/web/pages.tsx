@@ -214,7 +214,7 @@ export function HomePage(props: {
         <li class="with-cover">
           <CoverSlot recordId={hit.id} callNumber={hit.callNumber} />
           <div>
-            <a class="title" href={`/records/${hit.id}`}>{displayTitle(hit.title) || "Untitled"}</a>
+            <a class="title" href={`/records/${hit.id}`} title={displayTitle(hit.title) || undefined}>{displayTitle(hit.title) || "Untitled"}</a>
             {hitAuthorLine(hit)}
             {hit.callNumber ? (
               <div class="call">
@@ -228,7 +228,6 @@ export function HomePage(props: {
   );
   const emptyMain = (
     <div class="home-main results-column">
-      {props.openingLine ? <p class="muted home-hours">{props.openingLine}</p> : null}
       <div class="home-columns">
         {props.newTitles && props.newTitles.length > 0 ? (
           <section class="recently-added">
@@ -390,7 +389,10 @@ export function HomePage(props: {
         />
         <button class="btn primary" type="submit">Search</button>
       </form>
-      <p class="advanced-search-link"><a href="/search">Advanced search</a></p>
+      <div class="search-meta">
+        <p class="advanced-search-link"><a href="/search">Advanced search</a></p>
+        {!searching && props.openingLine ? <p class="muted home-hours">{props.openingLine}</p> : null}
+      </div>
       {props.message ? <p class="banner">{props.message}</p> : null}
       {liveBody}
       <script src="/staff-shell.js" />
