@@ -232,6 +232,7 @@
     }
     let last = "";
     let lastAt = 0;
+    let pending = "";
     const tick = async () => {
       if (!video.srcObject || !deskScanning) return;
       let codes = [];
@@ -251,7 +252,13 @@
           }
         }
       }
-      const value = codes[0] && codes[0].rawValue;
+      const read = codes[0] && codes[0].rawValue;
+      // SCAN-4: QR codes carry their own error correction; 1-D codes (Code 39, Code 128, EAN-13) can misread a
+      // digit from a webcam, so they only count once the same value is read on two frames in a row.
+      const oneD = codes[0] && codes[0].format && codes[0].format !== "qr_code";
+      const confirmed = read && (!oneD || read === pending);
+      pending = read || "";
+      const value = confirmed ? read : "";
       const at = Date.now();
       if (value && (value !== last || at - lastAt > 2000)) {
         last = value;
@@ -305,7 +312,10 @@
     if (!(target instanceof HTMLElement) || target.id !== "checkin-live") return;
     const first = target.firstElementChild;
     if (!(first instanceof HTMLElement)) return;
-    if (sheet instanceof HTMLDialogElement && sheet.open) deskStatus(first.textContent.replace(/\s+/g, " ").trim());
+    if (sheet instanceof HTMLDialogElement && sheet.open) {
+      const part = (selector) => (first.querySelector(selector)?.textContent || "").trim();
+      deskStatus([part(".call"), part("cite"), part(".desk-action")].filter(Boolean).join(" · "));
+    }
     const returned = first.getAttribute("data-returned");
     if (returned) {
       document.querySelectorAll("[data-out-barcode]").forEach((row) => {

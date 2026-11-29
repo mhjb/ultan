@@ -1032,6 +1032,9 @@ describe("UI review behaviours", () => {
     expect(js).toContain('form.closest("#checkin-desk")');
     expect(js).toContain("form.requestSubmit(");
     expect(js).toContain('input.value = "";');
+    // SCAN-4: 1-D codes need two matching reads; the sheet status separates barcode and result.
+    expect(js).toContain('codes[0].format !== "qr_code"');
+    expect(js).toContain('.join(" · ")');
   });
 
   it("SCAN-6 shows the Scan button on desktop too", () => {
