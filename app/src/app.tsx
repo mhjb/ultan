@@ -3273,7 +3273,8 @@ export function createApp(db: Database, options: AppOptions = {}) {
         csrf={c.get("csrf")}
         path={shell.path}
         staffEmail={shell.staffEmail}
-        flash={takeFlash(c)}
+        isAdmin={shell.isAdmin}
+        flash={shell.flash}
       />,
     );
   });

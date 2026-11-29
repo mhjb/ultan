@@ -1600,6 +1600,7 @@ export type StaffHoldsReportPageProps = {
   csrf: string;
   path?: string;
   staffEmail?: string;
+  isAdmin?: boolean;
   flash?: string | null;
 };
 
@@ -1609,7 +1610,7 @@ export function StaffHoldsReportPage(props: StaffHoldsReportPageProps) {
   const csvUrl = `/staff/reports/holds?format=csv${selectedBranch ? `&branch=${encodeURIComponent(selectedBranch)}` : ""}`;
 
   return (
-    <Layout title="Holds" path={props.path} staffEmail={props.staffEmail} flash={props.flash ?? undefined}>
+    <Layout title="Holds" staff csrf={csrf} path={props.path} staffEmail={props.staffEmail} isAdmin={props.isAdmin} kicker="Staff" flash={props.flash ?? undefined}>
       <h1>Holds</h1>
       <p class="muted">
         {totalCount} active {totalCount === 1 ? "hold" : "holds"} · {waiting.length} waiting for pickup · {toPull.length} to pull from stacks · {onLoan.length} on loan
