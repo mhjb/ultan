@@ -1,3 +1,4 @@
+import { lcSortKey } from "../domain/call-number.ts";
 import { Hono } from "hono";
 import { setCookie } from "hono/cookie";
 import { z } from "zod";
@@ -359,7 +360,7 @@ export function registerFinish(
   app.post("/staff/items/:id/call-number", async (c) => {
     const id = Number(c.req.param("id"));
     const callNumber = z.string().min(1).max(80).parse(c.get("form").call_number);
-    await db.run("update items set call_number = ?, call_number_sort = ? where id = ?", [callNumber, callNumber, id]);
+    await db.run("update items set call_number = ?, call_number_sort = ? where id = ?", [callNumber, lcSortKey(callNumber), id]);
     if (c.req.header("HX-Request")) return c.html(<li class="muted">Saved {callNumber}</li>);
     return c.redirect("/staff/call-numbers");
   });

@@ -4,7 +4,7 @@ import { getCookie, setCookie } from "hono/cookie";
 import { z } from "zod";
 import { exchangeGoogleCode, type GoogleProfile } from "./auth/google.ts";
 import { buildGoogleAuthorizeUrl, newToken, pkceChallenge, safeEqual, sha256 } from "./auth/tokens.ts";
-import { lcShapeWarning, spineLines } from "./domain/call-number.ts";
+import { lcShapeWarning, lcSortKey, spineLines } from "./domain/call-number.ts";
 import { nextItemBarcode } from "./domain/items.ts";
 import { holdsToCsv, organizeStaffHolds, queuePosition } from "./domain/holds.ts";
 import { ownershipTemplate, resolveTemplate, spineTemplate, toLabelHtml, toZpl } from "./domain/labels.ts";
@@ -2205,7 +2205,12 @@ export function createApp(db: Database, options: AppOptions = {}) {
                   <td class="call">{holding.barcode}</td>
                   <td class="call">{holding.callNumber}</td>
                   <td>{holding.status.replaceAll("_", " ")}</td>
-                  <td><a class="btn danger" href={`/staff/items/${holding.id}/delete/confirm`}>Delete</a></td>
+                  <td>
+                    <div class="row-actions">
+                      <a class="btn secondary" href={`/staff/items/${holding.id}/edit`}>Edit</a>
+                      <a class="btn danger" href={`/staff/items/${holding.id}/delete/confirm`}>Delete</a>
+                    </div>
+                  </td>
                 </tr>
               ))}
             </tbody>
@@ -2263,6 +2268,119 @@ export function createApp(db: Database, options: AppOptions = {}) {
         path="/staff/records"
       />,
     );
+  });
+
+  /** CAT-4: edit one copy (barcode, call number, branch, type, collection, enumeration, not for loan, notes). */
+  type EditableItem = {
+    id: number;
+    record_id: number;
+    barcode: string;
+    call_number: string;
+    home_branch: string;
+    item_type: string;
+    collection: string;
+    enumchron: string;
+    not_for_loan: number;
+    public_note: string;
+    staff_note: string;
+  };
+  const ITEM_EDIT_SQL =
+    "select id, record_id, barcode, call_number, home_branch, item_type, collection, enumchron, not_for_loan, public_note, staff_note from items where id = ?";
+
+  async function itemEditPage(c: Context, item: EditableItem, error?: string) {
+    const branches = await branchOptions(db);
+    const itemTypes = await lookupOptions(db, "item_type");
+    const collections = await lookupOptions(db, "collection");
+    const record = await db.get<{ title: string }>("select title from records where id = ?", [item.record_id]);
+    return (
+      <Layout title="Edit copy" {...staffShell(c, "/staff/records")}>
+        <p><a href={`/staff/records/${item.record_id}`}>← {displayTitle(record?.title ?? "") || "Record"}</a></p>
+        <h1>Edit copy <span class="call">{item.barcode}</span></h1>
+        {error ? <p class="error" role="alert">{error}</p> : null}
+        <form class="stack" method="post" action={`/staff/items/${item.id}`}>
+          {csrfField(c.get("csrf"))}
+          <label class="field">Barcode <input class="short" name="barcode" value={item.barcode} required autocomplete="off" /></label>
+          <label class="field">Call number <input class="short" name="callNumber" value={item.call_number} /></label>
+          <label class="field">Home branch
+            <select class="medium" name="branch" required>
+              {branches.map((option) => <option value={option.code} selected={option.code === item.home_branch}>{option.label}</option>)}
+            </select>
+          </label>
+          <label class="field">Item type
+            <select class="medium" name="itemType">
+              {itemTypes.map((option) => <option value={option.code} selected={option.code === item.item_type}>{option.label}</option>)}
+            </select>
+          </label>
+          <label class="field">Collection
+            <select class="medium" name="collection">
+              <option value="">—</option>
+              {collections.map((option) => <option value={option.code} selected={option.code === item.collection}>{option.label}</option>)}
+            </select>
+          </label>
+          <label class="field">Enumeration <input class="short" name="enumchron" value={item.enumchron} /></label>
+          <label class="field">Public note <input class="medium" name="publicNote" value={item.public_note} /></label>
+          <label class="field">Staff note <input class="medium" name="staffNote" value={item.staff_note} /></label>
+          <label class="field inline-check">
+            <input type="checkbox" name="notForLoan" value="1" checked={item.not_for_loan !== 0} />
+            Not for loan
+          </label>
+          <div class="row-actions">
+            <button class="btn primary" type="submit">Save copy</button>
+            <a class="btn secondary" href={`/staff/records/${item.record_id}`}>Cancel</a>
+          </div>
+        </form>
+      </Layout>
+    );
+  }
+
+  app.get("/staff/items/:id{[0-9]+}/edit", async (c) => {
+    const item = await db.get<EditableItem>(ITEM_EDIT_SQL, [Number(c.req.param("id"))]);
+    if (!item) return c.html(<ErrorPage title="Not found" message="Copy not found." staff action={{ href: "/staff", label: "Staff home" }} />, 404);
+    return c.html(await itemEditPage(c, item));
+  });
+
+  app.post("/staff/items/:id{[0-9]+}", async (c) => {
+    const id = Number(c.req.param("id"));
+    const before = await db.get<EditableItem>(ITEM_EDIT_SQL, [id]);
+    if (!before) return c.html(<ErrorPage title="Not found" message="Copy not found." staff action={{ href: "/staff", label: "Staff home" }} />, 404);
+    const form = c.get("form");
+    const after: EditableItem = {
+      ...before,
+      barcode: (form.barcode ?? "").trim(),
+      call_number: (form.callNumber ?? "").replace(/\s+/g, " ").trim(),
+      home_branch: z.string().min(1).max(20).parse(form.branch),
+      item_type: form.itemType || before.item_type,
+      collection: form.collection ?? "",
+      enumchron: (form.enumchron ?? "").trim(),
+      not_for_loan: form.notForLoan ? (before.not_for_loan !== 0 ? before.not_for_loan : 1) : 0,
+      public_note: (form.publicNote ?? "").trim(),
+      staff_note: (form.staffNote ?? "").trim(),
+    };
+    if (!after.barcode) return c.html(await itemEditPage(c, after, "Barcode is required."), 422);
+    const clash = await db.get<{ id: number; record_id: number }>(
+      "select id, record_id from items where barcode = ? collate nocase and id != ?",
+      [after.barcode, id],
+    );
+    if (clash) {
+      return c.html(await itemEditPage(c, after, `Barcode ${after.barcode} is already used by another copy (record ${clash.record_id}).`), 422);
+    }
+    const keys = ["barcode", "call_number", "home_branch", "item_type", "collection", "enumchron", "not_for_loan", "public_note", "staff_note"] as const;
+    const changed = keys.filter((key) => after[key] !== before[key]);
+    if (changed.length === 0) return flashRedirect(c, `/staff/records/${before.record_id}`, "No changes to save.");
+    const pick = (row: EditableItem) => JSON.stringify(Object.fromEntries(changed.map((key) => [key, row[key]])));
+    await db.batch([
+      {
+        sql: `update items set barcode = ?, call_number = ?, call_number_sort = ?, home_branch = ?, item_type = ?, collection = ?,
+                enumchron = ?, not_for_loan = ?, public_note = ?, staff_note = ? where id = ?`,
+        params: [
+          after.barcode, after.call_number, lcSortKey(after.call_number), after.home_branch, after.item_type, after.collection,
+          after.enumchron, after.not_for_loan, after.public_note, after.staff_note, id,
+        ],
+      },
+      revisionStatement("items", String(id), "edit", "staff edit", c.get("email"), now().toISOString(), pick(before), pick(after)),
+    ]);
+    const note = changed.includes("barcode") ? ` Barcode ${before.barcode} is now ${after.barcode}; reprint its label if needed.` : "";
+    return flashRedirect(c, `/staff/records/${before.record_id}`, `Copy saved.${note}`);
   });
 
   app.get("/staff/items/:id/delete/confirm", async (c) => {

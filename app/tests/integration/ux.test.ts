@@ -1177,6 +1177,50 @@ describe("UI review behaviours", () => {
     expect(html).not.toContain('name="location"');
   });
 
+  it("CAT-4 edits a copy: barcode, call number and notes, with clash check and history", async () => {
+    const db = await database();
+    const recordId = await catalogue(db);
+    await insertItem(db, { recordId, homeBranch: "NORTH", currentBranch: "NORTH", barcode: "A00737", callNumber: "BT738.5", itemType: "BOOK", now: now.toISOString(), actor: "test" });
+    const item = await db.get<{ id: number }>("select id from items where barcode = 'A00737'");
+    const staff = await session(db, { token: "staff-edit-copy", email: "staff@example.org.nz", role: "admin" });
+    const app = createApp(db, { now: () => now });
+    const record = await (await app.request(`http://example.org.nz/staff/records/${recordId}`, { headers: { cookie: staff.cookie } })).text();
+    expect(record).toContain(`href="/staff/items/${item!.id}/edit"`);
+    const form = await (await app.request(`http://example.org.nz/staff/items/${item!.id}/edit`, { headers: { cookie: staff.cookie } })).text();
+    expect(form).toContain('value="A00737"');
+    const save = (body: string) =>
+      app.request(`http://example.org.nz/staff/items/${item!.id}`, {
+        method: "POST",
+        headers: { cookie: staff.cookie, "content-type": "application/x-www-form-urlencoded" },
+        body: `csrf=${staff.csrf}&branch=NORTH&itemType=BOOK&${body}`,
+        redirect: "manual",
+      });
+    // Another copy already has 2026-0001, in any case.
+    const clash = await save("barcode=2026-0001&callNumber=BT738.5");
+    expect(clash.status).toBe(422);
+    expect(await clash.text()).toContain("already used by another copy");
+    const ok = await save("barcode=+A00731+&callNumber=BT738.5+.F3+2001&staffNote=Label+checked");
+    expect(ok.status).toBe(302);
+    expect(decodeURIComponent(ok.headers.get("set-cookie") ?? "")).toContain("A00737 is now A00731");
+    const row = await db.get<{ barcode: string; call_number: string; call_number_sort: string; staff_note: string }>(
+      "select barcode, call_number, call_number_sort, staff_note from items where id = ?", [item!.id],
+    );
+    expect(row?.barcode).toBe("A00731");
+    expect(row?.call_number).toBe("BT738.5 .F3 2001");
+    expect(row?.call_number_sort).not.toBe("BT738.5 .F3 2001");
+    expect(row?.staff_note).toBe("Label checked");
+    const history = await db.get<{ before: string; after: string }>("select before, after from revisions where entity_type = 'items' order by id desc limit 1");
+    expect(JSON.parse(history!.before).barcode).toBe("A00737");
+    expect(JSON.parse(history!.after).barcode).toBe("A00731");
+    // Check-in now finds it by the corrected barcode.
+    const checkin = await app.request("http://example.org.nz/staff/checkin", {
+      method: "POST",
+      headers: { cookie: staff.cookie, "content-type": "application/x-www-form-urlencoded", "HX-Request": "true" },
+      body: `csrf=${staff.csrf}&branch=NORTH&barcode=a00731`,
+    });
+    expect(checkin.status).toBe(200);
+  });
+
   it("UX-CSP switches and the sort menu submit through autosubmit.js, not inline handlers the policy blocks", () => {
     const pages = readFileSync(fileURLToPath(new URL("../../src/web/pages.tsx", import.meta.url)), "utf8");
     expect(pages).not.toMatch(/onchange="/);
