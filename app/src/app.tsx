@@ -31,7 +31,7 @@ import { duplicateWarning, extractRecord, linkExactHeadings, marcFromLines, marc
 import { googleNameFill, loanIdsToAnonymise, nextCardNumber, patronPhotoKey, registrationIsApproved } from "./domain/patrons.ts";
 import { displayTitle } from "./domain/text.ts";
 import type { Database } from "./db/database.ts";
-import { identity, insertItem, insertRecord, revisionStatement, setting, updateRecord } from "./db/queries.ts";
+import { identity, insertItem, insertRecord, loadTemplate, revisionStatement, setting, updateRecord } from "./db/queries.ts";
 import { withLibraryIdentity, libraryName } from "./lib/brand.ts";
 import {
   cancelHold,
@@ -972,7 +972,7 @@ export function createApp(db: Database, options: AppOptions = {}) {
     if (token && options.mail) {
       const link = `${new URL(c.req.url).origin}/auth/link/${token}${nextParam}`;
       const replyTo = (await setting(db, "contact_email")) || undefined;
-      const result = await options.mail(signInMessage({ to: email, link, libraryName: libraryName(), minutes, replyTo }));
+      const result = await options.mail(signInMessage({ to: email, link, libraryName: libraryName(), minutes, replyTo }, await loadTemplate(db, "sign_in")));
       if (!result.ok) console.error("sign-in email failed", result.error);
     }
     return c.html(
@@ -3510,8 +3510,7 @@ export function createApp(db: Database, options: AppOptions = {}) {
       expires: hold.expires_at ? formatDate(hold.expires_at, library.zone, now()) : undefined,
       libraryName: libraryName(),
       address: (await setting(db, "library_address")) ?? "",
-      contactEmail,
-    });
+    }, await loadTemplate(db, "hold_ready"));
     const libraryWide = (await setting(db, "notices_enabled")) === "1";
     const switchedOff = !noticesAllowed(libraryWide, hold.notices_enabled);
     const blocked =
@@ -3544,13 +3543,21 @@ export function createApp(db: Database, options: AppOptions = {}) {
       <Layout title="Hold email" {...shell}>
         <p><a href={back}>← Holds</a></p>
         <h1>Hold email</h1>
-        <p class="muted">This is exactly what {draft.who} will receive.</p>
-        <dl class="email-preview-head">
-          <dt>To</dt><dd>{draft.hold.email || "—"}</dd>
-          {draft.replyTo ? <><dt>Reply to</dt><dd>{draft.replyTo}</dd></> : null}
-          <dt>Subject</dt><dd>{draft.message.subject}</dd>
-        </dl>
-        <pre class="email-preview">{draft.message.text}</pre>
+        <p class="muted">
+          {draft.blocked
+            ? `This is what ${draft.who} would receive.`
+            : `This is what ${draft.who} will receive. You can change the words for this email before sending.`}
+        </p>
+        {draft.blocked ? (
+          <>
+            <dl class="email-preview-head">
+              <dt>To</dt><dd>{draft.hold.email || "—"}</dd>
+              {draft.replyTo ? <><dt>Reply to</dt><dd>{draft.replyTo}</dd></> : null}
+              <dt>Subject</dt><dd>{draft.message.subject}</dd>
+            </dl>
+            <pre class="email-preview">{draft.message.text}</pre>
+          </>
+        ) : null}
         {lastSent?.at ? <p class="muted">Last emailed about a hold {formatDate(lastSent.at, library.zone, now())}.</p> : null}
         {draft.blocked ? <p class="banner" role="status">{draft.blocked}</p> : null}
         {draft.switchedOff && draft.hold.email && draft.hold.status === "waiting" ? (
@@ -3563,16 +3570,28 @@ export function createApp(db: Database, options: AppOptions = {}) {
             next={self}
           />
         ) : null}
-        <div class="row-actions">
-          {draft.blocked ? null : (
-            <form method="post" action={`/staff/holds/${holdId}/email`}>
+        {draft.blocked ? null : (
+            <form class="stack email-compose" method="post" action={`/staff/holds/${holdId}/email`}>
               {csrfField(c.get("csrf"))}
               <input type="hidden" name="branch" value={branch} />
-              <button class="btn primary" type="submit">{lastSent?.at ? "Send again" : "Send"}</button>
+              <dl class="email-preview-head">
+                <dt>To</dt><dd>{draft.hold.email}</dd>
+                {draft.replyTo ? <><dt>Reply to</dt><dd>{draft.replyTo}</dd></> : null}
+              </dl>
+              <label class="field">Subject
+                <input class="medium" name="subject" value={draft.message.subject} required maxlength={200} />
+              </label>
+              <label class="field">Message
+                <textarea class="email-preview" name="body" rows={14} required maxlength={4000}>{draft.message.text}</textarea>
+              </label>
+              <p class="field-hint">Changes here are for this email only. <a href="/staff/notices/templates#hold_ready">Edit the template</a> to change it for every hold email.</p>
+              <div class="row-actions">
+                <button class="btn primary" type="submit">{lastSent?.at ? "Send again" : "Send"}</button>
+                <a class="btn secondary" href={back}>Back to Holds</a>
+              </div>
             </form>
-          )}
-          <a class="btn secondary" href={back}>Back to Holds</a>
-        </div>
+        )}
+        {draft.blocked ? <p><a class="btn secondary" href={back}>Back to Holds</a></p> : null}
       </Layout>,
     );
   });
@@ -3583,10 +3602,13 @@ export function createApp(db: Database, options: AppOptions = {}) {
     const draft = await holdEmailDraft(Number(c.req.param("id")));
     if (!draft) return c.html(<MessagePage title="Hold" message="That hold was not found." staff />, 404);
     if (draft.blocked) return flashRedirect(c, back, `${draft.blocked} Nothing was sent.`);
-    const result = await options.mail!({ to: draft.hold.email, subject: draft.message.subject, text: draft.message.text, replyTo: draft.replyTo });
+    // NOTE-8: staff may have changed the words for this one email on the preview.
+    const subject = z.string().trim().max(200).parse(form.subject ?? "").replace(/\s+/g, " ") || draft.message.subject;
+    const text = z.string().max(4000).parse(form.body ?? "").replace(/\r\n/g, "\n").trim() || draft.message.text;
+    const result = await options.mail!({ to: draft.hold.email, subject, text, replyTo: draft.replyTo });
     await db.run(
       "insert into notices (patron_id, kind, body, sent_at, status, error) values (?, 'hold_ready', ?, ?, ?, ?)",
-      [draft.hold.patron_id, draft.message.text, now().toISOString(), result.ok ? "sent" : "failed", result.error ?? ""],
+      [draft.hold.patron_id, text, now().toISOString(), result.ok ? "sent" : "failed", result.error ?? ""],
     );
     return flashRedirect(c, back, result.ok ? `Emailed ${draft.who}.` : `The email to ${draft.who} failed: ${result.error ?? "unknown error"}`);
   });

@@ -236,10 +236,10 @@ describe("the rest of the catalogue", () => {
       redirect: "manual",
     });
     expect(user.status).toBe(302);
-    const template = await app.request("http://example.org.nz/staff/notices/template", {
+    const template = await app.request("http://example.org.nz/staff/notices/templates/digest", {
       method: "POST",
       headers: { cookie: staff.cookie, "content-type": "application/x-www-form-urlencoded" },
-      body: `csrf=${staff.csrf}&subject=Due&body=${encodeURIComponent("{{patron.first_name}}")}`,
+      body: `csrf=${staff.csrf}&action=save&subject=Due&body=${encodeURIComponent("{{patron.first_name}}")}`,
       redirect: "manual",
     });
     expect(template.status).toBe(302);

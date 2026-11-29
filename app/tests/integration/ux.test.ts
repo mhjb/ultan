@@ -1101,14 +1101,22 @@ describe("UI review behaviours", () => {
     expect(flashOf(await post(2))).toContain("not waiting for pickup");
     expect(sent).toHaveLength(0);
 
-    const ok = await post(1);
+    // NOTE-8: the preview's words can be changed for this one email.
+    expect(page).toContain('name="body"');
+    const ok = await app.request("http://example.org.nz/staff/holds/1/email", {
+      method: "POST",
+      headers: { cookie: staff.cookie, "content-type": "application/x-www-form-urlencoded" },
+      body: `csrf=${staff.csrf}&subject=${encodeURIComponent("Your hold is ready at Example Library")}&body=${encodeURIComponent("Kia ora Ada,\r\nExample title is on the shelf. PS see you Friday.")}`,
+      redirect: "manual",
+    });
     expect(ok.status).toBe(302);
     expect(flashOf(ok)).toContain("Emailed Ada Example");
     expect(sent).toHaveLength(1);
     expect(sent[0]!.to).toBe("ada@example.org.nz");
     expect(sent[0]!.replyTo).toBe("desk@example.org.nz");
-    expect(page).toContain(sent[0]!.subject);
-    expect(sent[0]!.text).toContain("Example title");
+    expect(sent[0]!.subject).toBe("Your hold is ready at Example Library");
+    expect(sent[0]!.text).toBe("Kia ora Ada,\nExample title is on the shelf. PS see you Friday.");
+    expect(await db.get("select body from notices order by id desc limit 1")).toEqual({ body: sent[0]!.text });
     const logged = await db.get<{ kind: string; status: string }>("select kind, status from notices order by id desc limit 1");
     expect(logged).toEqual({ kind: "hold_ready", status: "sent" });
 
@@ -1255,5 +1263,41 @@ describe("UI review behaviours", () => {
     expect(pages).toContain("data-autosubmit");
     const layout = readFileSync(fileURLToPath(new URL("../../src/web/layout.tsx", import.meta.url)), "utf8");
     expect(layout).toContain("/autosubmit.js");
+  });
+
+  it("NOTE-8 keeps every email template on one page; admins edit, reset, and the hold email follows", async () => {
+    const db = await database();
+    await catalogue(db);
+    await db.run("insert into settings (key, value) values ('notices_enabled', '1') on conflict(key) do update set value = excluded.value");
+    await db.run(
+      "insert into holds (record_id, patron_id, pickup_branch, placed_at, status, priority, item_id, waiting_since, expires_at) values (1, 1, 'NORTH', ?, 'waiting', 0, 1, ?, '2026-11-18T00:00:00.000Z')",
+      [now.toISOString(), now.toISOString()],
+    );
+    const admin = await session(db, { token: "staff-templates", email: "staff@example.org.nz", role: "admin" });
+    const desk = await session(db, { token: "desk-templates", email: "desk@example.org.nz", role: "staff" });
+    const app = createApp(db, { now: () => now, mail: async () => ({ ok: true }) });
+    const old = await app.request("http://example.org.nz/staff/notices/template", { headers: { cookie: admin.cookie }, redirect: "manual" });
+    expect(old.headers.get("location")).toBe("/staff/notices/templates");
+    const page = await (await app.request("http://example.org.nz/staff/notices/templates", { headers: { cookie: admin.cookie } })).text();
+    for (const name of ["Hold ready for pickup", "Morning notices", "Sign-in link"]) expect(page).toContain(name);
+    expect(page).toContain("{{hold.expires}}");
+    const save = (cookie: string, kind: string, body: string) =>
+      app.request(`http://example.org.nz/staff/notices/templates/${kind}`, {
+        method: "POST",
+        headers: { cookie, "content-type": "application/x-www-form-urlencoded" },
+        body: `csrf=csrf-test&${body}`,
+        redirect: "manual",
+      });
+    expect((await save(desk.cookie, "hold_ready", "action=save&subject=X&body=Y")).status).toBe(403);
+    const noLink = await save(admin.cookie, "sign_in", `action=save&subject=S&body=${encodeURIComponent("no link")}`);
+    expect(decodeURIComponent(noLink.headers.get("set-cookie") ?? "")).toContain("must keep {{link}}");
+    expect(await db.get("select count(*) as n from notice_templates where kind = 'sign_in'")).toEqual({ n: 0 });
+    await save(admin.cookie, "hold_ready", `action=save&subject=${encodeURIComponent("Ready: {{item.title}}")}&body=${encodeURIComponent("Hi {{patron.first_name}}, it is at {{hold.pickup_branch}}.")}`);
+    let preview = await (await app.request("http://example.org.nz/staff/holds/1/email", { headers: { cookie: admin.cookie } })).text();
+    expect(preview).toContain("Ready: Example title");
+    expect(preview).toContain("Hi Ada, it is at North Branch.");
+    await save(admin.cookie, "hold_ready", "action=reset");
+    preview = await (await app.request("http://example.org.nz/staff/holds/1/email", { headers: { cookie: admin.cookie } })).text();
+    expect(preview).toContain("Kia ora Ada,");
   });
 });

@@ -10,7 +10,6 @@ describe("NOTE-6 hold ready email", () => {
       expires: "Mon, 7 Dec",
       libraryName: "Example Library",
       address: "1 Example Street",
-      contactEmail: "desk@example.org.nz",
     });
     expect(message.subject).toBe("Your hold is ready at Example Library");
     expect(message.text).toContain("Kia ora Ada,");
@@ -25,7 +24,7 @@ describe("NOTE-6 hold ready email", () => {
     const message = holdReadyEmail({ firstName: " ", title: "T", pickupBranch: "North", libraryName: "Example Library" });
     expect(message.text.startsWith("Kia ora,")).toBe(true);
     expect(message.text).not.toContain("keep it for you");
-    expect(message.text).not.toContain("reply to this email");
+    expect(message.text).not.toMatch(/\n\n\n/);
   });
 });
 
@@ -35,5 +34,16 @@ describe("NOTE-7 notices for one borrower at a time", () => {
     expect(noticesAllowed(false, 1)).toBe(true);
     expect(noticesAllowed(true, 0)).toBe(true);
     expect(noticesAllowed(false, null)).toBe(false);
+  });
+});
+
+describe("NOTE-8 hold email from an edited template", () => {
+  it("uses the stored wording with the same placeholders", () => {
+    const message = holdReadyEmail(
+      { firstName: "Ada", title: "Example title", pickupBranch: "North Branch", libraryName: "Example Library" },
+      { subject: "Ready: {{item.title}}", body: "Hi {{patron.first_name}}, collect it at {{hold.pickup_branch}}.\nAddress: {{library.address}}" },
+    );
+    expect(message.subject).toBe("Ready: Example title");
+    expect(message.text).toBe("Hi Ada, collect it at North Branch.");
   });
 });

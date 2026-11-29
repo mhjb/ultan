@@ -4,7 +4,8 @@ import { setCookie } from "hono/cookie";
 import { z } from "zod";
 import { newToken, sha256 } from "../auth/tokens.ts";
 import type { Database } from "../db/database.ts";
-import { revisionStatement, setting, updateRecord } from "../db/queries.ts";
+import { loadTemplate, revisionStatement, setting, updateRecord } from "../db/queries.ts";
+import { TEMPLATES, templateDefinition, templateProblems } from "../domain/email-templates.ts";
 import { bibtex, ris, type CitationSource } from "../domain/citations.ts";
 import {
   KOHA_CONSUMERS,
@@ -1119,36 +1120,74 @@ export function registerFinish(
     return c.redirect("/staff/users");
   });
 
-  app.get("/staff/notices/template", async (c) => {
-    const template = await db.get<{ subject: string; body: string }>("select subject, body from notice_templates where kind = 'digest'");
+  // NOTE-3 / NOTE-8: all email templates on one page.
+  app.get("/staff/notices/template", (c) => c.redirect("/staff/notices/templates", 301));
+
+  app.get("/staff/notices/templates", async (c) => {
     const failed = await db.get<{ n: number }>("select count(*) as n from notices where status = 'failed'");
+    const isAdmin = c.get("staffRole") === "admin";
+    const stored = await Promise.all(TEMPLATES.map(async (definition) => ({ definition, current: await loadTemplate(db, definition.kind) })));
+    const shell = staffShell(c, "/staff/notices/templates");
     return c.html(
-      <Layout title="Notice template" {...staffShell(c)}>
-        <h1>Notice template</h1>
-        <p>{failed?.n ?? 0} failed sends are on the dashboard.</p>
-        <form class="stack" method="post" action="/staff/notices/template">
-          {csrfField(c.get("csrf"))}
-          <label class="field">Subject
-            <input class="medium" name="subject" value={template?.subject ?? ""} />
-          </label>
-          <label class="field">Body
-            <textarea name="body" rows={8}>{template?.body ?? "{{patron.first_name}}\n{{#items}}{{item.title}}\n{{/items}}"}</textarea>
-          </label>
-          <button class="btn primary" type="submit">Save</button>
-        </form>
+      <Layout title="Email templates" {...shell}>
+        <h1>Email templates</h1>
+        <p class="muted">
+          The words of every email the library sends. Placeholders in double braces are filled in for each borrower; a line whose
+          placeholders are all empty (for example no address in Settings) is left out. {failed?.n ?? 0} failed sends are on the dashboard.
+        </p>
+        {isAdmin ? null : <p class="banner">Only an admin can change templates.</p>}
+        {stored.map(({ definition, current }) => (
+          <section class="stack template-section" id={definition.kind}>
+            <h2>{definition.name}</h2>
+            <p class="muted">{definition.when}{current.edited ? "" : " Using the built-in wording."}</p>
+            <form class="stack" method="post" action={`/staff/notices/templates/${definition.kind}`}>
+              {csrfField(c.get("csrf"))}
+              <label class="field">Subject
+                <input class="medium" name="subject" value={current.subject} required maxlength={200} disabled={!isAdmin} />
+              </label>
+              <label class="field">Message
+                <textarea name="body" rows={Math.min(16, current.body.split("\n").length + 3)} required maxlength={4000} disabled={!isAdmin}>{current.body}</textarea>
+              </label>
+              <details class="fold">
+                <summary>Placeholders</summary>
+                <dl class="email-preview-head">
+                  {definition.placeholders.map((placeholder) => (
+                    <><dt><code>{placeholder.token}</code></dt><dd>{placeholder.meaning}</dd></>
+                  ))}
+                </dl>
+              </details>
+              {isAdmin ? (
+                <div class="row-actions">
+                  <button class="btn primary" type="submit" name="action" value="save">Save</button>
+                  {current.edited ? <button class="btn secondary" type="submit" name="action" value="reset">Reset to built-in wording</button> : null}
+                </div>
+              ) : null}
+            </form>
+          </section>
+        ))}
       </Layout>,
     );
   });
 
-  app.post("/staff/notices/template", async (c) => {
+  app.post("/staff/notices/templates/:kind", async (c) => {
     if (c.get("staffRole") !== "admin") return c.html(<ErrorPage title="Staff" message="An admin has to do that." staff action={{ href: "/staff", label: "Staff home" }} />, 403);
-    const subject = z.string().min(1).max(200).parse(c.get("form").subject);
-    const body = z.string().min(1).max(4000).parse(c.get("form").body);
+    const definition = templateDefinition(c.req.param("kind"));
+    if (!definition) return c.html(<ErrorPage title="Email templates" message="No such template." staff action={{ href: "/staff/notices/templates", label: "Email templates" }} />, 404);
+    const form = c.get("form");
+    const back = `/staff/notices/templates#${definition.kind}`;
+    if (form.action === "reset") {
+      await db.run("delete from notice_templates where kind = ?", [definition.kind]);
+      return flashRedirect(c, back, `${definition.name}: back to the built-in wording.`);
+    }
+    const subject = z.string().max(200).parse(form.subject ?? "").replace(/\s+/g, " ").trim();
+    const body = z.string().max(4000).parse(form.body ?? "").replace(/\r\n/g, "\n").trim();
+    const problems = templateProblems(definition.kind, subject, body);
+    if (problems.length > 0) return flashRedirect(c, back, `${definition.name} not saved: ${problems.join(" ")}`);
     await db.run(
-      "insert into notice_templates (kind, subject, body) values ('digest', ?, ?) on conflict(kind) do update set subject = excluded.subject, body = excluded.body",
-      [subject, body],
+      "insert into notice_templates (kind, subject, body) values (?, ?, ?) on conflict(kind) do update set subject = excluded.subject, body = excluded.body",
+      [definition.kind, subject, body],
     );
-    return c.redirect("/staff/notices/template");
+    return flashRedirect(c, back, `${definition.name} saved.`);
   });
 
   app.post("/staff/labels/templates", async (c) => {

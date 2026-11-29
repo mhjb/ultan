@@ -1,3 +1,4 @@
+import { fillSubject, fillTemplate, templateDefinition } from "./email-templates.ts";
 import { calendarDate, diffDays } from "./clock.ts";
 
 export function noticeForLoan(
@@ -25,23 +26,32 @@ export function renderNotice(body: string, patron: Record<string, string>, items
   return withItems.replace(/\{\{patron\.([a-z0-9_]+)\}\}/g, (_token, key: string) => patron[key] ?? "");
 }
 
-/** NOTE-6: the "your hold is ready" email staff send from the Holds report. Plain text, no library names baked in. */
-export function holdReadyEmail(input: {
-  firstName: string;
-  title: string;
-  pickupBranch: string;
-  expires?: string;
-  libraryName: string;
-  address?: string;
-  contactEmail?: string;
-}): { subject: string; text: string } {
-  const lines = [input.firstName.trim() ? `Kia ora ${input.firstName.trim()},` : "Kia ora,", ""];
-  lines.push(`"${input.title}" is ready for you to pick up at ${input.pickupBranch}.`);
-  if (input.expires) lines.push(`We'll keep it for you until ${input.expires}.`);
-  if (input.address?.trim()) lines.push("", input.address.trim());
-  if (input.contactEmail?.trim()) lines.push("", "If you no longer need it, or have any questions, reply to this email.");
-  lines.push("", "Ngā mihi,", input.libraryName);
-  return { subject: `Your hold is ready at ${input.libraryName}`, text: lines.join("\n") };
+/** NOTE-6 / NOTE-8: the "your hold is ready" email, from the hold_ready template (or its default). */
+export function holdReadyEmail(
+  input: {
+    firstName: string;
+    title: string;
+    pickupBranch: string;
+    expires?: string;
+    libraryName: string;
+    address?: string;
+  },
+  template?: { subject: string; body: string },
+): { subject: string; text: string } {
+  const chosen = template ?? templateDefinition("hold_ready")!;
+  const values = {
+    "patron.first_name": input.firstName,
+    "item.title": input.title,
+    "hold.pickup_branch": input.pickupBranch,
+    "hold.expires": input.expires ?? "",
+    "library.name": input.libraryName,
+    "library.address": input.address ?? "",
+  };
+  // No name on file: take the name (and the space before it) out, so "Kia ora {{patron.first_name}}," reads "Kia ora,"
+  // instead of the whole greeting line being dropped as empty.
+  const body = input.firstName.trim() ? chosen.body : chosen.body.replace(/ ?\{\{\s*patron\.first_name\s*\}\}/g, "");
+  const text = fillTemplate(body, values);
+  return { subject: fillSubject(chosen.subject, values), text };
 }
 
 /**

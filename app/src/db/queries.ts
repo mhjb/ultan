@@ -1,3 +1,4 @@
+import { templateDefinition, type TemplateKind } from "../domain/email-templates.ts";
 import { lcSortKey } from "../domain/call-number.ts";
 import type { MarcRecord } from "../domain/marc.ts";
 import { authorityLinks, extractRecord, normaliseHeading } from "../domain/marc.ts";
@@ -204,4 +205,12 @@ export async function insertItem(
 
 export function normaliseAuthorityHeading(heading: string): string {
   return normaliseHeading(heading);
+}
+
+/** NOTE-8: a stored email template, or its built-in default when staff have not edited it. */
+export async function loadTemplate(db: Database, kind: TemplateKind): Promise<{ subject: string; body: string; edited: boolean }> {
+  const row = await db.get<{ subject: string; body: string }>("select subject, body from notice_templates where kind = ?", [kind]);
+  if (row) return { ...row, edited: true };
+  const fallback = templateDefinition(kind)!;
+  return { subject: fallback.subject, body: fallback.body, edited: false };
 }

@@ -43,7 +43,7 @@ const setup = [
   { href: "/staff/sources", label: "Catalogue sources" },
   { href: "/staff/settings", label: "Settings" },
   { href: "/staff/users", label: "Staff and kiosks" },
-  { href: "/staff/notices/template", label: "Notice template" },
+  { href: "/staff/notices/templates", label: "Email templates" },
   { href: "/staff/notices", label: "Notice preview" },
   { href: "/staff/koha", label: "Koha consumers" },
 ];

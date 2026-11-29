@@ -1,6 +1,6 @@
 import { noticeForLoan, noticesAllowed, renderNotice } from "../domain/notices.ts";
 import type { Database } from "../db/database.ts";
-import { setting } from "../db/queries.ts";
+import { loadTemplate, setting } from "../db/queries.ts";
 
 export type SendResult = { ok: boolean; error?: string };
 
@@ -18,9 +18,7 @@ export async function runNotices(
   let sent = 0;
   let failed = 0;
   for (const [patronId, group] of byPatron) {
-    const template = await db.get<{ subject: string; body: string }>(
-      "select subject, body from notice_templates where kind = 'digest'",
-    );
+    const template = await loadTemplate(db, "digest");
     const body = renderNotice(template?.body ?? "{{patron.first_name}}\n{{#items}}{{item.title}}\n{{/items}}", {
       first_name: group.firstName,
     }, group.items.map((item) => ({ title: item.title })));
@@ -46,9 +44,7 @@ export async function previewNotices(db: Database, now: Date): Promise<{ to: str
   const byPatron = await noticeGroups(db, now);
   const messages = [];
   for (const group of byPatron.values()) {
-    const template = await db.get<{ subject: string; body: string }>(
-      "select subject, body from notice_templates where kind = 'digest'",
-    );
+    const template = await loadTemplate(db, "digest");
     messages.push({
       to: group.email,
       subject: template?.subject ?? "Library notice",

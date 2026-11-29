@@ -1379,3 +1379,7 @@ dd { margin: 0; }
   max-width: 40rem;
   margin: 0 0 16px;
 }
+
+/* NOTE-8: email templates page and the editable hold email */
+.template-section { border-top: 1px solid var(--concrete); padding-top: 16px; margin-top: 24px; }
+.template-section textarea, .email-compose textarea { width: 100%; max-width: 40rem; font-family: var(--sans); font-size: 16px; line-height: 24px; }
