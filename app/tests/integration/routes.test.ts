@@ -308,7 +308,8 @@ describe("catalogue and lending", () => {
     const account = await app.request("http://example.org.nz/account", {
       headers: { cookie: (await session(db, { token: "ada-token", email: "ada@example.org.nz", patronId: 1 })).cookie },
     });
-    expect(await account.text()).toContain("C0001");
+    // PAT-5: the card number is never shown to borrowers.
+    expect(await account.text()).not.toContain("C0001");
   });
 
   it("PAT-4 keeps returned loans and anonymises a borrower with nothing out", async () => {
@@ -342,7 +343,9 @@ describe("catalogue and lending", () => {
     const ada = await session(db, { token: "ada-token", email: "ada@example.org.nz", patronId: 1 });
     const app = createApp(db, { now: () => now });
     const account = await app.request("http://example.org.nz/account", { headers: { cookie: ada.cookie } });
-    expect(await account.text()).toContain("returned 2026-01-20");
+    const accountHtml = await account.text();
+    expect(accountHtml).toContain("Borrowing history");
+    expect(accountHtml).toContain('<time datetime="2026-01-20">');
     const guest = await session(db, { token: "guest-token" });
     const registered = await app.request("http://example.org.nz/register", {
       method: "POST",

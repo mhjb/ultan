@@ -1510,4 +1510,62 @@ describe("UI review behaviours", () => {
     expect(section).not.toContain("2026-11-");
     expect(recordId).toBeGreaterThan(0);
   });
+
+  it("UX-143 UX-144 UX-145 UX-146 ACCT-4 account page rows: holds and loans with author, status and one action", async () => {
+    const db = await database();
+    const recordId = await catalogue(db);
+    await db.run("update records set title = 'Tradition and apocalypse : an essay on the future of Christian belief', author = 'Hart, David Bentley' where id = ?", [recordId]);
+    await db.run(
+      "insert into patrons (card_number, surname, first_name, category, email, expiry, status) values ('C0002', 'Other', 'Bea', 'STUDENT', 'bea@example.org.nz', '2027-01-01', 'active')",
+    );
+    await db.run("insert into holds (record_id, patron_id, pickup_branch, placed_at, status, priority) values (?, 2, 'NORTH', '2026-11-01T00:00:00.000Z', 'queued', 0)", [recordId]);
+    await db.run("insert into holds (record_id, patron_id, pickup_branch, placed_at, status, priority) values (?, 1, 'NORTH', ?, 'queued', 0)", [recordId, now.toISOString()]);
+    await db.run(
+      "insert into loans (item_id, patron_id, checked_out_at, due_at, channel) values (1, 1, '2026-10-01T00:00:00.000Z', '2026-11-01T00:00:00.000Z', 'desk')",
+    );
+    const patron = await session(db, { token: "patron-account", email: "ada@example.org.nz", patronId: 1 });
+    const app = createApp(db, { now: () => now });
+    const html = await (await app.request("http://example.org.nz/account", { headers: { cookie: patron.cookie } })).text();
+    const holds = html.slice(html.indexOf(">Holds"), html.indexOf("Borrowing history"));
+    // UX-143: hold rows use the row layout, not the squares list whose 16px column squashed the status.
+    expect(holds).toContain('class="account-list"');
+    expect(holds).not.toContain("squares");
+    // UX-144: clean title, first-name-first author, plain status with pickup branch.
+    expect(holds).toContain("Tradition and apocalypse: an essay on the future of Christian belief");
+    expect(holds).not.toContain("apocalypse :");
+    expect(holds).toContain("David Bentley Hart");
+    expect(holds).toContain("Number 2 in the queue · collect from North Branch");
+    expect(holds).not.toContain("queued");
+    expect(holds).toContain(`href="/records/${recordId}"`);
+    expect(holds).toContain("Cancel hold");
+    // UX-145: loans show author, a readable due date and an overdue flag.
+    const loans = html.slice(html.indexOf("On loan"), html.indexOf(">Holds"));
+    expect(loans).toContain("David Bentley Hart");
+    expect(loans).toContain('<time datetime="2026-11-01">');
+    expect(loans).toContain("Overdue");
+    expect(html).toContain("1 book is overdue");
+    // UX-146: the borrow and return section is two buttons; typing a barcode lives on the scan page.
+    expect(html).toContain("Scan to borrow");
+    expect(html).toContain("Scan to return");
+    expect(html).not.toContain("Where are you returning it?");
+    expect(html).not.toContain("Check out barcode");
+    expect(html).not.toContain('href="#type-barcode"');
+    // UX-147: no raw push-subscription fields; PAT-5: no card number.
+    expect(html).not.toContain('name="p256dh"');
+    expect(html).not.toContain("C0001");
+  });
+
+  it("UX-144 ACCT-4 a waiting hold says where to collect it and until when", async () => {
+    const db = await database();
+    const recordId = await catalogue(db);
+    await db.run(
+      "insert into holds (record_id, patron_id, pickup_branch, placed_at, status, priority, item_id, waiting_since, expires_at) values (?, 1, 'NORTH', ?, 'waiting', 0, 1, ?, '2026-11-18T00:00:00.000Z')",
+      [recordId, now.toISOString(), now.toISOString()],
+    );
+    const patron = await session(db, { token: "patron-waiting", email: "ada@example.org.nz", patronId: 1 });
+    const app = createApp(db, { now: () => now });
+    const html = await (await app.request("http://example.org.nz/account", { headers: { cookie: patron.cookie } })).text();
+    expect(html).toContain('<li class="ready">');
+    expect(html).toMatch(/Ready to collect at North Branch until \w{3},? 1[78] Nov/);
+  });
 });

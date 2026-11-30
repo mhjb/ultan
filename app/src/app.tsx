@@ -6,7 +6,7 @@ import { exchangeGoogleCode, type GoogleProfile } from "./auth/google.ts";
 import { buildGoogleAuthorizeUrl, newToken, pkceChallenge, safeEqual, sha256 } from "./auth/tokens.ts";
 import { lcShapeWarning, lcSortKey, spineLines } from "./domain/call-number.ts";
 import { nextItemBarcode } from "./domain/items.ts";
-import { holdsToCsv, organizeStaffHolds, queuePosition } from "./domain/holds.ts";
+import { holdStatusText, holdsToCsv, organizeStaffHolds, queuePosition } from "./domain/holds.ts";
 import { ownershipTemplate, resolveTemplate, spineTemplate, toLabelHtml, toZpl } from "./domain/labels.ts";
 import {
   authorClusterGroups,
@@ -37,7 +37,7 @@ import {
   safeRecordFrom,
   titleFieldsFromMarc,
 } from "./domain/record-opac.ts";
-import { displayTitle } from "./domain/text.ts";
+import { displayAuthor, displayTitle } from "./domain/text.ts";
 import type { Database } from "./db/database.ts";
 import { identity, insertItem, insertRecord, loadTemplate, revisionStatement, setting, updateRecord } from "./db/queries.ts";
 import { withLibraryIdentity, libraryName } from "./lib/brand.ts";
@@ -1149,29 +1149,69 @@ export function createApp(db: Database, options: AppOptions = {}) {
   app.get("/account", async (c) => {
     const patronId = c.get("patronId");
     if (patronId == null) return c.redirect("/auth");
-    const loans = await db.all<{ id: number; title: string; due_at: string; barcode: string }>(
-      `select l.id, r.title, l.due_at, i.barcode
+    const zone = (await identity(db)).zone;
+    const today = now();
+    const branches = await branchOptions(db);
+    const branchLabel = (code: string) => branches.find((branch) => branch.code === code)?.label ?? code;
+    const loanRows = await db.all<{ id: number; record_id: number; title: string; author: string; due_at: string; barcode: string }>(
+      `select l.id, r.id as record_id, r.title, r.author, l.due_at, i.barcode
        from loans l join items i on i.id = l.item_id join records r on r.id = i.record_id
        where l.patron_id = ? and l.returned_at is null order by l.due_at`,
       [patronId],
     );
-    const history = await db.all<{ title: string; due_at: string; returned_at: string }>(
-      `select r.title, l.due_at, l.returned_at as returned_at
+    const loans = loanRows.map((loan) => ({
+      id: loan.id,
+      recordId: loan.record_id,
+      title: displayTitle(loan.title) || "Untitled",
+      author: loan.author ? displayAuthor(loan.author) : "",
+      barcode: loan.barcode,
+      dueAt: loan.due_at,
+      due: formatDate(loan.due_at, zone, today),
+      overdue: loan.due_at < today.toISOString(),
+    }));
+    const historyRows = await db.all<{ title: string; author: string; returned_at: string }>(
+      `select r.title, r.author, l.returned_at as returned_at
        from loans l join items i on i.id = l.item_id join records r on r.id = i.record_id
        where l.patron_id = ? and l.returned_at is not null order by l.returned_at desc limit 50`,
       [patronId],
     );
-    const holdRows = await db.all<{ id: number; title: string; status: string; record_id: number }>(
-      `select h.id, r.title, h.status, h.record_id
+    const history = historyRows.map((loan) => ({
+      title: displayTitle(loan.title) || "Untitled",
+      author: loan.author ? displayAuthor(loan.author) : "",
+      returnedAt: loan.returned_at,
+      returned: formatDate(loan.returned_at, zone, today),
+    }));
+    const holdRows = await db.all<{
+      id: number;
+      title: string;
+      author: string;
+      status: "queued" | "waiting";
+      record_id: number;
+      pickup_branch: string;
+      expires_at: string | null;
+    }>(
+      `select h.id, r.title, r.author, h.status, h.record_id, h.pickup_branch, h.expires_at
        from holds h join records r on r.id = h.record_id
-       where h.patron_id = ? and h.status in ('queued', 'waiting') order by h.placed_at`,
+       where h.patron_id = ? and h.status in ('queued', 'waiting')
+       order by case h.status when 'waiting' then 0 else 1 end, h.placed_at`,
       [patronId],
     );
     const holds = [];
     for (const hold of holdRows) {
-      const queue = await recordHoldQueue(db, hold.record_id);
-      const position = queuePosition(queue, hold.id);
-      holds.push({ id: hold.id, title: hold.title, status: hold.status, position: position ? `position ${position}` : "" });
+      const position = hold.status === "queued" ? queuePosition(await recordHoldQueue(db, hold.record_id), hold.id) : null;
+      holds.push({
+        id: hold.id,
+        recordId: hold.record_id,
+        title: displayTitle(hold.title) || "Untitled",
+        author: hold.author ? displayAuthor(hold.author) : "",
+        ready: hold.status === "waiting",
+        statusText: holdStatusText({
+          status: hold.status,
+          position,
+          pickup: branchLabel(hold.pickup_branch),
+          expires: hold.expires_at ? formatDate(hold.expires_at, zone, today) : undefined,
+        }),
+      });
     }
     const patron = await db.get<{
       photo_key: string | null;
@@ -1180,20 +1220,15 @@ export function createApp(db: Database, options: AppOptions = {}) {
       phone: string;
       email: string;
       phone_circ_enabled: number;
-      extra: string;
-      card_number: string;
       category: string;
     }>(
-      "select photo_key, preferred_name, first_name, phone, email, phone_circ_enabled, extra, card_number, category from patrons where id = ?",
+      "select photo_key, preferred_name, first_name, phone, email, phone_circ_enabled, category from patrons where id = ?",
       [patronId],
     );
-    const branches = await branchOptions(db);
     const categories = await db.all<{ code: string; label: string }>(
       "select code, label from lookups where kind = 'patron_category'",
     );
     const categoryLabel = categories.find((row) => row.code === patron?.category)?.label ?? patron?.category ?? "";
-    const mainBranch = (await setting(db, "main_branch")) ?? "";
-    const returnBranch = jsonObject(patron?.extra).return_branch || mainBranch;
     const signedInName = patron?.preferred_name || patron?.first_name || undefined;
     return c.html(
       <AccountPage
@@ -1208,14 +1243,11 @@ export function createApp(db: Database, options: AppOptions = {}) {
           first_name: patron?.first_name ?? "",
           phone: patron?.phone ?? "",
           email: patron?.email ?? "",
-          card_number: patron?.card_number ?? "",
           category: categoryLabel,
         }}
         phoneCirc={patron?.phone_circ_enabled === 1}
-        overdue={loans.filter((loan) => loan.due_at < now().toISOString()).length}
+        overdue={loans.filter((loan) => loan.overdue).length}
         openingHours={(await setting(db, "opening_hours")) ?? ""}
-        returnBranch={returnBranch}
-        branches={branches}
         signedInName={signedInName}
         flash={takeFlash(c)}
       />,
@@ -3998,15 +4030,6 @@ export function createApp(db: Database, options: AppOptions = {}) {
   });
 
   return app;
-}
-
-function jsonObject(raw: string | undefined): { return_branch?: string } {
-  try {
-    const parsed = JSON.parse(raw || "{}") as { return_branch?: string };
-    return parsed && typeof parsed === "object" ? parsed : {};
-  } catch {
-    return {};
-  }
 }
 
 /** More active filters than this and the search page skips facet counts. */

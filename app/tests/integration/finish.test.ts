@@ -332,8 +332,6 @@ describe("the rest of the catalogue", () => {
     const account = await app.request("http://example.org.nz/account", { headers: { cookie: patron.cookie } });
     const html = await account.text();
     expect(html).toContain("Scan to borrow");
-    expect(html).toContain("Turn on reminders");
-    expect(html).toContain("Where are you returning it?");
     expect(html).toContain("data-overdue");
     expect(html).not.toContain('href="/auth"');
     const scan = await app.request("http://example.org.nz/account/scan", { headers: { cookie: patron.cookie } });
@@ -353,6 +351,7 @@ describe("the rest of the catalogue", () => {
     const retHtml = await ret.text();
     expect(retHtml).toContain('action="/app/checkin"');
     expect(retHtml).toContain('name="branch"');
+    expect(retHtml).toContain("Where are you returning it?");
     const push = await app.request("http://example.org.nz/account/push", {
       method: "POST",
       headers: { cookie: patron.cookie, "content-type": "application/x-www-form-urlencoded" },
