@@ -90,6 +90,63 @@ describe("the rest of the catalogue", () => {
     expect(queued?.n).toBe(1);
   });
 
+  it("ACCT-5 reserves from search results and from a record with a copy on the shelf, once, and only when signed in", async () => {
+    const db = await database();
+    await catalogue(db);
+    await db.run("insert into loan_rules (patron_category, item_type, loan_days, renewals, renewal_days, holds_allowed) values ('*', '*', 21, 2, 21, 5)");
+    const patron = await session(db, { token: "patron-token", email: "ada@example.org.nz", patronId: 1 });
+    const app = createApp(db, { now: () => now });
+
+    const signedOut = await (await app.request("http://example.org.nz/?q=Example")).text();
+    expect(signedOut).toContain("Example title");
+    expect(signedOut).not.toContain('action="/records/1/holds"');
+    const outRecord = await (await app.request("http://example.org.nz/records/1")).text();
+    expect(outRecord).not.toContain('action="/records/1/holds"');
+    expect(outRecord).not.toContain("Sign in to reserve");
+
+    const results = await (await app.request("http://example.org.nz/?q=Example", { headers: { cookie: patron.cookie } })).text();
+    expect(results).toContain('action="/records/1/holds"');
+    expect(results).toContain('name="pickup" value="NORTH"');
+    expect(results).toContain('name="next" value="/?q=Example"');
+    const record = await (await app.request("http://example.org.nz/records/1", { headers: { cookie: patron.cookie } })).text();
+    expect(record).toContain('action="/records/1/holds"');
+
+    const placed = await app.request("http://example.org.nz/records/1/holds", {
+      method: "POST",
+      headers: { cookie: patron.cookie, "content-type": "application/x-www-form-urlencoded" },
+      body: `csrf=${patron.csrf}&pickup=NORTH&next=${encodeURIComponent("/?q=Example")}`,
+      redirect: "manual",
+    });
+    expect(placed.status).toBe(302);
+    expect(placed.headers.get("location")).toBe("/?q=Example");
+    const flashCookie = (placed.headers.get("set-cookie") ?? "").match(/flash=[^;]*/)?.[0] ?? "";
+    const back = await (await app.request("http://example.org.nz/?q=Example", { headers: { cookie: `${patron.cookie}; ${flashCookie}` } })).text();
+    expect(back).toContain("Reserved for pickup at North Branch");
+    expect(back).toContain("On hold for you");
+    expect(back).not.toContain('action="/records/1/holds"');
+    const heldRecord = await (await app.request("http://example.org.nz/records/1", { headers: { cookie: patron.cookie } })).text();
+    expect(heldRecord).toContain("On hold for you");
+
+    const again = await app.request("http://example.org.nz/records/1/holds", {
+      method: "POST",
+      headers: { cookie: patron.cookie, "content-type": "application/x-www-form-urlencoded" },
+      body: `csrf=${patron.csrf}&pickup=NORTH`,
+      redirect: "manual",
+    });
+    expect(again.status).toBe(400);
+    await db.run("update holds set status = 'cancelled'");
+    const offsite = await app.request("http://example.org.nz/records/1/holds", {
+      method: "POST",
+      headers: { cookie: patron.cookie, "content-type": "application/x-www-form-urlencoded" },
+      body: `csrf=${patron.csrf}&pickup=NORTH&next=${encodeURIComponent("//evil.example")}`,
+      redirect: "manual",
+    });
+    expect(offsite.status).toBe(302);
+    expect(offsite.headers.get("location")).toBe("/records/1");
+    const count = await db.get<{ n: number }>("select count(*) as n from holds");
+    expect(count?.n).toBe(2);
+  });
+
   it("CAT-9 lists a missing call number, CAT-11 records a deletion, CAT-13 restores a revision, CAT-14 lists changes, and REP-3 keeps a staff list", async () => {
     const db = await database();
     await catalogue(db);

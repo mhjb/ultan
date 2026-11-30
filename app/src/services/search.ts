@@ -11,6 +11,8 @@ export type SearchHit = {
   itemType?: string;
   availability?: string;
   availabilityKind?: "good" | "warning" | "critical";
+  /** ACCT-5: a borrower can place a hold (some copy is lendable and not lost or withdrawn). */
+  holdable?: boolean;
 };
 
 export type Facet = { name: string; value: string; count: number };
@@ -184,6 +186,7 @@ async function withAvailability(db: Database, hit: SearchHit): Promise<SearchHit
         itemType,
         availability: where ? `Available · ${where}` : "Available",
         availabilityKind: "good" as const,
+        holdable: true,
       };
     }
   }
@@ -217,6 +220,7 @@ async function withAvailability(db: Database, hit: SearchHit): Promise<SearchHit
       itemType,
       availability: `On loan · due ${status.until.slice(0, 10)} · Reserve`,
       availabilityKind: "critical",
+      holdable: true,
     };
   }
   return {
@@ -224,6 +228,7 @@ async function withAvailability(db: Database, hit: SearchHit): Promise<SearchHit
     itemType,
     availability: status.name === "lost" ? "Missing" : status.name.replaceAll("_", " "),
     availabilityKind: "critical",
+    holdable: status.name !== "lost" && status.name !== "withdrawn",
   };
 }
 
