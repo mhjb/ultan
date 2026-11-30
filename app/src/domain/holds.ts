@@ -43,6 +43,26 @@ export function queuePosition(holds: HoldRow[], holdId: number): number | null {
   return index === -1 ? null : index + 1;
 }
 
+/**
+ * ACCT-4: one plain line telling a borrower where their hold stands, for the account page.
+ * Waiting holds say where to collect and until when; queued ones say their place and the pickup branch.
+ */
+export function holdStatusText(input: {
+  status: HoldStatus;
+  position: number | null;
+  pickup: string;
+  /** Already formatted for display, e.g. "Thu 4 Dec". */
+  expires?: string;
+}): string {
+  const pickup = input.pickup.trim();
+  if (input.status === "waiting") {
+    const where = pickup ? ` at ${pickup}` : "";
+    return input.expires ? `Ready to collect${where} until ${input.expires}` : `Ready to collect${where}`;
+  }
+  const place = input.position === 1 ? "First in the queue" : input.position ? `Number ${input.position} in the queue` : "In the queue";
+  return pickup ? `${place} · collect from ${pickup}` : place;
+}
+
 export type StaffHoldItem = {
   holdId: number;
   recordId: number;

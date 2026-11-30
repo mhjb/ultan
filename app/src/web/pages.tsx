@@ -1206,152 +1206,161 @@ export function RegisterPage(props: {
   );
 }
 
+export type AccountLoan = {
+  id: number;
+  recordId: number;
+  title: string;
+  author: string;
+  barcode: string;
+  dueAt: string;
+  due: string;
+  overdue: boolean;
+  renewalsLeft?: number;
+};
+
+export type AccountHold = { id: number; recordId: number; title: string; author: string; ready: boolean; statusText: string };
+
+/** ACCT-4 (UX-143): title and author for a loan or hold row, linked to the record. */
+function AccountWork(props: { recordId?: number; title: string; author: string }) {
+  return (
+    <>
+      {props.recordId ? (
+        <a class="account-title" href={`/records/${props.recordId}`}><cite>{props.title}</cite></a>
+      ) : (
+        <cite class="account-title">{props.title}</cite>
+      )}
+      {props.author ? <span class="account-byline">{props.author}</span> : null}
+    </>
+  );
+}
+
 export function AccountPage(props: {
   csrf: string;
   staff: boolean;
   photo: boolean;
-  loans: { id: number; title: string; due_at: string; barcode: string; renewalsLeft?: number }[];
-  history: { title: string; due_at: string; returned_at: string }[];
-  holds: { id: number; title: string; status: string; position: string }[];
-  contact: { preferred_name: string; first_name?: string; phone: string; email: string; card_number?: string; category?: string };
+  loans: AccountLoan[];
+  history: { title: string; author: string; returnedAt: string; returned: string }[];
+  holds: AccountHold[];
+  contact: { preferred_name: string; first_name?: string; phone: string; email: string; category?: string };
   phoneCirc?: boolean;
   overdue?: number;
   openingHours?: string;
-  returnBranch?: string;
-  branches?: { code: string; label: string }[];
   signedInName?: string;
   flash?: string;
 }) {
   const name = props.contact.preferred_name || props.contact.first_name || props.signedInName || "";
+  const overdue = props.overdue ?? 0;
   return (
     <Layout title="Account" csrf={props.csrf} staff={false} app showStaff={props.staff} signedInName={name || "Account"} kicker="Account" flash={props.flash}>
-      <h1>{name ? `Kia ora, ${name}` : "Kia ora"}</h1>
-      <p class="muted call">
-        {[props.contact.card_number, props.contact.category].filter(Boolean).join(" · ")}
-      </p>
-      <p data-overdue={props.overdue ?? 0}>{props.openingHours ? `Opening hours: ${props.openingHours}` : null}</p>
+      <div class="account-page">
+        <h1>{name ? `Kia ora, ${name}` : "Kia ora"}</h1>
+        {/* PAT-5: the card number is never shown to borrowers. */}
+        {props.contact.category ? <p class="muted account-meta">{props.contact.category}</p> : null}
+        {props.openingHours ? <p class="account-meta">Opening hours: {props.openingHours}</p> : null}
+        <p class="account-alert" data-overdue={overdue} hidden={overdue === 0}>
+          {overdue === 0 ? null : overdue === 1 ? "1 book is overdue. Please return or renew it." : `${overdue} books are overdue. Please return or renew them.`}
+        </p>
 
-      <p class="label">Current loans</p>
-      {props.loans.length > 0 ? (
-        <ul class="squares">
-          {props.loans.map((loan) => (
-            <li>
-              <cite class="work">{loan.title}</cite> <span class="call">{loan.barcode}</span> due {loan.due_at.slice(0, 10)}
-              <form method="post" action={`/account/loans/${loan.id}/renew`}>
-                {csrfField(props.csrf)}
-                <button class="btn secondary" type="submit" disabled={loan.renewalsLeft === 0}>Renew</button>
-              </form>
-            </li>
-          ))}
-        </ul>
-      ) : (
-        <p class="empty">Nothing on loan.</p>
-      )}
-
-      <p class="label">Holds</p>
-      {props.holds.length > 0 ? (
-        <ul class="squares">
-          {props.holds.map((hold) => (
-            <li>
-              <cite class="work">{hold.title}</cite> {hold.status} {hold.position}
-              <form method="post" action={`/account/holds/${hold.id}/cancel`}>
-                {csrfField(props.csrf)}
-                <button class="btn secondary" type="submit">Cancel</button>
-              </form>
-            </li>
-          ))}
-        </ul>
-      ) : (
-        <p class="empty">No holds. Reserve a book from its catalogue page.</p>
-      )}
-
-      {props.phoneCirc ? (
-        <>
-          <p class="label">Borrow or return</p>
-          <p class="phone-circ-actions">
-            <a class="btn primary" href="/account/scan?mode=borrow">Scan to borrow</a>
-            {" "}
-            <a class="btn secondary" href="/account/scan?mode=return">Scan to return</a>
-          </p>
-          <p><a href="#type-barcode">Type a barcode</a></p>
-          <form class="stack" method="post" action="/app/checkin" id="type-barcode">
-            {csrfField(props.csrf)}
-            <label class="field">Where are you returning it?
-              <select class="medium" name="branch" required>
-                {(props.branches ?? []).map((branch) => (
-                  <option value={branch.code} selected={branch.code === props.returnBranch}>{branch.label}</option>
-                ))}
-              </select>
-            </label>
-            <label class="field">Barcode
-              <input class="short" name="barcode" required enterkeyhint="go" autocapitalize="characters" />
-            </label>
-            <button class="btn secondary" type="submit">Return</button>
-          </form>
-          <form class="stack" method="post" action="/app/checkout">
-            {csrfField(props.csrf)}
-            <label class="field">Check out barcode
-              <input class="short" name="barcode" required enterkeyhint="go" autocapitalize="characters" />
-            </label>
-            <button class="btn secondary" type="submit">Check out</button>
-          </form>
-        </>
-      ) : null}
-
-      <details class="fold">
-        <summary>Borrowing history</summary>
-        {props.history.length > 0 ? (
-          <ul class="squares">
-            {props.history.map((loan) => (
-              <li><cite class="work">{loan.title}</cite> returned {loan.returned_at.slice(0, 10)}</li>
+        <p class="label">{props.loans.length > 0 ? `On loan (${props.loans.length})` : "On loan"}</p>
+        {props.loans.length > 0 ? (
+          <ul class="account-list">
+            {props.loans.map((loan) => (
+              <li class={loan.overdue ? "overdue" : undefined}>
+                <div class="account-item">
+                  <AccountWork recordId={loan.recordId} title={loan.title} author={loan.author} />
+                  <span class="account-status">
+                    {loan.overdue ? "Overdue, was due " : "Due "}
+                    <time datetime={loan.dueAt.slice(0, 10)}>{loan.due}</time>
+                  </span>
+                </div>
+                <form method="post" action={`/account/loans/${loan.id}/renew`}>
+                  {csrfField(props.csrf)}
+                  <button class="btn secondary" type="submit" disabled={loan.renewalsLeft === 0} aria-label={`Renew ${loan.title}`}>Renew</button>
+                </form>
+              </li>
             ))}
           </ul>
         ) : (
-          <p class="empty">No history yet.</p>
+          <p class="empty">Nothing on loan.</p>
         )}
-      </details>
 
-      <details class="fold">
-        <summary>Contact details</summary>
-        {props.photo ? (
+        <p class="label">{props.holds.length > 0 ? `Holds (${props.holds.length})` : "Holds"}</p>
+        {props.holds.length > 0 ? (
+          <ul class="account-list">
+            {props.holds.map((hold) => (
+              <li class={hold.ready ? "ready" : undefined}>
+                <div class="account-item">
+                  <AccountWork recordId={hold.recordId} title={hold.title} author={hold.author} />
+                  <span class="account-status">{hold.statusText}</span>
+                </div>
+                <form method="post" action={`/account/holds/${hold.id}/cancel`}>
+                  {csrfField(props.csrf)}
+                  <button class="btn secondary" type="submit" aria-label={`Cancel hold on ${hold.title}`}>Cancel hold</button>
+                </form>
+              </li>
+            ))}
+          </ul>
+        ) : (
+          <p class="empty">No holds. Reserve a book from its catalogue page.</p>
+        )}
+
+        {props.phoneCirc ? (
           <>
-            <img class="portrait" src="/account/photo" alt="" />
-            <p class="muted">From your Google account</p>
+            <p class="label">Borrow or return</p>
+            <p class="phone-circ-actions">
+              <a class="btn primary" href="/account/scan?mode=borrow">Scan to borrow</a>
+              <a class="btn secondary" href="/account/scan?mode=return">Scan to return</a>
+            </p>
+            <p class="muted account-hint">Each opens your camera. No camera, or the barcode won't scan? You can type it there instead.</p>
           </>
         ) : null}
-        <form class="stack" method="post" action="/account">
-          {csrfField(props.csrf)}
-          <label class="field">Email
-            <input class="medium" value={props.contact.email} readonly />
-          </label>
-          <label class="field">Preferred name
-            <input class="medium" name="preferred_name" value={props.contact.preferred_name} />
-          </label>
-          <label class="field">Phone
-            <input class="short" type="tel" name="phone" value={props.contact.phone} />
-          </label>
-          <button class="btn primary" type="submit">Save</button>
-        </form>
-      </details>
 
-      <p class="label">Reminders</p>
-      <form class="stack" method="post" action="/account/push">
-        {csrfField(props.csrf)}
-        <label class="field">Endpoint
-          <input name="endpoint" placeholder="https://example.org.nz/push" />
-        </label>
-        <label class="field">Key
-          <input name="p256dh" />
-        </label>
-        <label class="field">Auth
-          <input name="auth" />
-        </label>
-        <button class="btn secondary" type="submit">Turn on reminders</button>
-      </form>
-      <form method="post" action="/auth/sign-out">
-        {csrfField(props.csrf)}
-        <button class="btn secondary" type="submit">Sign out</button>
-      </form>
+        <details class="fold">
+          <summary>Borrowing history</summary>
+          {props.history.length > 0 ? (
+            <ul class="account-list compact">
+              {props.history.map((loan) => (
+                <li>
+                  <div class="account-item">
+                    <AccountWork title={loan.title} author={loan.author} />
+                    <span class="account-status">Returned <time datetime={loan.returnedAt.slice(0, 10)}>{loan.returned}</time></span>
+                  </div>
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <p class="empty">No history yet.</p>
+          )}
+        </details>
+
+        <details class="fold">
+          <summary>Contact details</summary>
+          {props.photo ? (
+            <>
+              <img class="portrait" src="/account/photo" alt="" />
+              <p class="muted">From your Google account</p>
+            </>
+          ) : null}
+          <form class="stack" method="post" action="/account">
+            {csrfField(props.csrf)}
+            <label class="field">Email
+              <input class="medium" value={props.contact.email} readonly />
+            </label>
+            <label class="field">Preferred name
+              <input class="medium" name="preferred_name" value={props.contact.preferred_name} />
+            </label>
+            <label class="field">Phone
+              <input class="short" type="tel" name="phone" value={props.contact.phone} />
+            </label>
+            <button class="btn primary" type="submit">Save</button>
+          </form>
+        </details>
+
+        <form class="account-sign-out" method="post" action="/auth/sign-out">
+          {csrfField(props.csrf)}
+          <button class="btn secondary" type="submit" data-sign-out>Sign out</button>
+        </form>
+      </div>
       <script src="/pwa.js" />
     </Layout>
   );

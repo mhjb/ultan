@@ -1480,3 +1480,44 @@ dd { margin: 0; }
 div.email-preview { white-space: normal; }
 div.email-preview p { margin: 0 0 12px; }
 div.email-preview p:last-child { margin-bottom: 0; }
+
+/* ACCT-4 (UX-143 to UX-147): borrower account page. Each loan or hold is one row: title, author and
+   status on the left, its one action on the right; on a phone the action drops below. */
+.account-page { max-width: 44rem; }
+.account-meta { margin: 0 0 var(--space-s2); }
+.account-alert {
+  margin: var(--space-s4) 0 0;
+  padding: var(--space-s3) var(--space-s4);
+  border-left: 4px solid var(--color-status-critical);
+  background: var(--color-harbour-pohutukawa-tint);
+  font-weight: 600;
+}
+.account-list { list-style: none; padding: 0; margin: 0; border-bottom: 1px solid var(--concrete); }
+.account-list li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-s3) var(--space-s4);
+  padding: var(--space-s4) 0;
+  border-top: 1px solid var(--concrete);
+}
+.account-list form { margin: 0; flex: 0 0 auto; }
+.account-item { display: flex; flex-direction: column; gap: var(--space-s1); flex: 1 1 16rem; min-width: 0; }
+.account-title { font-size: 18px; line-height: 24px; overflow-wrap: anywhere; }
+.account-byline { color: var(--muted); }
+.account-status { font-weight: 600; }
+.account-list li.ready .account-status { color: var(--color-status-good); }
+.account-list li.overdue .account-status { color: var(--color-status-critical); }
+.account-list.compact li { padding: var(--space-s3) 0; }
+.account-list.compact .account-title { font-size: inherit; line-height: inherit; }
+.account-list.compact .account-status { font-weight: 400; color: var(--muted); }
+.account-page .phone-circ-actions { display: flex; flex-wrap: wrap; gap: var(--space-s2); }
+.account-hint { margin-top: var(--space-s2); }
+.account-page .fold { margin-top: var(--space-s6); }
+.account-page .fold + .fold { margin-top: var(--space-s3); }
+.account-sign-out { margin-top: var(--space-s6); }
+@media (max-width: 40rem) {
+  .account-list form, .account-list form .btn { width: 100%; }
+  .account-page .phone-circ-actions .btn { flex: 1 1 10rem; }
+}
