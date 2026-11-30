@@ -1,5 +1,6 @@
 import { fillSubject, fillTemplate, renderEmailBody } from "../domain/email-templates.ts";
 import { noticeForLoan, noticesAllowed } from "../domain/notices.ts";
+import { displayAuthor } from "../domain/text.ts";
 import type { Database } from "../db/database.ts";
 import { loadTemplate, setting } from "../db/queries.ts";
 
@@ -87,7 +88,7 @@ function digestMessage(
   group: { firstName: string; items: { title: string; author: string }[] },
 ): { subject: string; text: string; html: string } {
   const values = { "patron.first_name": group.firstName };
-  const items = group.items.map((item) => ({ "item.title": item.title, "item.author": item.author }));
+  const items = group.items.map((item) => ({ "item.title": item.title, "item.author": displayAuthor(item.author) }));
   const source = fillTemplate(template.body, values, items);
   return { subject: fillSubject(template.subject, values), ...renderEmailBody(source) };
 }

@@ -1,5 +1,6 @@
 import { fillSubject, fillTemplate, renderEmailBody, templateDefinition } from "./email-templates.ts";
 import { calendarDate, diffDays } from "./clock.ts";
+import { displayAuthor } from "./text.ts";
 
 export function noticeForLoan(
   dueAtIso: string,
@@ -44,7 +45,7 @@ export function holdReadyEmail(
   };
   const items = input.items.map((item) => ({
     "item.title": item.title,
-    "item.author": item.author ?? "",
+    "item.author": displayAuthor(item.author ?? ""),
     "item.pickup_branch": item.pickupBranch,
     "item.expires": item.expires ?? "",
     // Names used before holds were grouped per borrower (v0.10–0.11), kept so saved wording still works.

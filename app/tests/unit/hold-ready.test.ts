@@ -68,3 +68,14 @@ describe("NOTE-8 hold email from an edited template", () => {
     expect(message.text).toBe("Hi Ada, Example title is at North Branch.\nHi Ada, Second book is at North Branch.");
   });
 });
+
+describe("NOTE-8 hold email shows the author first name first", () => {
+  it("turns the catalogue heading round for {{item.author}}", () => {
+    const message = holdReadyEmail(
+      { firstName: "Ada", items: [{ title: "Example title", author: "Example, Ada B., 1950-", pickupBranch: "North" }], libraryName: "Example Library" },
+      { subject: "S", body: "<em>{{item.title}}</em> by {{item.author}} is at {{item.pickup_branch}}." },
+    );
+    expect(message.text).toBe("Example title by Ada B. Example is at North.");
+    expect(message.html).toContain("<em>Example title</em> by Ada B. Example");
+  });
+});
