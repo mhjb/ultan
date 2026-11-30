@@ -110,8 +110,110 @@ describe("UI review behaviours", () => {
     const app = createApp(db, { now: () => now });
     const html = await (await app.request("http://example.org.nz/records/1")).text();
     expect(html).toContain("record-layout");
-    expect(html).toContain('class="copies"');
-    expect(html.indexOf("<h1")).toBeLessThan(html.indexOf('class="copies"'));
+    expect(html).toContain("record-main");
+    expect(html).not.toContain("copies-table");
+    expect(html.indexOf("<h1")).toBeLessThan(html.indexOf("record-details"));
+  });
+
+  it("UX-134 hides the copies section for a single copy and UX-136 hides empty subjects", async () => {
+    const db = await database();
+    const recordId = await insertRecord(db, marcFromQuickForm({
+      title: "No subjects",
+      author: "Hart, David Bentley",
+      isbn: "9780801039386",
+      edition: "",
+      publisher: "Example Press",
+      pubYear: "2022",
+      extent: "",
+      series: "",
+      note: "",
+      summary: "",
+      subjects: [],
+      lcClass: "BT",
+      lcCutter: ".H34",
+      dewey: "",
+    }), { now: now.toISOString(), actor: "test", source: "staff edit" });
+    await insertItem(db, {
+      recordId,
+      homeBranch: "NORTH",
+      currentBranch: "NORTH",
+      barcode: "2026-0099",
+      callNumber: "BT .H34 2022",
+      itemType: "BOOK",
+      now: now.toISOString(),
+      actor: "test",
+    });
+    await db.run("insert into branches (code, name) values ('NORTH', 'North Branch')");
+    const app = createApp(db, { now: () => now });
+    const html = await (await app.request(`http://example.org.nz/records/${recordId}`)).text();
+    expect(html).not.toContain("copies-table");
+    expect(html).not.toContain(">Subjects<");
+    const byline = html.slice(html.indexOf("record-byline"), html.indexOf("record-availability"));
+    expect(byline).toContain("David Bentley Hart");
+    expect(byline).not.toContain("Hart, David Bentley");
+  });
+
+  it("UX-134 shows copies table when more than one copy", async () => {
+    const db = await database();
+    const recordId = await insertRecord(db, marcFromQuickForm({
+      title: "Several copies",
+      author: "Example, A",
+      isbn: "9780306406157",
+      edition: "",
+      publisher: "Example Press",
+      pubYear: "2017",
+      extent: "",
+      series: "",
+      note: "",
+      summary: "",
+      subjects: [],
+      lcClass: "BS",
+      lcCutter: ".E1",
+      dewey: "",
+    }), { now: now.toISOString(), actor: "test", source: "staff edit" });
+    for (const [index, branch] of [["NORTH", "2026-0101"], ["SOUTH", "2026-0102"], ["NORTH", "2026-0103"]].entries()) {
+      await insertItem(db, {
+        recordId,
+        homeBranch: branch[0]!,
+        currentBranch: branch[0]!,
+        barcode: branch[1]!,
+        callNumber: `BS .E1 2017 c.${index + 1}`,
+        itemType: "BOOK",
+        now: now.toISOString(),
+        actor: "test",
+      });
+    }
+    await db.run("insert into branches (code, name) values ('NORTH', 'North Branch'), ('SOUTH', 'South Branch')");
+    const app = createApp(db, { now: () => now });
+    const html = await (await app.request(`http://example.org.nz/records/${recordId}`)).text();
+    expect(html).toContain("copies-table");
+    expect(html).toContain("Available · North Branch and South Branch");
+    expect(html.match(/<tr>/g)?.length).toBeGreaterThanOrEqual(4);
+  });
+
+  it("UX-133 keeps record-main as a block column", async () => {
+    const db = await database();
+    await catalogue(db);
+    const app = createApp(db, { now: () => now });
+    const html = await (await app.request("http://example.org.nz/records/1")).text();
+    expect(html).toContain('<div class="record-cover">');
+    expect(html).toContain('<div class="record-main">');
+    expect(html).toContain("record-byline");
+  });
+
+  it("UX-139 staff edit link is last in record-main and UX-142 back link keeps the search", async () => {
+    const db = await database();
+    await catalogue(db);
+    const staff = await session(db, { token: "staff-record", email: "staff@example.org.nz", role: "admin" });
+    const app = createApp(db, { now: () => now });
+    const staffHtml = await (await app.request("http://example.org.nz/records/1", { headers: { cookie: staff.cookie } })).text();
+    expect(staffHtml).toContain('class="record-staff-edit"');
+    expect(staffHtml).not.toContain("Staff: edit this record");
+    const pubHtml = await (await app.request("http://example.org.nz/records/1?from=%2F%3Fq%3DExample")).text();
+    expect(pubHtml).toContain("Back to results");
+    expect(pubHtml).toContain('href="/?q=Example"');
+    const signedOut = await (await app.request("http://example.org.nz/records/1")).text();
+    expect(signedOut).not.toContain("Edit record");
   });
 
   it("UX-112 cover img fades in and removes on error", async () => {

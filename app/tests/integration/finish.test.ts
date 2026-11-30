@@ -73,6 +73,7 @@ describe("the rest of the catalogue", () => {
     expect(await advanced.text()).toContain("Advanced search");
     const ris = await app.request("http://example.org.nz/records/1/citation.ris");
     expect(await ris.text()).toContain("TY  - BOOK");
+    expect(ris.headers.get("content-disposition")).toContain('filename="example-title.ris"');
     const home = await app.request("http://example.org.nz/");
     expect(await home.text()).not.toContain("cloudflareinsights");
     await db.run("insert into settings (key, value) values ('analytics_token', 'exampletoken')");

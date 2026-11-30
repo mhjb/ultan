@@ -38,6 +38,8 @@ const tokens = JSON.parse(readFileSync(tokensPath, "utf8")) as TokenNode;
 const colors = new Map<string, string>();
 walk(tokens, [], colors);
 
+const spaceTokens = (tokens.space ?? {}) as Record<string, TokenNode>;
+
 const used = [
   "color-core-buttercup",
   "color-core-ink",
@@ -70,8 +72,9 @@ const lines = [
   "  --mono: \"IBM Plex Mono\", ui-monospace, monospace;",
   "  --control-touch: 44px;",
   "  --control-pointer: 36px;",
-  "  --space-app-page: 24px;",
-  "  --space-app-pane: 16px;",
+  ...Object.entries(spaceTokens)
+    .filter(([, node]) => typeof node.$value === "string" && node.$type === "dimension")
+    .map(([key, node]) => `  --space-${key}: ${node.$value as string};`),
   "}",
   "",
 ];

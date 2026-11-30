@@ -1,3 +1,5 @@
+import { displayTitle } from "./text.ts";
+
 export type CitationSource = {
   authors: string[];
   year: string;
@@ -55,6 +57,18 @@ export function ris(source: CitationSource): string {
 export function bibtex(source: CitationSource): string {
   const key = source.title.replace(/[^\p{L}\p{N}]+/gu, "").slice(0, 24) || "book";
   return `@book{${key}, title={${source.title}}, author={${source.authors.join(" and ")}}, year={${source.year}}, publisher={${source.publisher}}}`;
+}
+
+/** OPAC-6: safe attachment name from the book title so Downloads is easy to scan. */
+export function citationDownloadFilename(title: string, kind: "ris" | "bib"): string {
+  const slug = (displayTitle(title) || title || "citation")
+    .normalize("NFKD")
+    .replace(/\p{M}/gu, "")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 80) || "citation";
+  return `${slug}.${kind === "ris" ? "ris" : "bib"}`;
 }
 
 export function coins(source: CitationSource): string {

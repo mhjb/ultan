@@ -1,6 +1,15 @@
 import { apa7, chicago, coins, type CitationSource } from "../domain/citations.ts";
 import { formatDate } from "../domain/clock.ts";
 import type { StaffHoldsReportData } from "../domain/holds.ts";
+import type { BylineAuthorLink } from "../domain/record-opac.ts";
+import {
+  availabilitySummary,
+  formatImprint,
+  recordDetailHref,
+  recordPageTitle,
+  shouldShowCopiesTable,
+  sortIsbnsForDisplay,
+} from "../domain/record-opac.ts";
 import { displayTitle } from "../domain/text.ts";
 import type { HoldingView, SearchHit, Facet } from "../services/search.ts";
 import type { Child } from "hono/jsx";
@@ -32,10 +41,10 @@ function statusClass(holding: HoldingView): "good" | "warning" | "critical" {
   return "critical";
 }
 
-function statusLabel(holding: HoldingView): string {
+function copyStatusLabel(holding: HoldingView, timeZone: string, now: Date): string {
   if (holding.status === "not_for_loan") return "Reference — library use only";
-  if (holding.status === "on_loan" && holding.dueAt) return `On loan until ${holding.dueAt.slice(0, 10)}`;
-  if (holding.status === "on_hold") return "On hold";
+  if (holding.status === "on_loan" && holding.dueAt) return `On loan, due ${formatDate(holding.dueAt, timeZone, now)}`;
+  if (holding.status === "on_hold") return "On hold shelf";
   if (holding.status === "available") return holding.location ? `Available · ${holding.location}` : "Available";
   return holding.status.replaceAll("_", " ");
 }
@@ -160,6 +169,8 @@ export function HomePage(props: {
   selected?: { name: string; value: string; clearHref: string }[];
   state?: SearchState;
   total?: number;
+  /** UX-142: catalogue return path appended to record links while a search is active. */
+  searchReturnTo?: string;
   offset?: number;
   openingLine?: string;
   newTitles?: SearchHit[];
@@ -232,7 +243,7 @@ export function HomePage(props: {
         <li class="with-cover">
           <CoverSlot recordId={hit.id} callNumber={hit.callNumber} />
           <div>
-            <a class="title" href={`/records/${hit.id}`} title={displayTitle(hit.title) || undefined}>{displayTitle(hit.title) || "Untitled"}</a>
+            <a class="title" href={recordDetailHref(hit.id, props.searchReturnTo)} title={displayTitle(hit.title) || undefined}>{displayTitle(hit.title) || "Untitled"}</a>
             {hitAuthorLine(hit)}
             {hit.callNumber ? (
               <div class="call">
@@ -340,7 +351,7 @@ export function HomePage(props: {
             <li class="with-cover">
               <CoverSlot recordId={hit.id} callNumber={hit.callNumber} />
               <div>
-                <a class="title" href={`/records/${hit.id}`}>{displayTitle(hit.title) || "Untitled"}</a>
+                <a class="title" href={recordDetailHref(hit.id, props.searchReturnTo)}>{displayTitle(hit.title) || "Untitled"}</a>
                 {hitAuthorLine(hit)}
                 {hit.callNumber ? (
                   <div class="call">
@@ -456,6 +467,62 @@ export function BrowsePage(props: {
   );
 }
 
+function recordBylineAuthors(links: BylineAuthorLink[], suffix: string, roleSegments: { phrase: string; link: BylineAuthorLink }[]): Child[] {
+  const parts: Child[] = [];
+  links.forEach((link, index) => {
+    if (index > 0) parts.push(index === links.length - 1 && !suffix ? " and " : ", ");
+    parts.push(
+      <a rel="nofollow" href={`/?au=${encodeURIComponent(link.heading)}`}>{link.display}</a>,
+    );
+  });
+  if (suffix) parts.push(links.length ? <> and {suffix}</> : suffix);
+  for (const segment of roleSegments) {
+    parts.push(<> · {segment.phrase} </>);
+    parts.push(
+      <a rel="nofollow" href={`/?au=${encodeURIComponent(segment.link.heading)}`}>{segment.link.display}</a>,
+    );
+  }
+  return parts;
+}
+
+function RecordReserve(props: {
+  recordId: number;
+  holdings: HoldingView[];
+  csrf?: string;
+  signedIn?: boolean;
+  alreadyHolding?: boolean;
+  branches?: { code: string; label: string }[];
+  defaultPickup?: string;
+}) {
+  if (props.signedIn && props.alreadyHolding) {
+    return <p class="record-reserve muted">On hold for you · <a href="/account">See your holds</a></p>;
+  }
+  if (!(props.signedIn && props.csrf ? canReserve(props.holdings) : shouldShowReserve(props.holdings))) return null;
+  if (props.signedIn && props.csrf) {
+    return (
+      <form class="record-reserve-inline" method="post" action={`/records/${props.recordId}/holds`}>
+        {csrfField(props.csrf)}
+        <label class="field" for="pickup">
+          <span class="visually-hidden">Pickup branch</span>
+          <select class="medium" id="pickup" name="pickup" required aria-label="Pickup branch">
+            {(props.branches ?? []).map((branch) => (
+              <option value={branch.code} selected={branch.code === props.defaultPickup}>{branch.label}</option>
+            ))}
+          </select>
+        </label>
+        <button class="btn primary" type="submit">
+          {props.holdings.every((h) => h.status !== "available") ? "Join the queue" : "Reserve"}
+        </button>
+      </form>
+    );
+  }
+  return (
+    <p class="record-reserve">
+      <a class="btn primary" href={`/auth?next=${encodeURIComponent(`/records/${props.recordId}`)}`}>Sign in to reserve</a>
+    </p>
+  );
+}
+
 export function RecordPage(props: {
   head?: Child;
   record: {
@@ -470,6 +537,16 @@ export function RecordPage(props: {
     series: string;
     notes: string;
   };
+  titleProper: string;
+  subtitle: string;
+  bylineLinks: BylineAuthorLink[];
+  bylineSuffix: string;
+  bylineRoles: { phrase: string; link: BylineAuthorLink }[];
+  detailAuthors: BylineAuthorLink[];
+  pages: string;
+  language: string;
+  catalogueFrom?: string;
+  timeZone: string;
   holdings: HoldingView[];
   csrf?: string;
   staff?: boolean;
@@ -484,9 +561,20 @@ export function RecordPage(props: {
   alreadyHolding?: boolean;
 }) {
   const source = citationSource(props.record);
-  const subjects = JSON.parse(props.record.subjects) as string[];
-  const isbns = JSON.parse(props.record.isbns) as string[];
-  const available = props.holdings.find((h) => h.status === "available");
+  const subjects = (JSON.parse(props.record.subjects) as string[]).filter((value) => value.trim());
+  const isbns = sortIsbnsForDisplay(JSON.parse(props.record.isbns) as string[]);
+  const now = new Date();
+  const pageTitle = recordPageTitle(props.titleProper, props.record.title);
+  const h1 = displayTitle(props.titleProper || props.record.title) || "Untitled";
+  const subtitle = props.subtitle.trim() ? displayTitle(props.subtitle) : "";
+  const imprint = formatImprint(props.record.publisher, props.record.pub_year);
+  const summary = availabilitySummary(
+    props.holdings,
+    (code) => displayCode(code, props.branchLabels),
+    (iso) => formatDate(iso, props.timeZone, now),
+  );
+  const showCopies = shouldShowCopiesTable(props.holdings);
+  const showAuthorsInDetails = props.detailAuthors.length > 3;
   const head = (
     <>
       {props.head}
@@ -497,86 +585,158 @@ export function RecordPage(props: {
       <script src="/cite-copy.js" defer />
     </>
   );
-  const title = props.record.title || "Untitled";
   return (
-    <Layout title={title} head={head} staff={false} showStaff={props.staff} csrf={props.csrf} signedInName={props.signedInName} kicker="Catalogue">
+    <Layout title={pageTitle} head={head} staff={false} showStaff={props.staff} csrf={props.csrf} signedInName={props.signedInName} kicker="Catalogue">
       <article class="record-layout">
+        <div class="record-cover">
+          <CoverSlot recordId={props.record.id} callNumber={props.holdings[0]?.callNumber} large />
+        </div>
         <div class="record-main">
-          <h1 class="record-title">{displayTitle(title) || "Untitled"}</h1>
-          <p class="record-author">{props.record.author}</p>
-          <p class="availability-summary muted">
-            {available
-              ? `Available at ${displayCode(available.branch, props.branchLabels)}${available.callNumber ? ` · ${available.callNumber}` : ""}`
-              : props.holdings[0]
-                ? statusLabel(props.holdings[0])
-                : "No copies"}
-          </p>
+          {props.catalogueFrom ? (
+            <p class="record-back">
+              <a href={props.catalogueFrom}>← Back to results</a>
+            </p>
+          ) : null}
+          <header class="record-head">
+            <h1 class="record-title">{h1}</h1>
+            {subtitle ? <p class="record-subtitle muted">{subtitle}</p> : null}
+            {(props.bylineLinks.length > 0 || imprint) ? (
+              <p class="record-byline muted">
+                {props.bylineLinks.length > 0 ? recordBylineAuthors(props.bylineLinks, props.bylineSuffix, props.bylineRoles) : null}
+                {props.bylineLinks.length > 0 && imprint ? " · " : null}
+                {imprint ? <span class="record-imprint">{imprint}</span> : null}
+              </p>
+            ) : null}
+          </header>
           {props.holdMessage ? <p class="banner good">{props.holdMessage}</p> : null}
-          {props.signedIn && props.alreadyHolding ? (
-            <p class="record-reserve muted">On hold for you · <a href="/account">See your holds</a></p>
-          ) : (props.signedIn && props.csrf ? canReserve(props.holdings) : shouldShowReserve(props.holdings)) ? (
-            props.signedIn && props.csrf ? (
-              <form class="stack record-reserve" method="post" action={`/records/${props.record.id}/holds`}>
-                {csrfField(props.csrf)}
-                <label class="field" for="pickup">
-                  Pickup branch
-                  <select class="medium" id="pickup" name="pickup" required>
-                    {(props.branches ?? []).map((branch) => (
-                      <option value={branch.code} selected={branch.code === props.defaultPickup}>{branch.label}</option>
-                    ))}
-                  </select>
-                </label>
-                <button class="btn primary" type="submit">
-                  {props.holdings.every((h) => h.status !== "available") ? "Join the queue" : "Reserve"}
-                </button>
-              </form>
-            ) : (
-              <p class="record-reserve"><a class="btn primary" href={`/auth?next=${encodeURIComponent(`/records/${props.record.id}`)}`}>Sign in to reserve</a></p>
-            )
-          ) : null}
-          <div class="record-cover">
-            <CoverSlot recordId={props.record.id} callNumber={props.holdings[0]?.callNumber} large />
+          <div class="record-availability">
+            <p class={`status ${summary.statusKind} record-availability-text`}>{summary.text}</p>
+            <RecordReserve
+              recordId={props.record.id}
+              holdings={props.holdings}
+              csrf={props.csrf}
+              signedIn={props.signedIn}
+              alreadyHolding={props.alreadyHolding}
+              branches={props.branches}
+              defaultPickup={props.defaultPickup}
+            />
           </div>
-          {props.staff ? <p><a href={`/staff/records/${props.record.id}`}>Staff: edit this record</a></p> : null}
-          <dl class="muted record-details">
-            {props.record.publisher ? <><dt>Publisher</dt><dd>{props.record.publisher}</dd></> : null}
-            {props.record.edition ? <><dt>Edition</dt><dd>{props.record.edition}</dd></> : null}
-            {props.record.pub_year ? <><dt>Year</dt><dd>{props.record.pub_year}</dd></> : null}
-            {props.record.series ? <><dt>Series</dt><dd>{props.record.series}</dd></> : null}
-            {isbns.length > 0 ? <><dt>ISBN</dt><dd class="call">{isbns.join(", ")}</dd></> : null}
-            {props.record.notes ? <><dt>Notes</dt><dd>{props.record.notes}</dd></> : null}
-          </dl>
-          <p class="label copies-label">Copies</p>
-          <ul class="copies">
-            {props.holdings.map((holding) => (
-              <li>
-                <span class="call">{holding.callNumber}</span>
-                <span class="copy-branch">{displayCode(holding.branch, props.branchLabels)}</span>
-                <span class={`status ${statusClass(holding)}`}>{statusLabel(holding)}</span>
-              </li>
-            ))}
-          </ul>
-          {subjects.length > 0 ? (
-            <>
-              <p class="label">Subjects</p>
-              <ul class="squares">
-                {subjects.map((subject) => (
-                  <li>
-                    <a href={`/?su=${encodeURIComponent(subject)}`}>{subject}</a>
-                  </li>
-                ))}
-              </ul>
-            </>
+          {showCopies ? (
+            <section class="record-section record-copies">
+              <h2 class="label">Copies</h2>
+              <table class="copies-table">
+                <thead class="visually-hidden">
+                  <tr>
+                    <th scope="col">Call number</th>
+                    <th scope="col">Location</th>
+                    <th scope="col">Status</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {props.holdings.map((holding) => (
+                    <tr>
+                      <td class="call">{holding.callNumber}</td>
+                      <td>{displayCode(holding.branch, props.branchLabels)}</td>
+                      <td>
+                        <span class={`status ${statusClass(holding)}`}>{copyStatusLabel(holding, props.timeZone, now)}</span>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </section>
           ) : null}
-          <p class="label">Citation</p>
-          <div class="citation-row"><span class="muted">APA 7</span> <cite data-cite>{apa7(source)}</cite> <button type="button" class="btn link" data-copy-cite>Copy</button></div>
-          <div class="citation-row"><span class="muted">Chicago</span> <cite data-cite>{chicago(source)}</cite> <button type="button" class="btn link" data-copy-cite>Copy</button></div>
-          <span class="Z3988" title={coins(source)} />
-          <p>
-            <a href={`/records/${props.record.id}/citation.ris`}>Download for Zotero or EndNote (RIS)</a>
-            {" · "}
-            <a href={`/records/${props.record.id}/citation.bib`}>BibTeX</a>
-          </p>
+          {subjects.length > 0 ? (
+            <section class="record-section record-subjects">
+              <h2 class="label">Subjects</h2>
+              <p class="record-subject-chips">
+                {subjects.map((subject, index) => (
+                  <>
+                    {index > 0 ? <span class="middot" aria-hidden="true"> · </span> : null}
+                    <a class="chip-quiet" href={`/?su=${encodeURIComponent(subject)}`}>{subject}</a>
+                  </>
+                ))}
+              </p>
+            </section>
+          ) : null}
+          {(isbns.length > 0 ||
+            props.record.edition ||
+            props.record.series ||
+            props.pages ||
+            props.language ||
+            props.record.notes ||
+            showAuthorsInDetails) ? (
+            <section class="record-section record-details-section">
+              <h2 class="label">Details</h2>
+              <dl class="record-details">
+                {showAuthorsInDetails ? (
+                  <>
+                    <dt>Authors</dt>
+                    <dd>
+                      {props.detailAuthors.map((author, index) => (
+                        <>
+                          {index > 0 ? "; " : null}
+                          <a rel="nofollow" href={`/?au=${encodeURIComponent(author.heading)}`}>{author.display}</a>
+                        </>
+                      ))}
+                    </dd>
+                  </>
+                ) : null}
+                {isbns.length > 0 ? (
+                  <>
+                    <dt>ISBN</dt>
+                    <dd class="call">{isbns.join(", ")}</dd>
+                  </>
+                ) : null}
+                {props.record.edition ? (
+                  <>
+                    <dt>Edition</dt>
+                    <dd>{props.record.edition}</dd>
+                  </>
+                ) : null}
+                {props.pages ? (
+                  <>
+                    <dt>Pages</dt>
+                    <dd class="call">{props.pages}</dd>
+                  </>
+                ) : null}
+                {props.record.series ? (
+                  <>
+                    <dt>Series</dt>
+                    <dd>{props.record.series}</dd>
+                  </>
+                ) : null}
+                {props.language ? (
+                  <>
+                    <dt>Language</dt>
+                    <dd>{props.language}</dd>
+                  </>
+                ) : null}
+                {props.record.notes ? (
+                  <>
+                    <dt>Notes</dt>
+                    <dd>{props.record.notes}</dd>
+                  </>
+                ) : null}
+              </dl>
+            </section>
+          ) : null}
+          <section class="record-section record-citation">
+            <h2 class="label">Citation</h2>
+            <div class="citation-row"><span class="muted">APA 7</span> <cite data-cite>{apa7(source)}</cite> <button type="button" class="btn link" data-copy-cite>Copy</button></div>
+            <div class="citation-row"><span class="muted">Chicago</span> <cite data-cite>{chicago(source)}</cite> <button type="button" class="btn link" data-copy-cite>Copy</button></div>
+            <span class="Z3988" title={coins(source)} />
+            <p>
+              <a href={`/records/${props.record.id}/citation.ris`}>Download for Zotero or EndNote (RIS)</a>
+              {" · "}
+              <a href={`/records/${props.record.id}/citation.bib`}>BibTeX</a>
+            </p>
+          </section>
+          {props.staff ? (
+            <p class="record-staff-edit">
+              <a class="muted" href={`/staff/records/${props.record.id}`}>Edit record</a>
+            </p>
+          ) : null}
         </div>
       </article>
     </Layout>

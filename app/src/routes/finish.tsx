@@ -6,7 +6,7 @@ import { newToken, sha256 } from "../auth/tokens.ts";
 import type { Database } from "../db/database.ts";
 import { loadTemplate, revisionStatement, setting, updateRecord } from "../db/queries.ts";
 import { ALLOWED_TAGS_HINT, TEMPLATES, templateDefinition, templateProblems } from "../domain/email-templates.ts";
-import { bibtex, ris, type CitationSource } from "../domain/citations.ts";
+import { bibtex, citationDownloadFilename, ris, type CitationSource } from "../domain/citations.ts";
 import {
   KOHA_CONSUMERS,
   KOHA_PATRON_COLUMNS,
@@ -1270,7 +1270,11 @@ async function citationFile(c: { req: { param(name: string): string }; text: (bo
   };
   const body = kind === "ris" ? ris(source) : bibtex(source);
   const type = kind === "ris" ? "application/x-research-info-systems" : "application/x-bibtex";
-  return c.text(body, 200, { "content-type": `${type}; charset=utf-8` });
+  const filename = citationDownloadFilename(record.title, kind);
+  return c.text(body, 200, {
+    "content-type": `${type}; charset=utf-8`,
+    "content-disposition": `attachment; filename="${filename}"`,
+  });
 }
 
 async function changesPage(

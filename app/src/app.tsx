@@ -29,6 +29,14 @@ import { analyticsToken, build008, nearDuplicateGroups, nearHeadingMatches, staf
 import { imprintToDraftForm, queryFromExtraction, type ImprintDraftForm, type PhotoSlot } from "./domain/imprint.ts";
 import { duplicateWarning, extractRecord, linkExactHeadings, marcFromLines, marcFromQuickForm, marcRecordSchema, marcToLines, normaliseHeading, overlayMarc, type MarcRecord } from "./domain/marc.ts";
 import { googleNameFill, loanIdsToAnonymise, nextCardNumber, patronPhotoKey, registrationIsApproved } from "./domain/patrons.ts";
+import {
+  bylineAuthorLinks,
+  contributorsFromMarc,
+  marcContributorFallback,
+  recordDetailExtras,
+  safeRecordFrom,
+  titleFieldsFromMarc,
+} from "./domain/record-opac.ts";
 import { displayTitle } from "./domain/text.ts";
 import type { Database } from "./db/database.ts";
 import { identity, insertItem, insertRecord, loadTemplate, revisionStatement, setting, updateRecord } from "./db/queries.ts";
@@ -817,6 +825,7 @@ export function createApp(db: Database, options: AppOptions = {}) {
         name: row.name,
         count: bMap.get(row.letter) ?? 0,
       })),
+      searchReturnTo: filtering ? searchStateHref(state) : undefined,
       head: (
         <SocialHead
           title="Catalogue"
@@ -864,9 +873,28 @@ export function createApp(db: Database, options: AppOptions = {}) {
     const origin = new URL(c.req.url).origin;
     const hasCover = Boolean(options.bucket && (await options.bucket.get(coverRecordKey(page.record.id))));
     const reserve = c.get("patronId") != null ? await reserveContext(c, c.get("patronId")!, [page.record.id]) : undefined;
+    const library = await identity(db);
+    const marc = JSON.parse(page.record.marc) as MarcRecord;
+    const { titleProper, subtitle } = titleFieldsFromMarc(marc);
+    const contributors = contributorsFromMarc(marc);
+    const contributorList = contributors.length > 0 ? contributors : marcContributorFallback(page.record.author);
+    const byline = bylineAuthorLinks(contributorList);
+    const extras = recordDetailExtras(marc);
+    const catalogueFrom = safeRecordFrom(c.req.query("from"));
+    const pageTitle = displayTitle(titleProper || page.record.title) || page.record.title;
     return c.html(
       <RecordPage
         record={page.record}
+        titleProper={titleProper}
+        subtitle={subtitle}
+        bylineLinks={byline.links}
+        bylineSuffix={byline.suffix}
+        bylineRoles={byline.roleSegments}
+        detailAuthors={byline.detailAuthors}
+        pages={extras.pages}
+        language={extras.language}
+        catalogueFrom={catalogueFrom}
+        timeZone={library.zone}
         holdings={page.holdings}
         csrf={c.get("csrf")}
         staff={c.get("staffRole") != null}
@@ -880,7 +908,7 @@ export function createApp(db: Database, options: AppOptions = {}) {
         holdMessage={takeFlash(c)}
         head={
           <SocialHead
-            title={page.record.title}
+            title={pageTitle}
             description={recordDescription(page.record)}
             url={absoluteUrl(origin, `/records/${page.record.id}`)}
             type="book"

@@ -21,6 +21,15 @@
   --mono: "IBM Plex Mono", ui-monospace, monospace;
   --control-touch: 44px;
   --control-pointer: 36px;
+  --space-s0: 0px;
+  --space-s1: 4px;
+  --space-s2: 8px;
+  --space-s3: 12px;
+  --space-s4: 16px;
+  --space-s5: 24px;
+  --space-s6: 32px;
+  --space-s7: 48px;
+  --space-s8: 56px;
   --space-app-page: 24px;
   --space-app-pane: 16px;
 }

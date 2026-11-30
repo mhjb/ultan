@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { canPlaceHold, holdsToCsv, organizeStaffHolds, type StaffHoldItem } from "../../src/domain/holds.ts";
 import { lcShapeWarning, lcSortKey, spineLines } from "../../src/domain/call-number.ts";
-import { apa7 } from "../../src/domain/citations.ts";
+import { apa7, citationDownloadFilename } from "../../src/domain/citations.ts";
 import { calendarDate, dueInstant, shouldRunDailyJob } from "../../src/domain/clock.ts";
 import { decideCheckout, decideRenewal, itemStatus, type CheckoutInput } from "../../src/domain/circulation.ts";
 import { loanIdsToAnonymise, registrationIsApproved } from "../../src/domain/patrons.ts";
@@ -170,6 +170,11 @@ describe("notices, labels, brand", () => {
 
   it("OPAC-6 builds an APA citation", () => {
     expect(apa7({ authors: ["Example, A."], year: "2017", title: "Example title", edition: "", publisher: "Example Press" })).toContain("Example Press");
+  });
+
+  it("OPAC-6 names citation downloads from the book title", () => {
+    expect(citationDownloadFilename("Tradition and apocalypse", "ris")).toBe("tradition-and-apocalypse.ris");
+    expect(citationDownloadFilename("Tradition and apocalypse", "bib")).toBe("tradition-and-apocalypse.bib");
   });
 
   it("COPY-2 keeps a local note when a record is overlaid and CAT-5 continues the yearly barcode", () => {
