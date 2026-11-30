@@ -268,7 +268,7 @@ export function HomePage(props: {
     .map((group) => ({ ...group, items: group.items.slice(0, 8) }))
     .filter((group) => group.items.length > 1);
   const resultsBlock = (
-    <div class="results-layout" id="catalogue-live">
+    <div class={facetGroups.length > 0 ? "results-layout" : "results-layout no-facets"} id="catalogue-live">
       {facetGroups.length > 0 ? (
         <>
           <aside class="facets" id="facets" hidden={false}>

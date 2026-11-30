@@ -1308,6 +1308,7 @@ dd { margin: 0; }
 
 @media (min-width: 40.01rem) {
   .results-layout { grid-template-columns: 16rem minmax(0, 52rem); align-items: start; }
+  .results-layout.no-facets { grid-template-columns: minmax(0, 52rem); }
   .home-layout {
     display: grid;
     grid-template-columns: 16rem minmax(0, 52rem);

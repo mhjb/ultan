@@ -171,7 +171,7 @@ describe("UI review behaviours", () => {
     expect(script).toContain("90000");
   });
 
-  it("UX-10 hides the facet wall on empty home and UX-11 labels branches", async () => {
+  it("UX-10 hides the facet wall on empty home and when a search has no facets, and UX-11 labels branches", async () => {
     const db = await database();
     await catalogue(db);
     const app = createApp(db, { now: () => now });
@@ -183,6 +183,28 @@ describe("UI review behaviours", () => {
     const search = await (await app.request("http://example.org.nz/?q=example")).text();
     expect(search).toContain("North Branch");
     expect(search).toMatch(/of 1 for|1–1 of 1/);
+    expect(search).toContain('class="results-layout"');
+    expect(search).not.toContain("no-facets");
+    await insertRecord(db, marcFromQuickForm({
+      title: "Solitary pamphlet",
+      author: "B. Example",
+      isbn: "",
+      edition: "",
+      publisher: "Example Press",
+      pubYear: "2019",
+      extent: "",
+      series: "",
+      note: "",
+      summary: "",
+      subjects: ["Hymns"],
+      lcClass: "BV350",
+      lcCutter: ".E93",
+      dewey: "",
+    }), { now: now.toISOString(), actor: "test", source: "staff edit" });
+    const single = await (await app.request("http://example.org.nz/?q=solitary")).text();
+    expect(single).toContain("Solitary pamphlet");
+    expect(single).not.toContain("facet-groups");
+    expect(single).toContain('class="results-layout no-facets"');
   });
 
   it("UX-13 subjects are separate links and UX-34 confirm anonymise", async () => {
