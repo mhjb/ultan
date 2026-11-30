@@ -21,11 +21,14 @@ export function canPlaceHold(input: {
   copies: { notForLoan: number; itemTypeNotForLoan: boolean; withdrawn: boolean; lost: boolean }[];
   existingHoldCount: number;
   holdsAllowed: number | null;
+  /** ACCT-5: the borrower already has a queued or waiting hold on this record. */
+  alreadyHolding?: boolean;
 }): { ok: true } | { ok: false; message: string } {
   const borrowable = input.copies.some(
     (copy) => !copy.withdrawn && !copy.lost && copy.notForLoan === 0 && !copy.itemTypeNotForLoan,
   );
   if (!borrowable) return { ok: false, message: "Every copy is for library use only." };
+  if (input.alreadyHolding) return { ok: false, message: "This borrower already has a hold on this book." };
   if (input.holdsAllowed != null && input.existingHoldCount >= input.holdsAllowed) {
     return { ok: false, message: "This borrower is at the hold limit." };
   }

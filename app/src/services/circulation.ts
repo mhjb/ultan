@@ -376,10 +376,15 @@ export async function placeHold(
     "select count(*) as n from holds where patron_id = ? and status in ('queued', 'waiting')",
     [input.patronId],
   );
+  const mine = await db.get<{ n: number }>(
+    "select count(*) as n from holds where patron_id = ? and record_id = ? and status in ('queued', 'waiting')",
+    [input.patronId, input.recordId],
+  );
   const allowed = canPlaceHold({
     copies: enriched,
     existingHoldCount: existing?.n ?? 0,
     holdsAllowed: rule?.holdsAllowed ?? null,
+    alreadyHolding: (mine?.n ?? 0) > 0,
   });
   if (!allowed.ok) return allowed;
   const inserted = await db.run(

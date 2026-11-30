@@ -415,6 +415,35 @@ export function createApp(db: Database, options: AppOptions = {}) {
     return branches[0]?.code ?? "";
   }
 
+  /**
+   * ACCT-5: what a signed-in borrower needs to reserve from a results list or record page:
+   * the pickup branch to offer first (their last pickup branch, else the main branch) and
+   * which of these records they already have a queued or waiting hold on.
+   */
+  async function reserveContext(
+    c: Context<{ Variables: Vars }>,
+    patronId: number,
+    recordIds: number[],
+  ): Promise<{ pickup: string; held: Set<number> }> {
+    const branches = await branchOptions(db);
+    const valid = new Set(branches.map((b) => b.code));
+    const last = await db.get<{ pickup_branch: string }>(
+      "select pickup_branch from holds where patron_id = ? order by placed_at desc, id desc limit 1",
+      [patronId],
+    );
+    const pickup = last?.pickup_branch && valid.has(last.pickup_branch) ? last.pickup_branch : await resolveDefaultBranch(c, branches);
+    const held = new Set<number>();
+    if (recordIds.length > 0) {
+      const rows = await db.all<{ record_id: number }>(
+        `select distinct record_id from holds where patron_id = ? and status in ('queued', 'waiting')
+         and record_id in (${recordIds.map(() => "?").join(", ")})`,
+        [patronId, ...recordIds],
+      );
+      for (const row of rows) held.add(row.record_id);
+    }
+    return { pickup, held };
+  }
+
   async function visionStatusSummary() {
     const config = await loadVisionConfig(db, { gatewayUrl: options.aiGatewayUrl });
     const spend = await monthlyVisionSpend(db, now());
@@ -753,6 +782,10 @@ export function createApp(db: Database, options: AppOptions = {}) {
       : (await searchRecords(db, "", { sort: "newest", limit: 8, offset: 0 })).hits;
     const returned = filtering ? [] : await recentlyReturned(db, 8);
     const origin = new URL(c.req.url).origin;
+    const here = new URL(c.req.url);
+    const reserve = c.get("patronId") != null
+      ? { ...(await reserveContext(c, c.get("patronId")!, result.hits.map((hit) => hit.id))), returnTo: here.pathname + here.search }
+      : undefined;
     const homeProps = {
       query,
       searching: filtering,
@@ -765,6 +798,8 @@ export function createApp(db: Database, options: AppOptions = {}) {
       staff: c.get("staffRole") != null,
       csrf: c.get("csrf"),
       signedInName: patron?.preferred_name || patron?.first_name || undefined,
+      reserve,
+      flash: isHtmx(c) ? undefined : takeFlash(c),
       branchLabels: labels.branches,
       collectionLabels: labels.collections,
       itemTypeLabels: labels.itemTypes,
@@ -828,6 +863,7 @@ export function createApp(db: Database, options: AppOptions = {}) {
       : null;
     const origin = new URL(c.req.url).origin;
     const hasCover = Boolean(options.bucket && (await options.bucket.get(coverRecordKey(page.record.id))));
+    const reserve = c.get("patronId") != null ? await reserveContext(c, c.get("patronId")!, [page.record.id]) : undefined;
     return c.html(
       <RecordPage
         record={page.record}
@@ -839,6 +875,9 @@ export function createApp(db: Database, options: AppOptions = {}) {
         branchLabels={labels.branches}
         collectionLabels={labels.collections}
         branches={branches}
+        defaultPickup={reserve?.pickup}
+        alreadyHolding={reserve?.held.has(page.record.id) ?? false}
+        holdMessage={takeFlash(c)}
         head={
           <SocialHead
             title={page.record.title}
@@ -883,7 +922,11 @@ export function createApp(db: Database, options: AppOptions = {}) {
       now: now(),
     });
     if (!result.ok) return c.html(<MessagePage title="Hold" message={result.message} />, 400);
-    return flashRedirect(c, `/records/${c.req.param("id")}`, `Reserved · you are ${result.position} in the queue.`);
+    // ACCT-5: a hold placed from search results returns to the same results.
+    const next = z.string().max(2000).optional().parse(c.get("form").next) ?? "";
+    const back = next.startsWith("/") && !next.startsWith("//") && !next.startsWith("/\\") ? next : `/records/${c.req.param("id")}`;
+    const branchName = (await branchOptions(db)).find((b) => b.code === pickup)?.label ?? pickup;
+    return flashRedirect(c, back, `Reserved for pickup at ${branchName} · you are ${result.position} in the queue.`);
   });
 
   /**
