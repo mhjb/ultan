@@ -374,6 +374,11 @@ button:active, .button:active, .btn:active, .btn.primary:active {
 }
 .hits li.with-photo, .hits li.with-cover { grid-template-columns: auto 1fr auto; align-items: center; }
 .hits .title { font-weight: 600; font-style: normal; }
+/* ACCT-5: Reserve beside a result for a signed-in borrower; under the text on phones. */
+.hit-reserve { margin: 0; }
+@media (max-width: 40rem) {
+  .hits li.with-cover .hit-reserve { grid-column: 2; justify-self: start; }
+}
 
 .call, .count { font-family: var(--mono); font-size: 13px; line-height: 20px; font-variant-numeric: tabular-nums; color: var(--muted); }
 

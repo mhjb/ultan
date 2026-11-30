@@ -111,6 +111,21 @@ function groupFacets(facets: Facet[]) {
     .filter(Boolean) as { name: string; label: string; items: Facet[] }[];
 }
 
+/** ACCT-5: Reserve beside a search result, for a signed-in borrower; nothing when signed out. */
+function HitReserve(props: { hit: SearchHit; reserve?: { pickup: string; held: Set<number>; returnTo: string }; csrf?: string }) {
+  const { hit, reserve, csrf } = props;
+  if (!reserve || !csrf || !hit.holdable) return null;
+  if (reserve.held.has(hit.id)) return <span class="hit-reserve muted">On hold for you</span>;
+  return (
+    <form class="hit-reserve" method="post" action={`/records/${hit.id}/holds`}>
+      {csrfField(csrf)}
+      <input type="hidden" name="pickup" value={reserve.pickup} />
+      <input type="hidden" name="next" value={reserve.returnTo} />
+      <button class="btn secondary" type="submit" aria-label={`Reserve ${displayTitle(hit.title) || "this book"}`}>Reserve</button>
+    </form>
+  );
+}
+
 export type SearchState = {
   q: string;
   sort?: string;
@@ -152,6 +167,9 @@ export function HomePage(props: {
   returnedTitles?: SearchHit[];
   head?: Child;
   liveFragment?: boolean;
+  flash?: string;
+  /** ACCT-5: set when a borrower is signed in, so each result can offer Reserve. */
+  reserve?: { pickup: string; held: Set<number>; returnTo: string };
 }) {
   const searching = props.searching ?? Boolean(props.query);
   const groups = searching ? groupFacets(props.facets) : [];
@@ -338,6 +356,7 @@ export function HomePage(props: {
                   </div>
                 ) : null}
               </div>
+              <HitReserve hit={hit} reserve={props.reserve} csrf={props.csrf} />
             </li>
           ))}
         </ul>
@@ -370,6 +389,7 @@ export function HomePage(props: {
       head={props.head}
       htmx
       noindex={searching}
+      flash={props.flash}
     >
       <form class="search" action="/" method="get" role="search">
         <label class="visually-hidden" for="q">Search the library</label>
@@ -460,6 +480,8 @@ export function RecordPage(props: {
   holdMessage?: string;
   branches?: { code: string; label: string }[];
   defaultPickup?: string;
+  /** ACCT-5: the signed-in borrower already has a queued or waiting hold on this record. */
+  alreadyHolding?: boolean;
 }) {
   const source = citationSource(props.record);
   const subjects = JSON.parse(props.record.subjects) as string[];
@@ -490,7 +512,9 @@ export function RecordPage(props: {
                 : "No copies"}
           </p>
           {props.holdMessage ? <p class="banner good">{props.holdMessage}</p> : null}
-          {shouldShowReserve(props.holdings, props.defaultPickup) ? (
+          {props.signedIn && props.alreadyHolding ? (
+            <p class="record-reserve muted">On hold for you · <a href="/account">See your holds</a></p>
+          ) : (props.signedIn && props.csrf ? canReserve(props.holdings) : shouldShowReserve(props.holdings)) ? (
             props.signedIn && props.csrf ? (
               <form class="stack record-reserve" method="post" action={`/records/${props.record.id}/holds`}>
                 {csrfField(props.csrf)}
@@ -503,11 +527,7 @@ export function RecordPage(props: {
                   </select>
                 </label>
                 <button class="btn primary" type="submit">
-                  {props.holdings.every((h) => h.status !== "available")
-                    ? "Join the queue"
-                    : props.defaultPickup
-                      ? `Reserve: collect at ${displayCode(props.defaultPickup, props.branchLabels)}`
-                      : "Reserve"}
+                  {props.holdings.every((h) => h.status !== "available") ? "Join the queue" : "Reserve"}
                 </button>
               </form>
             ) : (
@@ -563,6 +583,12 @@ export function RecordPage(props: {
   );
 }
 
+/** ACCT-5: a signed-in borrower can reserve any record with a lendable copy, even one on the shelf. */
+function canReserve(holdings: HoldingView[]): boolean {
+  return holdings.some((h) => h.status === "on_loan" || h.status === "on_hold" || h.status === "available");
+}
+
+/** UX-80: signed out, "Sign in to reserve" only shows when no copy is on the shelf. */
 function shouldShowReserve(holdings: HoldingView[], pickup?: string): boolean {
   if (holdings.length === 0) return false;
   if (holdings.every((h) => h.status === "not_for_loan")) return false;

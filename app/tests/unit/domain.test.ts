@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { holdsToCsv, organizeStaffHolds, type StaffHoldItem } from "../../src/domain/holds.ts";
+import { canPlaceHold, holdsToCsv, organizeStaffHolds, type StaffHoldItem } from "../../src/domain/holds.ts";
 import { lcShapeWarning, lcSortKey, spineLines } from "../../src/domain/call-number.ts";
 import { apa7 } from "../../src/domain/citations.ts";
 import { calendarDate, dueInstant, shouldRunDailyJob } from "../../src/domain/clock.ts";
@@ -239,6 +239,15 @@ describe("notices, labels, brand", () => {
     expect(libraryName()).toBe("Library");
     withLibraryIdentity("Example Library", "Example", () => {
       expect(libraryName()).toBe("Example Library");
+    });
+  });
+
+  it("ACCT-5 refuses a second hold by the same borrower on the same record", () => {
+    const copies = [{ notForLoan: 0, itemTypeNotForLoan: false, withdrawn: false, lost: false }];
+    expect(canPlaceHold({ copies, existingHoldCount: 1, holdsAllowed: 5 })).toEqual({ ok: true });
+    expect(canPlaceHold({ copies, existingHoldCount: 1, holdsAllowed: 5, alreadyHolding: true })).toEqual({
+      ok: false,
+      message: "This borrower already has a hold on this book.",
     });
   });
 
