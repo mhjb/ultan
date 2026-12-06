@@ -180,7 +180,7 @@ describe("notices, labels, brand", () => {
       branchCode: "NORTH",
       title: "Example",
     });
-    const lines = resolved.elements.filter((element) => element.type === "text" && element.bold);
+    const lines = resolved.elements.filter((element) => element.type === "text" && element.text !== "Example Library");
     [11.5, 7.9, 4.3].forEach((x, index) => expect(lines[index]?.xMm).toBeCloseTo(x));
     expect(lines).toHaveLength(3);
     expect(new Set(lines.map((element) => element.yMm)).size).toBe(1);
@@ -213,7 +213,7 @@ describe("notices, labels, brand", () => {
     const six = Array.from({ length: 6 }, () => spineTemplate());
     expect(labelRows(six, 0).map((row) => row.length)).toEqual([4, 2]);
     expect(labelRows(six.slice(0, 2), 3).map((row) => row.length)).toEqual([4, 1]);
-    expect(rowWidthMm(spineTemplate())).toBe(86);
+    expect(rowWidthMm(spineTemplate())).toBe(89);
     expect(toLabelHtml(ownershipTemplate(), () => "<svg></svg>")).toContain("<svg></svg>");
   });
 

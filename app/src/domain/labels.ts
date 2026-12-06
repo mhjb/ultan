@@ -46,6 +46,9 @@ export type LabelData = {
 
 const DOTS_PER_MM = 8;
 
+/** LBL-9: the gap between labels across the roll, measured on the PC42t stock (20 mm labels on a 23 mm pitch). */
+export const ROLL_GAP_MM = 3;
+
 export function mmToDots(mm: number): number {
   return Math.round(mm * DOTS_PER_MM);
 }
@@ -180,11 +183,11 @@ export function spineTemplate(): LabelTemplate {
     name: "spine",
     widthMm: 20,
     heightMm: 40,
-    gapMm: 2,
+    gapMm: ROLL_GAP_MM,
     columns: 4,
     elements: [
-      { type: "text", xMm: 15.5, yMm: 2, text: "{{library.name}}", fontPt: 8, rotate: 90 },
-      { type: "text", xMm: 11.5, yMm: 2, text: "{{callnumber.lines}}", fontPt: 9, bold: true, rotate: 90 },
+      { type: "text", xMm: 15.5, yMm: 2, text: "{{library.name}}", fontPt: 9, rotate: 90 },
+      { type: "text", xMm: 11.5, yMm: 2, text: "{{callnumber.lines}}", fontPt: 9, rotate: 90 },
     ],
   };
 }
@@ -194,13 +197,13 @@ export function ownershipTemplate(): LabelTemplate {
     name: "ownership",
     widthMm: 20,
     heightMm: 40,
-    gapMm: 2,
+    gapMm: ROLL_GAP_MM,
     columns: 4,
     elements: [
-      { type: "text", xMm: 1, yMm: 1.5, text: "{{library.name}}", fontPt: 8, bold: true, wMm: 18, align: "center" },
-      { type: "text", xMm: 1, yMm: 7.5, text: "{{library.address}}", fontPt: 5, wMm: 18, align: "center" },
-      { type: "barcode", xMm: 3.5, yMm: 14, symbology: "qrcode", data: "{{barcode}}", heightMm: 13, humanReadable: false },
-      { type: "text", xMm: 1, yMm: 32, text: "{{barcode}}", fontPt: 8, bold: true, wMm: 18, align: "center" },
+      { type: "text", xMm: 1, yMm: 1.5, text: "{{library.name}}", fontPt: 9, wMm: 18, align: "center" },
+      { type: "text", xMm: 1, yMm: 9.5, text: "{{library.address}}", fontPt: 6, wMm: 18, align: "center" },
+      { type: "barcode", xMm: 4, yMm: 15, symbology: "qrcode", data: "{{barcode}}", heightMm: 12, humanReadable: false },
+      { type: "text", xMm: 1, yMm: 33, text: "{{barcode}}", fontPt: 8, bold: true, wMm: 18, align: "center" },
     ],
   };
 }
@@ -211,7 +214,7 @@ export function labelRow(labels: LabelTemplate[], startColumn: number): LabelTem
   const blanks = Math.max(0, Math.min(columns - 1, startColumn));
   const blank = labels[0]
     ? { ...labels[0], elements: [] }
-    : { name: "blank", widthMm: 20, heightMm: 40, gapMm: 2, columns: 4, elements: [] };
+    : { name: "blank", widthMm: 20, heightMm: 40, gapMm: ROLL_GAP_MM, columns: 4, elements: [] };
   return [...Array.from({ length: blanks }, () => blank), ...labels];
 }
 

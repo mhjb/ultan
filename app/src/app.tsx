@@ -3786,7 +3786,8 @@ export function createApp(db: Database, options: AppOptions = {}) {
   /** LBL-1, LBL-2: the data a copy's labels print, for each barcode found (case-insensitive, CIRC-11), in the order given. */
   async function labelDataFor(barcodes: string[]): Promise<{ found: LabelData[]; missing: string[]; noCallNumber: string[] }> {
     const library = await identity(db);
-    const address = (await setting(db, "library_address")) ?? "";
+    // LBL-2: labels use the short label_address, falling back to the full postal address.
+    const address = ((await setting(db, "label_address")) ?? "").trim() || ((await setting(db, "library_address")) ?? "");
     const found: LabelData[] = [];
     const missing: string[] = [];
     const noCallNumber: string[] = [];
@@ -3847,19 +3848,19 @@ export function createApp(db: Database, options: AppOptions = {}) {
         <h1>Labels</h1>
         <form method="get" action="/staff/labels">
           <div class="labels-layout">
-            <div class="labels-pick stack">
+            <div class="labels-pick">
               <p class="label">Recently added copies</p>
               {recent.length === 0 ? <p class="empty">No copies yet.</p> : (
                 <table class="copies-table label-pick">
                   <thead>
-                    <tr><th></th><th>Barcode</th><th>Call number</th><th>Title</th><th>Added</th></tr>
+                    <tr><th></th><th>Barcode</th><th class="nowrap">Call number</th><th>Title</th><th>Added</th></tr>
                   </thead>
                   <tbody>
                     {recent.map((row) => (
                       <tr>
                         <td><input type="checkbox" name="barcode" value={row.barcode} id={`pick-${row.barcode}`} checked={chosen.has(row.barcode.toLowerCase())} aria-label={`Print labels for ${row.barcode}`} /></td>
                         <td class="call nowrap"><label for={`pick-${row.barcode}`}>{row.barcode}</label></td>
-                        <td class="call">{row.call_number}</td>
+                        <td class="call nowrap">{row.call_number}</td>
                         <td><a href={`/staff/records/${row.record_id}`}><i>{row.title}</i></a></td>
                         <td class="nowrap">{row.date_acquired ?? ""}</td>
                       </tr>
@@ -3868,7 +3869,7 @@ export function createApp(db: Database, options: AppOptions = {}) {
                 </table>
               )}
             </div>
-            <aside class="labels-panel stack">
+            <aside class="labels-panel">
               <label class="field">Other barcodes
                 <input class="medium" name="barcode" value={query.barcodes.filter((barcode) => !recent.some((row) => row.barcode.toLowerCase() === barcode.toLowerCase())).join(" ")} />
                 <span class="field-hint">Separate several with spaces</span>
@@ -3889,7 +3890,7 @@ export function createApp(db: Database, options: AppOptions = {}) {
               {missing.length ? <p class="banner">Not in the catalogue: {missing.join(", ")}</p> : null}
               {noCallNumber.length && query.kind !== "ownership" ? <p class="banner">No call number yet, so the spine label will be blank apart from the library name: {noCallNumber.join(", ")}</p> : null}
               {sheet ? (
-                <>
+                <section class="labels-preview">
                   <p class="label">Preview</p>
                   <style>{`@page { size: ${pageWidth}mm ${first.heightMm}mm; margin: 0; }`}</style>
                   <div class="label-sheet" dangerouslySetInnerHTML={{ __html: sheet }} />
@@ -3898,7 +3899,7 @@ export function createApp(db: Database, options: AppOptions = {}) {
                   </div>
                   <p class="field-hint">Print to the label printer with margins set to none and scale at 100%. Each row of the roll is one page, {pageWidth} × {first.heightMm} mm.</p>
                   <script src="/labels.js" defer />
-                </>
+                </section>
               ) : null}
             </aside>
           </div>

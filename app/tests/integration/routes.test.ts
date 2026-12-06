@@ -668,6 +668,22 @@ describe("node entry", () => {
     expect(tables?.n).toBe(1);
   });
 
+  it("LBL-2 prints the short label address, falling back to the library address", async () => {
+    const db = await database();
+    await catalogue(db);
+    const staff = await session(db, { token: "staff-token", email: "staff@example.org.nz", role: "admin" });
+    const app = createApp(db, { now: () => now });
+    await db.run("insert into settings (key, value) values ('library_address', '8 Example Parade, Exampleton, Example City 6012') on conflict(key) do update set value = excluded.value");
+    const page = async () => (await app.request("http://example.org.nz/staff/labels?barcode=2026-0001&kind=ownership", { headers: { cookie: staff.cookie } })).text();
+    expect(await page()).toContain("Example City 6012");
+    await db.run("insert into settings (key, value) values ('label_address', '8 Example Pde, Example City') on conflict(key) do update set value = excluded.value");
+    const short = await page();
+    expect(short).toContain("8 Example Pde\nExample City");
+    expect(short).not.toContain("Example City 6012");
+    const settings = await (await app.request("http://example.org.nz/staff/settings", { headers: { cookie: staff.cookie } })).text();
+    expect(settings).toContain('name="label_address"');
+  });
+
   it("LBL-12 links a new copy to its labels, lists recent copies, and prints spines or barcodes alone", async () => {
     const db = await database();
     await catalogue(db);
@@ -693,7 +709,7 @@ describe("node entry", () => {
     expect(both.match(/class="label-row"/g)).toHaveLength(1);
     expect(both.match(/<article class="print-label"/g)).toHaveLength(4);
     expect(both).toMatch(/class="el barcode"[^>]*><svg/);
-    expect(both).toContain("@page { size: 86mm 40mm; margin: 0; }");
+    expect(both).toContain("@page { size: 89mm 40mm; margin: 0; }");
     expect(both).toContain("data-print-labels");
     expect(both).not.toContain("Download .zpl");
     const spines = await (await app.request("http://example.org.nz/staff/labels?barcode=2026-0001&barcode=2026-0002&kind=spine&start=4", { headers: { cookie: staff.cookie } })).text();
