@@ -1123,6 +1123,8 @@ dd { margin: 0; }
   input.short, select.short,
   input.medium, select.medium { max-width: none; }
   .staff-shell { grid-template-columns: 1fr; padding-bottom: calc(64px + env(safe-area-inset-bottom, 0px)); }
+  .labels-layout { grid-template-columns: 1fr; }
+  .labels-panel { position: static; }
   .staff-shell .pane {
     display: none;
     position: fixed;
@@ -1543,11 +1545,15 @@ div.email-preview p:last-child { margin-bottom: 0; }
 .label-pick td { vertical-align: top; }
 .label-pick input[type="checkbox"] { margin: 0.2em 0 0; }
 .label-pick .nowrap { white-space: nowrap; }
+/* The print options and preview sit in a right-hand column; it is wide enough for the 86 mm sheet. */
+.labels-layout { display: grid; grid-template-columns: minmax(0, 1fr) minmax(22rem, auto); gap: var(--space-s6); align-items: start; }
+.labels-panel { position: sticky; top: var(--space-s4); }
+.labels-panel .label-sheet { overflow-x: auto; }
 
 @media print {
   /* Only the sheet prints: every other box is removed so it takes no pages. */
   body *:not(:has(.label-sheet)):not(.label-sheet):not(.label-sheet *) { display: none !important; }
-  body, body *:has(.label-sheet) { display: block !important; margin: 0 !important; padding: 0 !important; border: 0 !important; min-height: 0 !important; }
+  body, body *:has(.label-sheet) { display: block !important; margin: 0 !important; padding: 0 !important; border: 0 !important; min-height: 0 !important; position: static !important; }
   .label-sheet { gap: 0; margin: 0; }
   .label-row { break-after: page; page-break-after: always; }
   .label-row:last-child { break-after: auto; page-break-after: auto; }

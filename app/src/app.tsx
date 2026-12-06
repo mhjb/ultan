@@ -3843,58 +3843,64 @@ export function createApp(db: Database, options: AppOptions = {}) {
     return c.html(
       <Layout title="Labels" {...staffShell(c)}>
         <h1>Labels</h1>
-        <form class="stack" method="get" action="/staff/labels">
-          <p class="label">Recently added copies</p>
-          {recent.length === 0 ? <p class="empty">No copies yet.</p> : (
-            <table class="copies-table label-pick">
-              <thead>
-                <tr><th></th><th>Barcode</th><th>Call number</th><th>Title</th><th>Added</th></tr>
-              </thead>
-              <tbody>
-                {recent.map((row) => (
-                  <tr>
-                    <td><input type="checkbox" name="barcode" value={row.barcode} id={`pick-${row.barcode}`} checked={chosen.has(row.barcode.toLowerCase())} aria-label={`Print labels for ${row.barcode}`} /></td>
-                    <td class="call nowrap"><label for={`pick-${row.barcode}`}>{row.barcode}</label></td>
-                    <td class="call">{row.call_number}</td>
-                    <td><a href={`/staff/records/${row.record_id}`}><i>{row.title}</i></a></td>
-                    <td class="nowrap">{row.date_acquired ?? ""}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          )}
-          <label class="field">Other barcodes
-            <input class="medium" name="barcode" value={query.barcodes.filter((barcode) => !recent.some((row) => row.barcode.toLowerCase() === barcode.toLowerCase())).join(" ")} />
-            <span class="field-hint">Separate several with spaces</span>
-          </label>
-          <fieldset class="field">
-            <legend class="label">Print</legend>
-            <label class="inline-check"><input type="radio" name="kind" value="both" checked={query.kind === "both"} /> Barcode and spine labels</label>
-            <label class="inline-check"><input type="radio" name="kind" value="spine" checked={query.kind === "spine"} /> Spine labels only</label>
-            <label class="inline-check"><input type="radio" name="kind" value="ownership" checked={query.kind === "ownership"} /> Barcode labels only</label>
-          </fieldset>
-          <label class="field">Start at label
-            <select class="short" name="start">
-              {[1, 2, 3, 4].map((column) => <option value={String(column)} selected={column === query.start}>{column === 1 ? "1 (a fresh row)" : String(column)}</option>)}
-            </select>
-            <span class="field-hint">Counting from the left of the roll, for a row that is partly used</span>
-          </label>
-          <button class="btn primary" type="submit">Preview</button>
-        </form>
-        {missing.length ? <p class="banner">Not in the catalogue: {missing.join(", ")}</p> : null}
-        {sheet ? (
-          <>
-            <p class="label">Preview</p>
-            <style>{`@page { size: ${pageWidth}mm ${first.heightMm}mm; margin: 0; }`}</style>
-            <div class="label-sheet" dangerouslySetInnerHTML={{ __html: sheet }} />
-            <div class="row-actions">
-              <button class="btn primary" type="button" data-print-labels>Print</button>
-              <a href={zplHref}>Download .zpl</a>
+        <form method="get" action="/staff/labels">
+          <div class="labels-layout">
+            <div class="labels-pick stack">
+              <p class="label">Recently added copies</p>
+              {recent.length === 0 ? <p class="empty">No copies yet.</p> : (
+                <table class="copies-table label-pick">
+                  <thead>
+                    <tr><th></th><th>Barcode</th><th>Call number</th><th>Title</th><th>Added</th></tr>
+                  </thead>
+                  <tbody>
+                    {recent.map((row) => (
+                      <tr>
+                        <td><input type="checkbox" name="barcode" value={row.barcode} id={`pick-${row.barcode}`} checked={chosen.has(row.barcode.toLowerCase())} aria-label={`Print labels for ${row.barcode}`} /></td>
+                        <td class="call nowrap"><label for={`pick-${row.barcode}`}>{row.barcode}</label></td>
+                        <td class="call">{row.call_number}</td>
+                        <td><a href={`/staff/records/${row.record_id}`}><i>{row.title}</i></a></td>
+                        <td class="nowrap">{row.date_acquired ?? ""}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              )}
             </div>
-            <p class="field-hint">Print to the label printer with margins set to none and scale at 100%. Each row of the roll is one page, {pageWidth} × {first.heightMm} mm.</p>
-            <script src="/labels.js" defer />
-          </>
-        ) : null}
+            <aside class="labels-panel stack">
+              <label class="field">Other barcodes
+                <input class="medium" name="barcode" value={query.barcodes.filter((barcode) => !recent.some((row) => row.barcode.toLowerCase() === barcode.toLowerCase())).join(" ")} />
+                <span class="field-hint">Separate several with spaces</span>
+              </label>
+              <fieldset class="field">
+                <legend class="label">Print</legend>
+                <label class="inline-check"><input type="radio" name="kind" value="both" checked={query.kind === "both"} /> Barcode and spine labels</label>
+                <label class="inline-check"><input type="radio" name="kind" value="spine" checked={query.kind === "spine"} /> Spine labels only</label>
+                <label class="inline-check"><input type="radio" name="kind" value="ownership" checked={query.kind === "ownership"} /> Barcode labels only</label>
+              </fieldset>
+              <label class="field">Start at label
+                <select class="short" name="start">
+                  {[1, 2, 3, 4].map((column) => <option value={String(column)} selected={column === query.start}>{column === 1 ? "1 (a fresh row)" : String(column)}</option>)}
+                </select>
+                <span class="field-hint">Counting from the left of the roll, for a row that is partly used</span>
+              </label>
+              <button class="btn primary" type="submit">Preview</button>
+              {missing.length ? <p class="banner">Not in the catalogue: {missing.join(", ")}</p> : null}
+              {sheet ? (
+                <>
+                  <p class="label">Preview</p>
+                  <style>{`@page { size: ${pageWidth}mm ${first.heightMm}mm; margin: 0; }`}</style>
+                  <div class="label-sheet" dangerouslySetInnerHTML={{ __html: sheet }} />
+                  <div class="row-actions">
+                    <button class="btn primary" type="button" data-print-labels>Print</button>
+                    <a href={zplHref}>Download .zpl</a>
+                  </div>
+                  <p class="field-hint">Print to the label printer with margins set to none and scale at 100%. Each row of the roll is one page, {pageWidth} × {first.heightMm} mm.</p>
+                  <script src="/labels.js" defer />
+                </>
+              ) : null}
+            </aside>
+          </div>
+        </form>
       </Layout>,
     );
   });
