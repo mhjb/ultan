@@ -1353,6 +1353,20 @@ describe("UI review behaviours", () => {
     expect(html).not.toContain('name="location"');
   });
 
+  it("CAT-4 explains Enumeration on the Add a copy and Edit copy forms", async () => {
+    const db = await database();
+    const recordId = await catalogue(db);
+    await insertItem(db, { recordId, homeBranch: "NORTH", currentBranch: "NORTH", barcode: "A00738", callNumber: "BT738.5", itemType: "BOOK", now: now.toISOString(), actor: "test" });
+    const item = await db.get<{ id: number }>("select id from items where barcode = 'A00738'");
+    const staff = await session(db, { token: "staff-enum-hint", email: "staff@example.org.nz", role: "admin" });
+    const app = createApp(db, { now: () => now });
+    const hint = "Volume or part, for multi-volume sets (e.g. v.2, Vol. 3 pt 1). Leave blank for single-volume books.";
+    const record = await (await app.request(`http://example.org.nz/staff/records/${recordId}`, { headers: { cookie: staff.cookie } })).text();
+    expect(record).toContain(hint);
+    const edit = await (await app.request(`http://example.org.nz/staff/items/${item!.id}/edit`, { headers: { cookie: staff.cookie } })).text();
+    expect(edit).toContain(hint);
+  });
+
   it("CAT-4 edits a copy: barcode, call number and notes, with clash check and history", async () => {
     const db = await database();
     const recordId = await catalogue(db);
