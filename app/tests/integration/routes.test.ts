@@ -706,6 +706,6 @@ describe("node entry", () => {
     expect(barcodes).toMatch(/class="el barcode"[^>]*><svg/);
     const zpl = await (await app.request("http://example.org.nz/staff/labels.zpl?barcode=2026-0001&kind=spine", { headers: { cookie: staff.cookie } })).text();
     expect(zpl.match(/\^XA/g)).toHaveLength(1);
-    expect(zpl).toContain("^A0B");
+    expect(zpl).toContain("^A0R");
   });
 });

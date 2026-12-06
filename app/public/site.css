@@ -1539,7 +1539,7 @@ div.email-preview p:last-child { margin-bottom: 0; }
   line-height: 1;
 }
 .label-row .el { position: absolute; white-space: pre; }
-.label-row .el.up { writing-mode: vertical-rl; transform: rotate(180deg); }
+.label-row .el.down { writing-mode: vertical-rl; }
 .label-row .el.barcode svg { display: block; width: 100%; height: 100%; }
 .label-pick td:first-child { width: 2rem; }
 .label-pick td { vertical-align: top; }

@@ -6,10 +6,12 @@ export type LabelElement =
       text: string;
       fontPt: number;
       bold?: boolean;
-      /** 90 turns the text to read up the spine (LBL-1): bottom to top. */
+      /** 90 turns the text clockwise to read down the spine (LBL-1): top to bottom, as the old Koha labels do. */
       rotate?: 0 | 90;
       /** LBL-2: wrap the text within this width, so a long address stays on the label. */
       wMm?: number;
+      /** Centre the text within wMm. */
+      align?: "center";
     }
   | {
       type: "barcode";
@@ -32,6 +34,7 @@ export type LabelTemplate = {
 };
 
 export type LabelData = {
+  libraryName: string;
   libraryShortName: string;
   address: string;
   barcode: string;
@@ -58,10 +61,13 @@ export function applyPlaceholders(text: string, data: LabelData): string {
 
 function placeholder(key: string, data: LabelData): string {
   switch (key) {
+    case "library.name":
+      return data.libraryName;
     case "library.shortName":
       return data.libraryShortName;
     case "library.address":
-      return data.address;
+      // LBL-2: street and town on their own lines.
+      return data.address.replace(/,\s+/g, "\n");
     case "barcode":
       return data.barcode;
     case "branch.code":
@@ -82,11 +88,11 @@ export function resolveTemplate(template: LabelTemplate, data: LabelData): Label
   for (const element of template.elements) {
     if (element.type === "text" && element.text.includes("{{callnumber.lines}}")) {
       const lineHeight = element.fontPt * 0.4;
-      // Text that reads up the spine stacks its lines left to right; level text stacks them downwards.
+      // Text that reads down the spine stacks its lines right to left; level text stacks them downwards.
       data.spineLines.forEach((line, index) => {
         elements.push(
           element.rotate === 90
-            ? { ...element, text: line, xMm: element.xMm + index * lineHeight }
+            ? { ...element, text: line, xMm: element.xMm - index * lineHeight }
             : { ...element, text: line, yMm: element.yMm + index * lineHeight },
         );
       });
@@ -114,10 +120,13 @@ export function toZpl(template: LabelTemplate): string {
     const y = mmToDots(element.yMm);
     if (element.type === "text") {
       const heightDots = mmToDots(element.fontPt * 0.35);
-      // B is ZPL's 270° orientation: the text reads from bottom to top.
-      const orientation = element.rotate === 90 ? "B" : "N";
-      const block = element.wMm !== undefined && element.rotate !== 90 ? `^FB${mmToDots(element.wMm)},3,0,L,0` : "";
-      lines.push(`^FO${x},${y}^A0${orientation},${heightDots},${heightDots}${block}^FD${escapeZpl(element.text)}^FS`);
+      // R is ZPL's 90° clockwise orientation: the text reads from top to bottom.
+      const orientation = element.rotate === 90 ? "R" : "N";
+      const wrapped = element.wMm !== undefined && element.rotate !== 90;
+      const block = wrapped ? `^FB${mmToDots(element.wMm ?? 0)},3,0,${element.align === "center" ? "C" : "L"},0` : "";
+      // In a field block \& is ZPL's line break.
+      const text = wrapped ? escapeZpl(element.text).replaceAll("\n", "\\&") : escapeZpl(element.text);
+      lines.push(`^FO${x},${y}^A0${orientation},${heightDots},${heightDots}${block}^FD${text}^FS`);
     } else if (element.type === "barcode" && element.symbology === "qrcode") {
       const magnification = Math.max(1, Math.round(element.heightMm / 6));
       lines.push(`^FO${x},${y}^BQN,2,${magnification}^FDLA,${escapeZpl(element.data)}^FS`);
@@ -148,9 +157,10 @@ export function toLabelHtml(
 ): string {
   const boxes = template.elements.map((element) => {
     if (element.type === "text") {
-      const up = element.rotate === 90 ? " up" : "";
-      const wrap = element.wMm !== undefined ? `;width:${element.wMm}mm;white-space:normal;overflow-wrap:anywhere` : "";
-      return `<div class="el${up}" style="left:${element.xMm}mm;top:${element.yMm}mm;font-size:${element.fontPt}pt;font-weight:${element.bold ? 600 : 400}${wrap}">${escapeHtml(element.text)}</div>`;
+      const down = element.rotate === 90 ? " down" : "";
+      const centre = element.align === "center" ? ";text-align:center" : "";
+      const wrap = element.wMm !== undefined ? `;width:${element.wMm}mm;white-space:pre-line;overflow-wrap:anywhere${centre}` : "";
+      return `<div class="el${down}" style="left:${element.xMm}mm;top:${element.yMm}mm;font-size:${element.fontPt}pt;font-weight:${element.bold ? 600 : 400}${wrap}">${escapeHtml(element.text)}</div>`;
     }
     if (element.type === "barcode") {
       const inner = renderBarcode ? renderBarcode(element) : escapeHtml(element.data);
@@ -173,8 +183,8 @@ export function spineTemplate(): LabelTemplate {
     gapMm: 2,
     columns: 4,
     elements: [
-      { type: "text", xMm: 2, yMm: 3, text: "{{library.shortName}}", fontPt: 7, rotate: 90 },
-      { type: "text", xMm: 6, yMm: 3, text: "{{callnumber.lines}}", fontPt: 9, bold: true, rotate: 90 },
+      { type: "text", xMm: 15.5, yMm: 2, text: "{{library.name}}", fontPt: 8, rotate: 90 },
+      { type: "text", xMm: 11.5, yMm: 2, text: "{{callnumber.lines}}", fontPt: 9, bold: true, rotate: 90 },
     ],
   };
 }
@@ -187,10 +197,10 @@ export function ownershipTemplate(): LabelTemplate {
     gapMm: 2,
     columns: 4,
     elements: [
-      { type: "text", xMm: 2, yMm: 2, text: "{{library.shortName}}", fontPt: 7, bold: true, wMm: 16 },
-      { type: "text", xMm: 2, yMm: 5.5, text: "{{library.address}}", fontPt: 6, wMm: 16 },
-      { type: "barcode", xMm: 3, yMm: 15, symbology: "qrcode", data: "{{barcode}}", heightMm: 14, humanReadable: false },
-      { type: "text", xMm: 2, yMm: 33, text: "{{barcode}}", fontPt: 7 },
+      { type: "text", xMm: 1, yMm: 1.5, text: "{{library.name}}", fontPt: 8, bold: true, wMm: 18, align: "center" },
+      { type: "text", xMm: 1, yMm: 7.5, text: "{{library.address}}", fontPt: 5, wMm: 18, align: "center" },
+      { type: "barcode", xMm: 3.5, yMm: 14, symbology: "qrcode", data: "{{barcode}}", heightMm: 13, humanReadable: false },
+      { type: "text", xMm: 1, yMm: 32, text: "{{barcode}}", fontPt: 8, bold: true, wMm: 18, align: "center" },
     ],
   };
 }
