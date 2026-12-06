@@ -3784,11 +3784,12 @@ export function createApp(db: Database, options: AppOptions = {}) {
   });
 
   /** LBL-1, LBL-2: the data a copy's labels print, for each barcode found (case-insensitive, CIRC-11), in the order given. */
-  async function labelDataFor(barcodes: string[]): Promise<{ found: LabelData[]; missing: string[] }> {
+  async function labelDataFor(barcodes: string[]): Promise<{ found: LabelData[]; missing: string[]; noCallNumber: string[] }> {
     const library = await identity(db);
     const address = (await setting(db, "library_address")) ?? "";
     const found: LabelData[] = [];
     const missing: string[] = [];
+    const noCallNumber: string[] = [];
     for (const barcode of barcodes) {
       const item = await db.get<{ barcode: string; call_number: string; home_branch: string; title: string }>(
         `select i.barcode, i.call_number, i.home_branch, r.title
@@ -3799,17 +3800,18 @@ export function createApp(db: Database, options: AppOptions = {}) {
         missing.push(barcode);
         continue;
       }
+      if (!item.call_number.trim()) noCallNumber.push(item.barcode);
       found.push({
         libraryShortName: library.shortName,
         address,
         barcode: item.barcode,
         callNumber: item.call_number,
-        spineLines: spineLines(item.call_number, item.home_branch),
+        spineLines: spineLines(item.call_number),
         branchCode: item.home_branch,
         title: item.title,
       });
     }
-    return { found, missing };
+    return { found, missing, noCallNumber };
   }
 
   /** Barcodes from ?barcode=a&barcode=b, or several typed into one box separated by spaces or commas. */
@@ -3826,7 +3828,7 @@ export function createApp(db: Database, options: AppOptions = {}) {
 
   app.get("/staff/labels", async (c) => {
     const query = labelQuery(c);
-    const { found, missing } = await labelDataFor(query.barcodes);
+    const { found, missing, noCallNumber } = await labelDataFor(query.barcodes);
     const labels = found.flatMap((data) => labelsFor(query.kind).map((template) => resolveTemplate(template, data)));
     const rows = labels.length ? labelRows(labels, query.start - 1) : [];
     const first = labels[0] ?? spineTemplate();
@@ -3885,6 +3887,7 @@ export function createApp(db: Database, options: AppOptions = {}) {
               </label>
               <button class="btn primary" type="submit">Preview</button>
               {missing.length ? <p class="banner">Not in the catalogue: {missing.join(", ")}</p> : null}
+              {noCallNumber.length && query.kind !== "ownership" ? <p class="banner">No call number yet, so the spine label will be blank apart from the library name: {noCallNumber.join(", ")}</p> : null}
               {sheet ? (
                 <>
                   <p class="label">Preview</p>

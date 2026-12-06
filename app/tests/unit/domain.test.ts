@@ -179,10 +179,25 @@ describe("notices, labels, brand", () => {
       title: "Example",
     });
     const lines = resolved.elements.filter((element) => element.type === "text" && element.bold);
-    expect(lines.map((element) => element.xMm)).toEqual([8, 8 + 3.2, 8 + 6.4]);
+    [6, 9.6, 13.2].forEach((x, index) => expect(lines[index]?.xMm).toBeCloseTo(x));
+    expect(lines).toHaveLength(3);
     expect(new Set(lines.map((element) => element.yMm)).size).toBe(1);
     expect(toZpl(resolved)).toContain("^A0B");
     expect(toLabelHtml(resolved)).toContain('class="el up"');
+  });
+
+  it("LBL-2 wraps the address within the label", () => {
+    const resolved = resolveTemplate(ownershipTemplate(), {
+      libraryShortName: "Example Library",
+      address: "1 Example Street, Example Town 1234",
+      barcode: "2026-0001",
+      callNumber: "",
+      spineLines: [],
+      branchCode: "NORTH",
+      title: "Example",
+    });
+    expect(toZpl(resolved)).toContain("^FB128,3,0,L,0");
+    expect(toLabelHtml(resolved)).toContain("width:16mm");
   });
 
   it("LBL-12 prints the pair, spines only or barcodes only, across rows of four", () => {
