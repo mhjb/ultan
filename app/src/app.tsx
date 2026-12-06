@@ -3834,8 +3834,8 @@ export function createApp(db: Database, options: AppOptions = {}) {
     const sheet = rows
       .map((row) => `<div class="label-row" style="width:${pageWidth}mm;height:${first.heightMm}mm;gap:${first.gapMm}mm">${row.map((label) => toLabelHtml(label, qrSvg)).join("")}</div>`)
       .join("");
-    const recent = await db.all<{ barcode: string; call_number: string; title: string; date_acquired: string | null }>(
-      `select i.barcode, i.call_number, r.title, i.date_acquired
+    const recent = await db.all<{ barcode: string; call_number: string; title: string; record_id: number; date_acquired: string | null }>(
+      `select i.barcode, i.call_number, r.title, r.id as record_id, i.date_acquired
        from items i join records r on r.id = i.record_id order by i.id desc limit 25`,
     );
     const chosen = new Set(found.map((data) => data.barcode.toLowerCase()));
@@ -3854,10 +3854,10 @@ export function createApp(db: Database, options: AppOptions = {}) {
                 {recent.map((row) => (
                   <tr>
                     <td><input type="checkbox" name="barcode" value={row.barcode} id={`pick-${row.barcode}`} checked={chosen.has(row.barcode.toLowerCase())} aria-label={`Print labels for ${row.barcode}`} /></td>
-                    <td class="call"><label for={`pick-${row.barcode}`}>{row.barcode}</label></td>
+                    <td class="call nowrap"><label for={`pick-${row.barcode}`}>{row.barcode}</label></td>
                     <td class="call">{row.call_number}</td>
-                    <td><i>{row.title}</i></td>
-                    <td>{row.date_acquired ?? ""}</td>
+                    <td><a href={`/staff/records/${row.record_id}`}><i>{row.title}</i></a></td>
+                    <td class="nowrap">{row.date_acquired ?? ""}</td>
                   </tr>
                 ))}
               </tbody>

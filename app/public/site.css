@@ -1540,6 +1540,9 @@ div.email-preview p:last-child { margin-bottom: 0; }
 .label-row .el.up { writing-mode: vertical-rl; transform: rotate(180deg); }
 .label-row .el.barcode svg { display: block; width: 100%; height: 100%; }
 .label-pick td:first-child { width: 2rem; }
+.label-pick td { vertical-align: top; }
+.label-pick input[type="checkbox"] { margin: 0.2em 0 0; }
+.label-pick .nowrap { white-space: nowrap; }
 
 @media print {
   /* Only the sheet prints: every other box is removed so it takes no pages. */
