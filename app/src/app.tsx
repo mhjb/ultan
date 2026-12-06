@@ -3802,6 +3802,7 @@ export function createApp(db: Database, options: AppOptions = {}) {
       }
       if (!item.call_number.trim()) noCallNumber.push(item.barcode);
       found.push({
+        libraryName: library.name,
         libraryShortName: library.shortName,
         address,
         barcode: item.barcode,
