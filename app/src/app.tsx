@@ -2383,6 +2383,7 @@ export function createApp(db: Database, options: AppOptions = {}) {
               </select>
             </label>
             <label class="field">Enumeration <input class="short" name="enumchron" /></label>
+            <p class="field-hint">Volume or part, for multi-volume sets (e.g. v.2, Vol. 3 pt 1). Leave blank for single-volume books.</p>
             <label class="field inline-check">
               <input type="checkbox" name="notForLoan" value="1" />
               Not for loan
@@ -2458,6 +2459,7 @@ export function createApp(db: Database, options: AppOptions = {}) {
             </select>
           </label>
           <label class="field">Enumeration <input class="short" name="enumchron" value={item.enumchron} /></label>
+          <p class="field-hint">Volume or part, for multi-volume sets (e.g. v.2, Vol. 3 pt 1). Leave blank for single-volume books.</p>
           <label class="field">Public note <input class="medium" name="publicNote" value={item.public_note} /></label>
           <label class="field">Staff note <input class="medium" name="staffNote" value={item.staff_note} /></label>
           <label class="field inline-check">

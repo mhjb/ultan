@@ -427,4 +427,23 @@ describe("Add a record & title-page extraction (COPY-6..13, IMG-1..6)", () => {
     expect(html).toContain("Year");
     expect(html).toContain("Edition");
   });
+
+  it("CAT-4 Add a record's first copy takes an Enumeration, with a hint, and saves it", async () => {
+    const db = await database();
+    await seedBranches(db);
+    const staff = await session(db, { token: "staff-enum-new", email: "staff@example.org.nz", role: "staff" });
+    const app = createApp(db, { now: () => now });
+    const html = await (await app.request("http://example.org.nz/staff/records/new", { headers: { cookie: staff.cookie } })).text();
+    expect(html).toContain('name="enumchron"');
+    expect(html).toContain("Volume or part, for multi-volume sets (e.g. v.2, Vol. 3 pt 1). Leave blank for single-volume books.");
+    const saved = await app.request("http://example.org.nz/staff/records", {
+      method: "POST",
+      headers: { cookie: staff.cookie, "content-type": "application/x-www-form-urlencoded" },
+      body: `csrf=${staff.csrf}&title=Example+Set&barcode=2026-0101&branch=SOUTH&itemType=BOOK&enumchron=v.2`,
+      redirect: "manual",
+    });
+    expect(saved.status).toBe(302);
+    const item = await db.get<{ enumchron: string }>("select enumchron from items where barcode = '2026-0101'");
+    expect(item?.enumchron).toBe("v.2");
+  });
 });

@@ -424,6 +424,11 @@ export function AddRecordPage(props: AddRecordProps) {
               </select>
             </label>
           ) : null}
+          <label class="field" for="field-enumchron">
+            Enumeration
+            <input id="field-enumchron" class="short" name="enumchron" value={props.blankValues?.enumchron ?? ""} aria-describedby="field-enumchron-hint" />
+          </label>
+          <p id="field-enumchron-hint" class="field-hint">Volume or part, for multi-volume sets (e.g. v.2, Vol. 3 pt 1). Leave blank for single-volume books.</p>
           <button class="btn primary" type="submit">Save</button>
         </form>
       </details>

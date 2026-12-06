@@ -1,5 +1,5 @@
 /** Application version. Keep in lockstep with package.json "version". */
-export const APP_VERSION = "0.15.3";
+export const APP_VERSION = "0.15.5";
 
 /** Display form for the page footer (lowercase v, as in the house style). */
 export function appVersionLabel(version: string = APP_VERSION): string {
