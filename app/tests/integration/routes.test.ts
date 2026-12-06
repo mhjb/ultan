@@ -695,6 +695,7 @@ describe("node entry", () => {
     expect(both).toMatch(/class="el barcode"[^>]*><svg/);
     expect(both).toContain("@page { size: 86mm 40mm; margin: 0; }");
     expect(both).toContain("data-print-labels");
+    expect(both).not.toContain("Download .zpl");
     const spines = await (await app.request("http://example.org.nz/staff/labels?barcode=2026-0001&barcode=2026-0002&kind=spine&start=4", { headers: { cookie: staff.cookie } })).text();
     expect(spines.match(/class="label-row"/g)).toHaveLength(2);
     expect(spines).not.toContain('class="el barcode"');

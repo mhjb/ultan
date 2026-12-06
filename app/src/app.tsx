@@ -3841,7 +3841,6 @@ export function createApp(db: Database, options: AppOptions = {}) {
        from items i join records r on r.id = i.record_id order by i.id desc limit 25`,
     );
     const chosen = new Set(found.map((data) => data.barcode.toLowerCase()));
-    const zplHref = `/staff/labels.zpl?${new URLSearchParams([...found.map((data): [string, string] => ["barcode", data.barcode]), ["kind", query.kind]]).toString()}`;
     return c.html(
       <Layout title="Labels" {...staffShell(c)}>
         <h1>Labels</h1>
@@ -3895,7 +3894,6 @@ export function createApp(db: Database, options: AppOptions = {}) {
                   <div class="label-sheet" dangerouslySetInnerHTML={{ __html: sheet }} />
                   <div class="row-actions">
                     <button class="btn primary" type="button" data-print-labels>Print</button>
-                    <a href={zplHref}>Download .zpl</a>
                   </div>
                   <p class="field-hint">Print to the label printer with margins set to none and scale at 100%. Each row of the roll is one page, {pageWidth} × {first.heightMm} mm.</p>
                   <script src="/labels.js" defer />
