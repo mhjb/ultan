@@ -667,4 +667,42 @@ describe("node entry", () => {
     const tables = await db.get<{ n: number }>("select count(*) as n from sqlite_master where type = 'table' and name = 'records_fts'");
     expect(tables?.n).toBe(1);
   });
+
+  it("LBL-12 links a new copy to its labels, lists recent copies, and prints spines or barcodes alone", async () => {
+    const db = await database();
+    await catalogue(db);
+    const staff = await session(db, { token: "staff-token", email: "staff@example.org.nz", role: "admin" });
+    const app = createApp(db, { now: () => now });
+    const added = await app.request("http://example.org.nz/staff/records/1/items", {
+      method: "POST",
+      headers: { cookie: staff.cookie, "content-type": "application/x-www-form-urlencoded" },
+      body: `csrf=${staff.csrf}&barcode=&callNumber=BS2095 .H86 2017&branch=NORTH&itemType=BOOK`,
+      redirect: "manual",
+    });
+    expect(added.headers.get("location")).toBe("/staff/records/1?added=2026-0002");
+    const record = await (await app.request("http://example.org.nz/staff/records/1?added=2026-0002", { headers: { cookie: staff.cookie } })).text();
+    expect(record).toContain("Copy 2026-0002 added.");
+    expect(record).toContain('href="/staff/labels?barcode=2026-0002"');
+    expect(record).toContain('href="/staff/labels?barcode=2026-0001"');
+    const empty = await (await app.request("http://example.org.nz/staff/labels", { headers: { cookie: staff.cookie } })).text();
+    expect(empty).toContain("Recently added copies");
+    expect(empty.indexOf("2026-0002")).toBeLessThan(empty.indexOf("2026-0001"));
+    expect(empty).not.toContain("label-sheet");
+    const both = await (await app.request("http://example.org.nz/staff/labels?barcode=2026-0001&barcode=2026-0002&kind=both&start=1", { headers: { cookie: staff.cookie } })).text();
+    expect(both.match(/class="label-row"/g)).toHaveLength(1);
+    expect(both.match(/<article class="print-label"/g)).toHaveLength(4);
+    expect(both).toMatch(/class="el barcode"[^>]*><svg/);
+    expect(both).toContain("@page { size: 86mm 40mm; margin: 0; }");
+    expect(both).toContain("data-print-labels");
+    const spines = await (await app.request("http://example.org.nz/staff/labels?barcode=2026-0001&barcode=2026-0002&kind=spine&start=4", { headers: { cookie: staff.cookie } })).text();
+    expect(spines.match(/class="label-row"/g)).toHaveLength(2);
+    expect(spines).not.toContain('class="el barcode"');
+    expect(spines).toContain("BS2095");
+    const barcodes = await (await app.request("http://example.org.nz/staff/labels?barcode=2026-0001&kind=ownership", { headers: { cookie: staff.cookie } })).text();
+    expect(barcodes.match(/<article class="print-label"/g)).toHaveLength(1);
+    expect(barcodes).toMatch(/class="el barcode"[^>]*><svg/);
+    const zpl = await (await app.request("http://example.org.nz/staff/labels.zpl?barcode=2026-0001&kind=spine", { headers: { cookie: staff.cookie } })).text();
+    expect(zpl.match(/\^XA/g)).toHaveLength(1);
+    expect(zpl).toContain("^A0B");
+  });
 });

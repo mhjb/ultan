@@ -6,6 +6,7 @@ export type LabelElement =
       text: string;
       fontPt: number;
       bold?: boolean;
+      /** 90 turns the text to read up the spine (LBL-1): bottom to top. */
       rotate?: 0 | 90;
     }
   | {
@@ -79,8 +80,13 @@ export function resolveTemplate(template: LabelTemplate, data: LabelData): Label
   for (const element of template.elements) {
     if (element.type === "text" && element.text.includes("{{callnumber.lines}}")) {
       const lineHeight = element.fontPt * 0.4;
+      // Text that reads up the spine stacks its lines left to right; level text stacks them downwards.
       data.spineLines.forEach((line, index) => {
-        elements.push({ ...element, text: line, yMm: element.yMm + index * lineHeight });
+        elements.push(
+          element.rotate === 90
+            ? { ...element, text: line, xMm: element.xMm + index * lineHeight }
+            : { ...element, text: line, yMm: element.yMm + index * lineHeight },
+        );
       });
       continue;
     }
@@ -106,7 +112,8 @@ export function toZpl(template: LabelTemplate): string {
     const y = mmToDots(element.yMm);
     if (element.type === "text") {
       const heightDots = mmToDots(element.fontPt * 0.35);
-      const orientation = element.rotate === 90 ? "R" : "N";
+      // B is ZPL's 270° orientation: the text reads from bottom to top.
+      const orientation = element.rotate === 90 ? "B" : "N";
       lines.push(`^FO${x},${y}^A0${orientation},${heightDots},${heightDots}^FD${escapeZpl(element.text)}^FS`);
     } else if (element.type === "barcode" && element.symbology === "qrcode") {
       const magnification = Math.max(1, Math.round(element.heightMm / 6));
@@ -128,18 +135,26 @@ function escapeZpl(value: string): string {
   return value.replaceAll("^", " ").replaceAll("~", " ");
 }
 
-export function toLabelHtml(template: LabelTemplate): string {
+/**
+ * LBL-6 (a): one label as positioned HTML, sized in mm for printing through the driver.
+ * renderBarcode returns trusted SVG markup for a barcode element; without it the data prints as text.
+ */
+export function toLabelHtml(
+  template: LabelTemplate,
+  renderBarcode?: (element: Extract<LabelElement, { type: "barcode" }>) => string,
+): string {
   const boxes = template.elements.map((element) => {
     if (element.type === "text") {
-      const transform = element.rotate === 90 ? "rotate(90deg)" : "none";
-      return `<div class="el" style="left:${element.xMm}mm;top:${element.yMm}mm;font-size:${element.fontPt}pt;font-weight:${element.bold ? 600 : 400};transform:${transform};transform-origin:left top">${escapeHtml(element.text)}</div>`;
+      const up = element.rotate === 90 ? " up" : "";
+      return `<div class="el${up}" style="left:${element.xMm}mm;top:${element.yMm}mm;font-size:${element.fontPt}pt;font-weight:${element.bold ? 600 : 400}">${escapeHtml(element.text)}</div>`;
     }
     if (element.type === "barcode") {
-      return `<div class="el barcode" style="left:${element.xMm}mm;top:${element.yMm}mm">${escapeHtml(element.data)}</div>`;
+      const inner = renderBarcode ? renderBarcode(element) : escapeHtml(element.data);
+      return `<div class="el barcode" style="left:${element.xMm}mm;top:${element.yMm}mm;width:${element.heightMm}mm;height:${element.heightMm}mm">${inner}</div>`;
     }
     return `<div class="el box" style="left:${element.xMm}mm;top:${element.yMm}mm;width:${element.wMm}mm;height:${element.hMm}mm"></div>`;
   });
-  return `<article class="label" style="width:${template.widthMm}mm;height:${template.heightMm}mm">${boxes.join("")}</article>`;
+  return `<article class="print-label" style="width:${template.widthMm}mm;height:${template.heightMm}mm">${boxes.join("")}</article>`;
 }
 
 function escapeHtml(value: string): string {
@@ -184,6 +199,29 @@ export function labelRow(labels: LabelTemplate[], startColumn: number): LabelTem
     ? { ...labels[0], elements: [] }
     : { name: "blank", widthMm: 20, heightMm: 40, gapMm: 2, columns: 4, elements: [] };
   return [...Array.from({ length: blanks }, () => blank), ...labels];
+}
+
+export type LabelKind = "both" | "spine" | "ownership";
+
+/** LBL-10: the labels one copy needs. "both" is the pair, ownership then spine; staff can also print just one kind. */
+export function labelsFor(kind: LabelKind): LabelTemplate[] {
+  if (kind === "spine") return [spineTemplate()];
+  if (kind === "ownership") return [ownershipTemplate()];
+  return [ownershipTemplate(), spineTemplate()];
+}
+
+/** LBL-10: lay labels across the four-across roll, starting at startColumn (0-based), one array per printed row. */
+export function labelRows(labels: LabelTemplate[], startColumn: number): LabelTemplate[][] {
+  const columns = labels[0]?.columns ?? 4;
+  const all = labelRow(labels, startColumn);
+  const rows: LabelTemplate[][] = [];
+  for (let index = 0; index < all.length; index += columns) rows.push(all.slice(index, index + columns));
+  return rows;
+}
+
+/** LBL-6 (a): the width of one printed row of the roll, which is the page width the driver prints. */
+export function rowWidthMm(template: LabelTemplate): number {
+  return template.columns * template.widthMm + (template.columns - 1) * template.gapMm;
 }
 
 export function rulerHtml(template: LabelTemplate): string {
