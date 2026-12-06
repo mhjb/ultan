@@ -74,7 +74,9 @@ import {
   coverIsbnKey,
   coverRecordKey,
   fetchCoverForRecord,
+  fetchGoogleBooksCoverById,
   fetchOpenLibraryCoverById,
+  suggestGoogleBooksCovers,
   suggestOpenLibraryCovers,
 } from "./services/covers.ts";
 import { extractFromImprintPhotos, loadVisionConfig, monthlyVisionSpend } from "./services/imprint-extract.ts";
@@ -2639,6 +2641,14 @@ export function createApp(db: Database, options: AppOptions = {}) {
     return c.redirect(next);
   });
 
+  app.get("/staff/covers/gb/:volumeId", async (c) => {
+    const image = await fetchGoogleBooksCoverById(c.req.param("volumeId"), options.fetch);
+    if (!image) return c.text("No cover.", 404);
+    return new Response(image.bytes, {
+      headers: { "content-type": image.contentType, "cache-control": "public, max-age=86400" },
+    });
+  });
+
   app.get("/staff/covers/ol/:coverId", async (c) => {
     const coverId = Number(c.req.param("coverId"));
     const image = await fetchOpenLibraryCoverById(coverId, options.fetch);
@@ -2654,22 +2664,31 @@ export function createApp(db: Database, options: AppOptions = {}) {
     if (!record) {
       return c.html(<ErrorPage title="Cover" message="Record not found." staff action={{ href: "/staff/covers", label: "Needs a cover" }} />, 404);
     }
-    const suggestions = await suggestOpenLibraryCovers(record.title, record.author, options.fetch, 3);
+    const googleApiKey = (await setting(db, "google_books_api_key")) ?? undefined;
+    const [openLibrary, google] = await Promise.all([
+      suggestOpenLibraryCovers(record.title, record.author, options.fetch, 3),
+      suggestGoogleBooksCovers(record.title, record.author, { googleApiKey, fetchImpl: options.fetch, limit: 3 }),
+    ]);
+    const suggestions = [
+      ...google.map((row) => ({ ...row, source: "Google Books", src: `/staff/covers/gb/${encodeURIComponent(row.volumeId)}`, field: "googleId", value: row.volumeId })),
+      ...openLibrary.map((row) => ({ ...row, source: "Open Library", src: `/staff/covers/ol/${row.coverId}`, field: "coverId", value: String(row.coverId) })),
+    ];
     const next = c.req.query("next") === "covers" ? "/staff/covers" : `/staff/records/${id}`;
     return c.html(
       <Layout title="Find a cover" {...staffShell(c, "/staff/covers")}>
         <h1>Find a cover</h1>
         <p class="muted"><cite class="work">{displayTitle(record.title) || "Untitled"}</cite>{record.author ? <> · {record.author}</> : null}</p>
-        {suggestions.length === 0 ? <p class="empty">No Open Library covers matched.</p> : (
+        {suggestions.length === 0 ? <p class="empty">No Google Books or Open Library covers matched.</p> : (
           <ul class="cover-suggestions">
             {suggestions.map((row) => (
               <li>
-                <img class="cover-thumb" src={`/staff/covers/ol/${row.coverId}`} alt="" />
+                <img class="cover-thumb" src={row.src} alt="" />
                 <div>
                   <p>{row.title}{row.author ? <> · {row.author}</> : null}</p>
+                  <p class="muted">{row.source}</p>
                   <form method="post" action={`/staff/records/${id}/cover/suggest`}>
                     {csrfField(c.get("csrf"))}
-                    <input type="hidden" name="coverId" value={String(row.coverId)} />
+                    <input type="hidden" name={row.field} value={row.value} />
                     <input type="hidden" name="next" value={next} />
                     <button class="btn primary" type="submit">Use this</button>
                   </form>
@@ -2685,11 +2704,19 @@ export function createApp(db: Database, options: AppOptions = {}) {
 
   app.post("/staff/records/:id/cover/suggest", async (c) => {
     const id = Number(c.req.param("id"));
-    const coverId = z.coerce.number().int().positive().parse(c.get("form").coverId);
+    const pick = z.union([
+      z.object({ googleId: z.string().regex(/^[A-Za-z0-9_-]{6,24}$/) }),
+      z.object({ coverId: z.coerce.number().int().positive() }),
+    ]).safeParse(c.get("form"));
+    if (!pick.success) {
+      return c.html(<MessagePage title="Cover" message="That suggested cover could not be fetched." staff />, 400);
+    }
     if (!options.bucket) {
       return c.html(<ErrorPage title="Cover" message="Cover storage is not configured." staff action={{ href: "/staff", label: "Staff home" }} />, 404);
     }
-    const image = await fetchOpenLibraryCoverById(coverId, options.fetch);
+    const image = "googleId" in pick.data
+      ? await fetchGoogleBooksCoverById(pick.data.googleId, options.fetch)
+      : await fetchOpenLibraryCoverById(pick.data.coverId, options.fetch);
     if (!image) {
       return c.html(<MessagePage title="Cover" message="That suggested cover could not be fetched." staff />, 400);
     }
@@ -2738,7 +2765,7 @@ export function createApp(db: Database, options: AppOptions = {}) {
                       <input type="file" name="cover" accept="image/jpeg,image/png,image/webp,image/gif" data-cover-auto />
                     </label>
                   </form>
-                  <p><a href={`/staff/records/${row.id}/cover/suggest?next=covers`}>Suggest from Open Library</a></p>
+                  <p><a href={`/staff/records/${row.id}/cover/suggest?next=covers`}>Find a cover</a></p>
                 </div>
               </li>
             ))}
