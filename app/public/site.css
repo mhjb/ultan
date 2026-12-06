@@ -1521,3 +1521,32 @@ div.email-preview p:last-child { margin-bottom: 0; }
   .account-list form, .account-list form .btn { width: 100%; }
   .account-page .phone-circ-actions .btn { flex: 1 1 10rem; }
 }
+
+/* LBL-6 (a), LBL-10, LBL-12: labels laid out in mm, one row of the four-across roll per printed page. */
+.label-sheet { display: flex; flex-direction: column; gap: var(--space-s3); margin: 0 0 var(--space-s4); }
+.label-row { display: flex; box-sizing: border-box; }
+.label-row .print-label {
+  position: relative;
+  flex: none;
+  box-sizing: border-box;
+  overflow: hidden;
+  outline: 1px solid var(--concrete);
+  background: var(--white);
+  color: var(--ink);
+  font-family: var(--mono);
+  line-height: 1;
+}
+.label-row .el { position: absolute; white-space: pre; }
+.label-row .el.up { writing-mode: vertical-rl; transform: rotate(180deg); }
+.label-row .el.barcode svg { display: block; width: 100%; height: 100%; }
+.label-pick td:first-child { width: 2rem; }
+
+@media print {
+  /* Only the sheet prints: every other box is removed so it takes no pages. */
+  body *:not(:has(.label-sheet)):not(.label-sheet):not(.label-sheet *) { display: none !important; }
+  body, body *:has(.label-sheet) { display: block !important; margin: 0 !important; padding: 0 !important; border: 0 !important; min-height: 0 !important; }
+  .label-sheet { gap: 0; margin: 0; }
+  .label-row { break-after: page; page-break-after: always; }
+  .label-row:last-child { break-after: auto; page-break-after: auto; }
+  .label-row .print-label { outline: none; }
+}

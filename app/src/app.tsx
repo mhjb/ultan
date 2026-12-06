@@ -7,7 +7,7 @@ import { buildGoogleAuthorizeUrl, newToken, pkceChallenge, safeEqual, sha256 } f
 import { lcShapeWarning, lcSortKey, spineLines } from "./domain/call-number.ts";
 import { nextItemBarcode } from "./domain/items.ts";
 import { holdStatusText, holdsToCsv, organizeStaffHolds, queuePosition } from "./domain/holds.ts";
-import { ownershipTemplate, resolveTemplate, spineTemplate, toLabelHtml, toZpl } from "./domain/labels.ts";
+import { labelRows, labelsFor, resolveTemplate, rowWidthMm, spineTemplate, toLabelHtml, toZpl, type LabelData, type LabelKind } from "./domain/labels.ts";
 import {
   authorClusterGroups,
   authorStringClusters,
@@ -2286,6 +2286,8 @@ export function createApp(db: Database, options: AppOptions = {}) {
     const collections = await lookupOptions(db, "collection");
     const defaultBranch = await resolveDefaultBranch(c, branches);
     const openAddCopy = c.req.query("addCopy") === "1";
+    // LBL-12: after a copy is added, offer its labels straight away.
+    const addedCopy = page.holdings.find((holding) => c.req.query("added") && holding.barcode.toLowerCase() === c.req.query("added")!.toLowerCase());
     // CAT-9 / CAT-11: the record's 050/090, else another copy's call number; if neither, look one up after the page loads.
     const copyCallNumber = page.holdings.map((holding) => holding.callNumber).find((value) => value && value.trim()) ?? "";
     const defaultCallNumber = extracted.callNumber || copyCallNumber;
@@ -2294,6 +2296,11 @@ export function createApp(db: Database, options: AppOptions = {}) {
       <Layout title={page.record.title} {...staffShell(c, "/staff/records")}>
         <h1>{page.record.title}</h1>
         {c.req.query("warning") ? <p class="banner">{c.req.query("warning")}</p> : null}
+        {addedCopy ? (
+          <p class="banner good" role="status">
+            Copy {addedCopy.barcode} added. <a href={`/staff/labels?barcode=${encodeURIComponent(addedCopy.barcode)}`}>Print its labels</a>
+          </p>
+        ) : null}
         <p>{page.record.author}</p>
         <form class="stack" method="post" action={`/staff/records/${page.record.id}`} data-marc-form>
           {csrfField(c.get("csrf"))}
@@ -2340,6 +2347,7 @@ export function createApp(db: Database, options: AppOptions = {}) {
                   <td>
                     <div class="row-actions">
                       <a class="btn secondary" href={`/staff/items/${holding.id}/edit`}>Edit</a>
+                      <a class="btn secondary" href={`/staff/labels?barcode=${encodeURIComponent(holding.barcode)}`}>Print labels</a>
                       <a class="btn danger" href={`/staff/items/${holding.id}/delete/confirm`}>Delete</a>
                     </div>
                   </td>
@@ -2572,7 +2580,7 @@ export function createApp(db: Database, options: AppOptions = {}) {
       now: now().toISOString(),
       actor: c.get("email"),
     });
-    return c.redirect(`/staff/records/${recordId}`);
+    return c.redirect(`/staff/records/${recordId}?added=${encodeURIComponent(barcode)}`);
   });
 
   app.post("/staff/records/:id", async (c) => {
@@ -3775,65 +3783,128 @@ export function createApp(db: Database, options: AppOptions = {}) {
     );
   });
 
-  app.get("/staff/labels", async (c) => {
-    const barcode = c.req.query("barcode") ?? "";
-    const item = barcode
-      ? await db.get<{ barcode: string; call_number: string; home_branch: string; title: string }>(
-          `select i.barcode, i.call_number, i.home_branch, r.title
-           from items i join records r on r.id = i.record_id where i.barcode = ? collate nocase`,
-          [barcode],
-        )
-      : undefined;
+  /** LBL-1, LBL-2: the data a copy's labels print, for each barcode found (case-insensitive, CIRC-11), in the order given. */
+  async function labelDataFor(barcodes: string[]): Promise<{ found: LabelData[]; missing: string[] }> {
     const library = await identity(db);
     const address = (await setting(db, "library_address")) ?? "";
-    const data = item
-      ? {
-          libraryShortName: library.shortName,
-          address,
-          barcode: item.barcode,
-          callNumber: item.call_number,
-          spineLines: spineLines(item.call_number, item.home_branch),
-          branchCode: item.home_branch,
-          title: item.title,
-        }
-      : null;
-    const html = data
-      ? `${toLabelHtml(resolveTemplate(spineTemplate(), data))}${toLabelHtml(resolveTemplate(ownershipTemplate(), data))}`
-      : "";
+    const found: LabelData[] = [];
+    const missing: string[] = [];
+    for (const barcode of barcodes) {
+      const item = await db.get<{ barcode: string; call_number: string; home_branch: string; title: string }>(
+        `select i.barcode, i.call_number, i.home_branch, r.title
+         from items i join records r on r.id = i.record_id where i.barcode = ? collate nocase`,
+        [barcode],
+      );
+      if (!item) {
+        missing.push(barcode);
+        continue;
+      }
+      found.push({
+        libraryShortName: library.shortName,
+        address,
+        barcode: item.barcode,
+        callNumber: item.call_number,
+        spineLines: spineLines(item.call_number, item.home_branch),
+        branchCode: item.home_branch,
+        title: item.title,
+      });
+    }
+    return { found, missing };
+  }
+
+  /** Barcodes from ?barcode=a&barcode=b, or several typed into one box separated by spaces or commas. */
+  function labelQuery(c: Context): { barcodes: string[]; kind: LabelKind; start: number } {
+    const barcodes = [...new Set((c.req.queries("barcode") ?? []).flatMap((value) => value.split(/[\s,]+/)).map((value) => value.trim()).filter(Boolean))].slice(0, 100);
+    const kind = z.enum(["both", "spine", "ownership"]).catch("both").parse(c.req.query("kind"));
+    const start = z.coerce.number().int().min(1).max(4).catch(1).parse(c.req.query("start"));
+    return { barcodes, kind, start };
+  }
+
+  function qrSvg(element: { data: string; heightMm: number }): string {
+    return bwipjs.toSVG({ bcid: "qrcode", text: element.data, scale: 1, includetext: false, backgroundcolor: "FFFFFF", barcolor: "000000" });
+  }
+
+  app.get("/staff/labels", async (c) => {
+    const query = labelQuery(c);
+    const { found, missing } = await labelDataFor(query.barcodes);
+    const labels = found.flatMap((data) => labelsFor(query.kind).map((template) => resolveTemplate(template, data)));
+    const rows = labels.length ? labelRows(labels, query.start - 1) : [];
+    const first = labels[0] ?? spineTemplate();
+    const pageWidth = rowWidthMm(first);
+    const sheet = rows
+      .map((row) => `<div class="label-row" style="width:${pageWidth}mm;height:${first.heightMm}mm;gap:${first.gapMm}mm">${row.map((label) => toLabelHtml(label, qrSvg)).join("")}</div>`)
+      .join("");
+    const recent = await db.all<{ barcode: string; call_number: string; title: string; date_acquired: string | null }>(
+      `select i.barcode, i.call_number, r.title, i.date_acquired
+       from items i join records r on r.id = i.record_id order by i.id desc limit 25`,
+    );
+    const chosen = new Set(found.map((data) => data.barcode.toLowerCase()));
+    const zplHref = `/staff/labels.zpl?${new URLSearchParams([...found.map((data): [string, string] => ["barcode", data.barcode]), ["kind", query.kind]]).toString()}`;
     return c.html(
       <Layout title="Labels" {...staffShell(c)}>
         <h1>Labels</h1>
         <form class="stack" method="get" action="/staff/labels">
-          <label class="field">Barcode
-            <input class="short" name="barcode" value={barcode} />
+          <p class="label">Recently added copies</p>
+          {recent.length === 0 ? <p class="empty">No copies yet.</p> : (
+            <table class="copies-table label-pick">
+              <thead>
+                <tr><th></th><th>Barcode</th><th>Call number</th><th>Title</th><th>Added</th></tr>
+              </thead>
+              <tbody>
+                {recent.map((row) => (
+                  <tr>
+                    <td><input type="checkbox" name="barcode" value={row.barcode} id={`pick-${row.barcode}`} checked={chosen.has(row.barcode.toLowerCase())} aria-label={`Print labels for ${row.barcode}`} /></td>
+                    <td class="call"><label for={`pick-${row.barcode}`}>{row.barcode}</label></td>
+                    <td class="call">{row.call_number}</td>
+                    <td><i>{row.title}</i></td>
+                    <td>{row.date_acquired ?? ""}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
+          <label class="field">Other barcodes
+            <input class="medium" name="barcode" value={query.barcodes.filter((barcode) => !recent.some((row) => row.barcode.toLowerCase() === barcode.toLowerCase())).join(" ")} />
+            <span class="field-hint">Separate several with spaces</span>
+          </label>
+          <fieldset class="field">
+            <legend class="label">Print</legend>
+            <label class="inline-check"><input type="radio" name="kind" value="both" checked={query.kind === "both"} /> Barcode and spine labels</label>
+            <label class="inline-check"><input type="radio" name="kind" value="spine" checked={query.kind === "spine"} /> Spine labels only</label>
+            <label class="inline-check"><input type="radio" name="kind" value="ownership" checked={query.kind === "ownership"} /> Barcode labels only</label>
+          </fieldset>
+          <label class="field">Start at label
+            <select class="short" name="start">
+              {[1, 2, 3, 4].map((column) => <option value={String(column)} selected={column === query.start}>{column === 1 ? "1 (a fresh row)" : String(column)}</option>)}
+            </select>
+            <span class="field-hint">Counting from the left of the roll, for a row that is partly used</span>
           </label>
           <button class="btn primary" type="submit">Preview</button>
         </form>
-        {html ? <div class="labels" dangerouslySetInnerHTML={{ __html: html }} /> : null}
-        {item ? <p><a href={`/staff/labels.zpl?barcode=${encodeURIComponent(item.barcode)}`}>Download .zpl</a></p> : null}
+        {missing.length ? <p class="banner">Not in the catalogue: {missing.join(", ")}</p> : null}
+        {sheet ? (
+          <>
+            <p class="label">Preview</p>
+            <style>{`@page { size: ${pageWidth}mm ${first.heightMm}mm; margin: 0; }`}</style>
+            <div class="label-sheet" dangerouslySetInnerHTML={{ __html: sheet }} />
+            <div class="row-actions">
+              <button class="btn primary" type="button" data-print-labels>Print</button>
+              <a href={zplHref}>Download .zpl</a>
+            </div>
+            <p class="field-hint">Print to the label printer with margins set to none and scale at 100%. Each row of the roll is one page, {pageWidth} × {first.heightMm} mm.</p>
+            <script src="/labels.js" defer />
+          </>
+        ) : null}
       </Layout>,
     );
   });
 
   app.get("/staff/labels.zpl", async (c) => {
-    const barcode = z.string().min(1).parse(c.req.query("barcode"));
-    const item = await db.get<{ barcode: string; call_number: string; home_branch: string; title: string }>(
-      `select i.barcode, i.call_number, i.home_branch, r.title
-       from items i join records r on r.id = i.record_id where i.barcode = ? collate nocase`,
-      [barcode],
-    );
-    if (!item) return c.html(<ErrorPage title="Labels" message="That barcode is not in the catalogue." staff action={{ href: "/staff/labels", label: "Back" }} />, 404);
-    const library = await identity(db);
-    const data = {
-      libraryShortName: library.shortName,
-      address: (await setting(db, "library_address")) ?? "",
-      barcode: item.barcode,
-      callNumber: item.call_number,
-      spineLines: spineLines(item.call_number, item.home_branch),
-      branchCode: item.home_branch,
-      title: item.title,
-    };
-    const zpl = `${toZpl(resolveTemplate(ownershipTemplate(), data))}\n${toZpl(resolveTemplate(spineTemplate(), data))}`;
+    const query = labelQuery(c);
+    z.string().min(1).parse(query.barcodes[0]);
+    const { found } = await labelDataFor(query.barcodes);
+    if (found.length === 0) return c.html(<ErrorPage title="Labels" message="That barcode is not in the catalogue." staff action={{ href: "/staff/labels", label: "Back" }} />, 404);
+    const zpl = found.flatMap((data) => labelsFor(query.kind).map((template) => toZpl(resolveTemplate(template, data)))).join("\n");
     return c.text(zpl, 200, { "content-type": "text/plain; charset=utf-8" });
   });
 

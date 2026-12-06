@@ -6,7 +6,7 @@ import { calendarDate, dueInstant, shouldRunDailyJob } from "../../src/domain/cl
 import { decideCheckout, decideRenewal, itemStatus, type CheckoutInput } from "../../src/domain/circulation.ts";
 import { loanIdsToAnonymise, registrationIsApproved } from "../../src/domain/patrons.ts";
 import { isbn10To13, isbn13To10, isIsbn } from "../../src/domain/isbn.ts";
-import { labelRow, ownershipTemplate, resolveTemplate, toZpl } from "../../src/domain/labels.ts";
+import { labelRow, labelRows, labelsFor, ownershipTemplate, resolveTemplate, rowWidthMm, spineTemplate, toLabelHtml, toZpl } from "../../src/domain/labels.ts";
 import { nextItemBarcode } from "../../src/domain/items.ts";
 import { extractRecord, linkExactHeadings, marcFromLines, marcFromQuickForm, normaliseHeading, overlayMarc } from "../../src/domain/marc.ts";
 import { noticeForLoan, renderNotice } from "../../src/domain/notices.ts";
@@ -166,6 +166,34 @@ describe("notices, labels, brand", () => {
     });
     expect(toZpl(resolved)).toContain("^FD2026-0001^FS");
     expect(labelRow([resolved, resolved], 1)).toHaveLength(3);
+  });
+
+  it("LBL-1 stacks spine lines across the label so they read up the spine", () => {
+    const resolved = resolveTemplate(spineTemplate(), {
+      libraryShortName: "Library",
+      address: "",
+      barcode: "2026-0001",
+      callNumber: "BS2095 .H86 2017",
+      spineLines: ["BS2095", ".H86", "2017"],
+      branchCode: "NORTH",
+      title: "Example",
+    });
+    const lines = resolved.elements.filter((element) => element.type === "text" && element.bold);
+    expect(lines.map((element) => element.xMm)).toEqual([8, 8 + 3.2, 8 + 6.4]);
+    expect(new Set(lines.map((element) => element.yMm)).size).toBe(1);
+    expect(toZpl(resolved)).toContain("^A0B");
+    expect(toLabelHtml(resolved)).toContain('class="el up"');
+  });
+
+  it("LBL-12 prints the pair, spines only or barcodes only, across rows of four", () => {
+    expect(labelsFor("both").map((template) => template.name)).toEqual(["ownership", "spine"]);
+    expect(labelsFor("spine").map((template) => template.name)).toEqual(["spine"]);
+    expect(labelsFor("ownership").map((template) => template.name)).toEqual(["ownership"]);
+    const six = Array.from({ length: 6 }, () => spineTemplate());
+    expect(labelRows(six, 0).map((row) => row.length)).toEqual([4, 2]);
+    expect(labelRows(six.slice(0, 2), 3).map((row) => row.length)).toEqual([4, 1]);
+    expect(rowWidthMm(spineTemplate())).toBe(86);
+    expect(toLabelHtml(ownershipTemplate(), () => "<svg></svg>")).toContain("<svg></svg>");
   });
 
   it("OPAC-6 builds an APA citation", () => {
