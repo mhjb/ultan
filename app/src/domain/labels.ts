@@ -8,6 +8,8 @@ export type LabelElement =
       bold?: boolean;
       /** 90 turns the text to read up the spine (LBL-1): bottom to top. */
       rotate?: 0 | 90;
+      /** LBL-2: wrap the text within this width, so a long address stays on the label. */
+      wMm?: number;
     }
   | {
       type: "barcode";
@@ -114,7 +116,8 @@ export function toZpl(template: LabelTemplate): string {
       const heightDots = mmToDots(element.fontPt * 0.35);
       // B is ZPL's 270° orientation: the text reads from bottom to top.
       const orientation = element.rotate === 90 ? "B" : "N";
-      lines.push(`^FO${x},${y}^A0${orientation},${heightDots},${heightDots}^FD${escapeZpl(element.text)}^FS`);
+      const block = element.wMm !== undefined && element.rotate !== 90 ? `^FB${mmToDots(element.wMm)},3,0,L,0` : "";
+      lines.push(`^FO${x},${y}^A0${orientation},${heightDots},${heightDots}${block}^FD${escapeZpl(element.text)}^FS`);
     } else if (element.type === "barcode" && element.symbology === "qrcode") {
       const magnification = Math.max(1, Math.round(element.heightMm / 6));
       lines.push(`^FO${x},${y}^BQN,2,${magnification}^FDLA,${escapeZpl(element.data)}^FS`);
@@ -146,7 +149,8 @@ export function toLabelHtml(
   const boxes = template.elements.map((element) => {
     if (element.type === "text") {
       const up = element.rotate === 90 ? " up" : "";
-      return `<div class="el${up}" style="left:${element.xMm}mm;top:${element.yMm}mm;font-size:${element.fontPt}pt;font-weight:${element.bold ? 600 : 400}">${escapeHtml(element.text)}</div>`;
+      const wrap = element.wMm !== undefined ? `;width:${element.wMm}mm;white-space:normal;overflow-wrap:anywhere` : "";
+      return `<div class="el${up}" style="left:${element.xMm}mm;top:${element.yMm}mm;font-size:${element.fontPt}pt;font-weight:${element.bold ? 600 : 400}${wrap}">${escapeHtml(element.text)}</div>`;
     }
     if (element.type === "barcode") {
       const inner = renderBarcode ? renderBarcode(element) : escapeHtml(element.data);
@@ -169,8 +173,8 @@ export function spineTemplate(): LabelTemplate {
     gapMm: 2,
     columns: 4,
     elements: [
-      { type: "text", xMm: 2, yMm: 4, text: "{{library.shortName}}", fontPt: 7, rotate: 90 },
-      { type: "text", xMm: 8, yMm: 4, text: "{{callnumber.lines}}", fontPt: 8, bold: true, rotate: 90 },
+      { type: "text", xMm: 2, yMm: 3, text: "{{library.shortName}}", fontPt: 7, rotate: 90 },
+      { type: "text", xMm: 6, yMm: 3, text: "{{callnumber.lines}}", fontPt: 9, bold: true, rotate: 90 },
     ],
   };
 }
@@ -183,10 +187,10 @@ export function ownershipTemplate(): LabelTemplate {
     gapMm: 2,
     columns: 4,
     elements: [
-      { type: "text", xMm: 2, yMm: 2, text: "{{library.shortName}}", fontPt: 7, bold: true },
-      { type: "text", xMm: 2, yMm: 6, text: "{{library.address}}", fontPt: 6 },
-      { type: "barcode", xMm: 4, yMm: 14, symbology: "qrcode", data: "{{barcode}}", heightMm: 16, humanReadable: false },
-      { type: "text", xMm: 2, yMm: 34, text: "{{barcode}}", fontPt: 7 },
+      { type: "text", xMm: 2, yMm: 2, text: "{{library.shortName}}", fontPt: 7, bold: true, wMm: 16 },
+      { type: "text", xMm: 2, yMm: 5.5, text: "{{library.address}}", fontPt: 6, wMm: 16 },
+      { type: "barcode", xMm: 3, yMm: 15, symbology: "qrcode", data: "{{barcode}}", heightMm: 14, humanReadable: false },
+      { type: "text", xMm: 2, yMm: 33, text: "{{barcode}}", fontPt: 7 },
     ],
   };
 }

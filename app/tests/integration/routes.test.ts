@@ -686,6 +686,7 @@ describe("node entry", () => {
     expect(record).toContain('href="/staff/labels?barcode=2026-0001"');
     const empty = await (await app.request("http://example.org.nz/staff/labels", { headers: { cookie: staff.cookie } })).text();
     expect(empty).toContain("Recently added copies");
+    expect(empty).toContain('href="/staff/records/1"');
     expect(empty.indexOf("2026-0002")).toBeLessThan(empty.indexOf("2026-0001"));
     expect(empty).not.toContain("label-sheet");
     const both = await (await app.request("http://example.org.nz/staff/labels?barcode=2026-0001&barcode=2026-0002&kind=both&start=1", { headers: { cookie: staff.cookie } })).text();
@@ -698,6 +699,7 @@ describe("node entry", () => {
     expect(spines.match(/class="label-row"/g)).toHaveLength(2);
     expect(spines).not.toContain('class="el barcode"');
     expect(spines).toContain("BS2095");
+    expect(spines).not.toContain(">NORTH<");
     const barcodes = await (await app.request("http://example.org.nz/staff/labels?barcode=2026-0001&kind=ownership", { headers: { cookie: staff.cookie } })).text();
     expect(barcodes.match(/<article class="print-label"/g)).toHaveLength(1);
     expect(barcodes).toMatch(/class="el barcode"[^>]*><svg/);
