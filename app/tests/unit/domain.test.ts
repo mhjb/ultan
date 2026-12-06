@@ -156,6 +156,7 @@ describe("notices, labels, brand", () => {
 
   it("LBL-2 puts the barcode text in the QR field", () => {
     const resolved = resolveTemplate(ownershipTemplate(), {
+      libraryName: "Example Library",
       libraryShortName: "Library",
       address: "1 Example Street",
       barcode: "2026-0001",
@@ -168,8 +169,9 @@ describe("notices, labels, brand", () => {
     expect(labelRow([resolved, resolved], 1)).toHaveLength(3);
   });
 
-  it("LBL-1 stacks spine lines across the label so they read up the spine", () => {
+  it("LBL-1 stacks spine lines leftwards so they read down the spine", () => {
     const resolved = resolveTemplate(spineTemplate(), {
+      libraryName: "Example Library",
       libraryShortName: "Library",
       address: "",
       barcode: "2026-0001",
@@ -178,26 +180,30 @@ describe("notices, labels, brand", () => {
       branchCode: "NORTH",
       title: "Example",
     });
-    const lines = resolved.elements.filter((element) => element.type === "text" && element.bold);
-    [6, 9.6, 13.2].forEach((x, index) => expect(lines[index]?.xMm).toBeCloseTo(x));
+    const lines = resolved.elements.filter((element) => element.type === "text" && element.text !== "Example Library");
+    [11.5, 7.9, 4.3].forEach((x, index) => expect(lines[index]?.xMm).toBeCloseTo(x));
     expect(lines).toHaveLength(3);
     expect(new Set(lines.map((element) => element.yMm)).size).toBe(1);
-    expect(toZpl(resolved)).toContain("^A0B");
-    expect(toLabelHtml(resolved)).toContain('class="el up"');
+    expect(toZpl(resolved)).toContain("^A0R");
+    expect(toLabelHtml(resolved)).toContain('class="el down"');
   });
 
   it("LBL-2 wraps the address within the label", () => {
     const resolved = resolveTemplate(ownershipTemplate(), {
+      libraryName: "Example Library",
       libraryShortName: "Example Library",
-      address: "1 Example Street, Example Town 1234",
+      address: "8 Example Street, Example City",
       barcode: "2026-0001",
       callNumber: "",
       spineLines: [],
       branchCode: "NORTH",
       title: "Example",
     });
-    expect(toZpl(resolved)).toContain("^FB128,3,0,L,0");
-    expect(toLabelHtml(resolved)).toContain("width:16mm");
+    expect(toZpl(resolved)).toContain("^FB144,3,0,C,0");
+    expect(toZpl(resolved)).toContain("8 Example Street\\&Example City");
+    expect(toLabelHtml(resolved)).toContain("width:18mm");
+    const address = resolved.elements.find((element) => element.type === "text" && element.text.startsWith("8 Example"));
+    expect(address?.type === "text" && address.text).toContain("\n");
   });
 
   it("LBL-12 prints the pair, spines only or barcodes only, across rows of four", () => {
@@ -207,7 +213,7 @@ describe("notices, labels, brand", () => {
     const six = Array.from({ length: 6 }, () => spineTemplate());
     expect(labelRows(six, 0).map((row) => row.length)).toEqual([4, 2]);
     expect(labelRows(six.slice(0, 2), 3).map((row) => row.length)).toEqual([4, 1]);
-    expect(rowWidthMm(spineTemplate())).toBe(86);
+    expect(rowWidthMm(spineTemplate())).toBe(89);
     expect(toLabelHtml(ownershipTemplate(), () => "<svg></svg>")).toContain("<svg></svg>");
   });
 

@@ -68,6 +68,7 @@ const SETTING_KEYS = [
   "main_branch",
   "contact_email",
   "library_address",
+  "label_address",
   "opening_hours",
   "timezone",
   "card_prefix",
@@ -823,6 +824,7 @@ export function registerFinish(
       main_branch: "Main branch",
       contact_email: "Contact email",
       library_address: "Address",
+      label_address: "Label address",
       opening_hours: "Opening hours",
       timezone: "Time zone",
       card_prefix: "Card number prefix",
@@ -850,6 +852,7 @@ export function registerFinish(
       main_branch: "Default for returns, new copies and pickup",
       contact_email: "Public contact address",
       library_address: "Shown on the home page",
+      label_address: "Short address for labels, for example street and city. Labels use the address above when this is blank.",
       opening_hours: "Shown on the home page and account",
       timezone: "Used for due dates and notices",
       card_prefix: "Prefix for new card numbers",
@@ -859,7 +862,7 @@ export function registerFinish(
       notices_enabled: "Email due-date and overdue notices each morning. Leave off while another system still sends them.",
     };
     const groups: { legend: string; keys: (typeof SETTING_KEYS)[number][] }[] = [
-      { legend: "Library", keys: ["library_name", "library_short_name", "main_branch", "contact_email", "library_address", "opening_hours", "timezone"] },
+      { legend: "Library", keys: ["library_name", "library_short_name", "main_branch", "contact_email", "library_address", "label_address", "opening_hours", "timezone"] },
       { legend: "Cards and borrowers", keys: ["card_prefix", "auto_approve_domains", "retention_years"] },
       { legend: "Notices", keys: ["notices_enabled", "due_soon_days", "overdue_days"] },
       { legend: "Desk and phone", keys: ["phone_circ_open", "desk_sound", "auto_lc_subjects", "analytics_token", "copy_sources"] },
