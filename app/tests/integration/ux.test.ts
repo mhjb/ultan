@@ -986,7 +986,7 @@ describe("UI review behaviours", () => {
     expect(newerAt).toBeLessThan(olderAt);
   });
 
-  it("OPAC-7 staff needs-a-cover queue suggests and accepts an Open Library cover", async () => {
+  it("OPAC-7 staff needs-a-cover queue suggests Google Books and Open Library covers and accepts either", async () => {
     const db = await database();
     const recordId = await insertRecord(db, marcFromQuickForm({
       title: "Archaeology and the old testament world",
@@ -1033,6 +1033,7 @@ describe("UI review behaviours", () => {
       },
     };
     const jpeg = Uint8Array.of(0xff, 0xd8, 0xff);
+    const png = Uint8Array.of(0x89, 0x50, 0x4e, 0x47);
     const staff = await session(db, { token: "staff-cover", email: "staff@example.org.nz", role: "admin" });
     const app = createApp(db, {
       now: () => now,
@@ -1047,6 +1048,14 @@ describe("UI review behaviours", () => {
         if (url.includes("covers.openlibrary.org/b/id/6638730")) {
           return new Response(jpeg, { headers: { "content-type": "image/jpeg" } });
         }
+        if (url.includes("googleapis.com/books/v1/volumes")) {
+          return Response.json({
+            items: [{ id: "gbVolume01", volumeInfo: { title: "Archaeology and the Old Testament World", authors: ["John Gray"], imageLinks: { thumbnail: "http://books.google.com/books/content?id=gbVolume01" } } }],
+          });
+        }
+        if (url.startsWith("https://books.google.com/books/content?id=gbVolume01")) {
+          return new Response(png, { headers: { "content-type": "image/png" } });
+        }
         return new Response("no", { status: 404 });
       },
     });
@@ -1059,6 +1068,19 @@ describe("UI review behaviours", () => {
     })).text();
     expect(suggest).toContain("Use this");
     expect(suggest).toContain("/staff/covers/ol/6638730");
+    expect(suggest).toContain("/staff/covers/gb/gbVolume01");
+    expect(suggest).toContain("Google Books");
+    expect(suggest).toContain("Open Library");
+    const thumb = await app.request("http://example.org.nz/staff/covers/gb/gbVolume01", { headers: { cookie: staff.cookie } });
+    expect(thumb.headers.get("content-type")).toBe("image/png");
+    const pickGoogle = await app.request(`http://example.org.nz/staff/records/${recordId}/cover/suggest`, {
+      method: "POST",
+      headers: { cookie: staff.cookie, "content-type": "application/x-www-form-urlencoded" },
+      body: `csrf=${staff.csrf}&googleId=gbVolume01`,
+      redirect: "manual",
+    });
+    expect(pickGoogle.status).toBe(302);
+    expect(stored.get(`covers/record/${recordId}`)?.type).toBe("image/png");
     const accept = await app.request(`http://example.org.nz/staff/records/${recordId}/cover/suggest`, {
       method: "POST",
       headers: { cookie: staff.cookie, "content-type": "application/x-www-form-urlencoded" },

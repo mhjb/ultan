@@ -3,6 +3,9 @@ import {
   coverImageUrl,
   fetchCover,
   fetchCoverForRecord,
+  fetchGoogleBooksCoverById,
+  googleCoverUrl,
+  suggestGoogleBooksCovers,
   suggestOpenLibraryCovers,
 } from "../../src/services/covers.ts";
 
@@ -132,5 +135,58 @@ describe("OPAC-7 cover lookup", () => {
     expect(suggestions).toHaveLength(2);
     expect(suggestions[0]?.coverId).toBe(6638730);
     expect(suggestions[0]?.thumbUrl).toContain("/b/id/6638730-M.jpg");
+  });
+
+  it("suggests Google Books covers for staff by title and author surname", async () => {
+    let searchUrl = "";
+    const suggestions = await suggestGoogleBooksCovers("Archaeology and the Old Testament world / John Gray.", "Gray, John", {
+      googleApiKey: "test-key",
+      limit: 2,
+      fetchImpl: async (input) => {
+        const url = String(input);
+        if (url.includes("googleapis.com")) {
+          searchUrl = url;
+          return Response.json({
+            items: [
+              { id: "abcDEF123_-", volumeInfo: { title: "Archaeology and the Old Testament World", authors: ["John Gray"], imageLinks: { thumbnail: "http://books.google.com/books/content?id=abcDEF123_-" } } },
+              { id: "noImage0001", volumeInfo: { title: "No image" } },
+              { id: "bad id!", volumeInfo: { imageLinks: { thumbnail: "http://books.google.com/x" } } },
+              { id: "abcDEF123_-", volumeInfo: { imageLinks: { thumbnail: "http://books.google.com/dup" } } },
+              { id: "second00002", volumeInfo: { title: "Second", imageLinks: { smallThumbnail: "http://books.google.com/y" } } },
+              { id: "third000003", volumeInfo: { title: "Third", imageLinks: { thumbnail: "http://books.google.com/z" } } },
+            ],
+          });
+        }
+        return new Response("no", { status: 404 });
+      },
+    });
+    const q = new URL(searchUrl).searchParams;
+    expect(q.get("q")).toBe('intitle:"Archaeology and the Old Testament world" inauthor:Gray');
+    expect(q.get("key")).toBe("test-key");
+    expect(suggestions.map((row) => row.volumeId)).toEqual(["abcDEF123_-", "second00002"]);
+    expect(suggestions[0]?.author).toBe("John Gray");
+    expect(suggestions[0]?.thumbUrl).toBe("https://books.google.com/books/content?id=abcDEF123_-&printsec=frontcover&img=1&zoom=1");
+  });
+
+  it("returns no Google Books suggestions when the search fails", async () => {
+    const suggestions = await suggestGoogleBooksCovers("Archaeology", "", {
+      fetchImpl: async () => new Response("quota", { status: 429 }),
+    });
+    expect(suggestions).toEqual([]);
+  });
+
+  it("fetches a Google Books cover only for a plausible volume id", async () => {
+    expect(googleCoverUrl("../../evil")).toBeNull();
+    expect(googleCoverUrl("x")).toBeNull();
+    const calls: string[] = [];
+    const fetchImpl: typeof fetch = async (input) => {
+      calls.push(String(input));
+      return new Response(JPEG, { headers: { "content-type": "image/jpeg" } });
+    };
+    expect(await fetchGoogleBooksCoverById("bad/id", fetchImpl)).toBeNull();
+    expect(calls).toEqual([]);
+    const cover = await fetchGoogleBooksCoverById("abcDEF123_-", fetchImpl);
+    expect(cover?.bytes).toEqual(JPEG);
+    expect(calls[0]).toContain("https://books.google.com/books/content?id=abcDEF123_-");
   });
 });

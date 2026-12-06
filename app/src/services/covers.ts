@@ -7,7 +7,10 @@ const MAX_REDIRECTS = 2;
 
 const googleBooksSchema = z.object({
   items: z.array(z.object({
+    id: z.string().optional(),
     volumeInfo: z.object({
+      title: z.string().optional(),
+      authors: z.array(z.string()).optional(),
       imageLinks: z.object({
         thumbnail: z.string().optional(),
         smallThumbnail: z.string().optional(),
@@ -32,6 +35,15 @@ export type CoverSuggestion = {
   author: string;
   thumbUrl: string;
 };
+
+export type GoogleCoverSuggestion = {
+  volumeId: string;
+  title: string;
+  author: string;
+  thumbUrl: string;
+};
+
+const GOOGLE_VOLUME_ID = /^[A-Za-z0-9_-]{6,24}$/;
 
 export type FetchCoverOptions = {
   googleApiKey?: string;
@@ -123,6 +135,61 @@ export async function suggestOpenLibraryCovers(
     if (out.length >= limit) break;
   }
   return out;
+}
+
+/** Google Books search suggestions for staff to pick a cover (title and author). */
+export async function suggestGoogleBooksCovers(
+  title: string,
+  author: string,
+  options: { googleApiKey?: string; fetchImpl?: typeof fetch; limit?: number } = {},
+): Promise<GoogleCoverSuggestion[]> {
+  const fetchImpl = options.fetchImpl ?? fetch;
+  const limit = options.limit ?? 3;
+  const qTitle = searchTerm(title.split(/\s[:/;=]\s?/)[0] ?? "");
+  if (!qTitle) return [];
+  const qAuthor = searchTerm(author.split(",")[0] ?? "").split(" ").at(-1) ?? "";
+  const url = new URL("https://www.googleapis.com/books/v1/volumes");
+  url.searchParams.set("q", qAuthor ? `intitle:"${qTitle}" inauthor:${qAuthor}` : `intitle:"${qTitle}"`);
+  url.searchParams.set("printType", "books");
+  url.searchParams.set("maxResults", String(Math.max(limit * 2, 5)));
+  if (options.googleApiKey) url.searchParams.set("key", options.googleApiKey);
+  const parsed = googleBooksSchema.safeParse(await readJson(fetchImpl, url.toString()));
+  if (!parsed.success) return [];
+  const out: GoogleCoverSuggestion[] = [];
+  const seen = new Set<string>();
+  for (const item of parsed.data.items ?? []) {
+    const volumeId = item.id ?? "";
+    const links = item.volumeInfo?.imageLinks;
+    if (!GOOGLE_VOLUME_ID.test(volumeId) || seen.has(volumeId) || !(links?.thumbnail || links?.smallThumbnail)) continue;
+    seen.add(volumeId);
+    out.push({
+      volumeId,
+      title: item.volumeInfo?.title ?? title,
+      author: item.volumeInfo?.authors?.[0] ?? author,
+      thumbUrl: googleCoverUrl(volumeId) ?? "",
+    });
+    if (out.length >= limit) break;
+  }
+  return out;
+}
+
+/** Front-cover image URL for a Google Books volume id, or null if the id is not plausible. */
+export function googleCoverUrl(volumeId: string): string | null {
+  if (!GOOGLE_VOLUME_ID.test(volumeId)) return null;
+  const url = new URL("https://books.google.com/books/content");
+  url.searchParams.set("id", volumeId);
+  url.searchParams.set("printsec", "frontcover");
+  url.searchParams.set("img", "1");
+  url.searchParams.set("zoom", "1");
+  return url.toString();
+}
+
+export async function fetchGoogleBooksCoverById(
+  volumeId: string,
+  fetchImpl: typeof fetch = fetch,
+): Promise<CoverBytes | null> {
+  const url = googleCoverUrl(volumeId);
+  return url ? readImage(fetchImpl, url) : null;
 }
 
 export async function fetchOpenLibraryCoverById(
@@ -227,6 +294,10 @@ async function request(fetchImpl: typeof fetch, url: string): Promise<Response |
   } finally {
     clearTimeout(timer);
   }
+}
+
+function searchTerm(value: string): string {
+  return value.replace(/[^\p{L}\p{N}\s'-]+/gu, " ").replace(/\s+/g, " ").trim().slice(0, 100);
 }
 
 function escapeXml(value: string): string {
