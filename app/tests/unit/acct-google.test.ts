@@ -59,7 +59,12 @@ describe("ACCT-1 Google identity token", () => {
     const token = `${header}.${payload}.${encode(signature)}`;
     const profile = await verifyGoogleIdToken(token, clientId, now, [{ ...jwk, kid: "test-key" }]);
     expect(profile?.email).toBe("ada@example.org.nz");
-    const broken = `${token.slice(0, -2)}aa`;
+    // Flip a bit in the signature bytes. Rewriting the last base64url
+    // characters is not enough: the final character carries 4 padding bits
+    // that atob ignores, so about 1 run in 256 left the signature unchanged.
+    const tampered = signature.slice();
+    tampered[0] ^= 0x01;
+    const broken = `${header}.${payload}.${encode(tampered)}`;
     expect(await verifyGoogleIdToken(broken, clientId, now, [{ ...jwk, kid: "test-key" }])).toBeNull();
   });
 });
