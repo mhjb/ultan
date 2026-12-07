@@ -1568,8 +1568,9 @@ div.email-preview p:last-child { margin-bottom: 0; }
 @media print {
   /* Only the sheet prints: every other box is removed so it takes no pages. */
   body *:not(:has(.label-sheet)):not(.label-sheet):not(.label-sheet *) { display: none !important; }
-  body, body *:has(.label-sheet) { display: block !important; margin: 0 !important; padding: 0 !important; border: 0 !important; min-height: 0 !important; position: static !important; }
-  .label-sheet { gap: 0; margin: 0; }
+  body, body *:has(.label-sheet) { display: block !important; margin: 0 !important; padding: 0 !important; border: 0 !important; min-height: 0 !important; position: static !important; width: auto !important; max-width: none !important; overflow: visible !important; }
+  /* On screen the sheet scrolls sideways inside the panel; in print that scroll box clipped the fourth label. */
+  .label-sheet { gap: 0; margin: 0; overflow: visible !important; width: auto !important; max-width: none !important; }
   .label-row { break-after: page; page-break-after: always; }
   .label-row:last-child { break-after: auto; page-break-after: auto; }
   .label-row .print-label { outline: none; }
