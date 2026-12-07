@@ -199,7 +199,8 @@ describe("notices, labels, brand", () => {
       branchCode: "NORTH",
       title: "Example",
     });
-    expect(toZpl(resolved)).toContain("^FB144,3,0,C,0");
+    expect(toZpl(resolved)).toContain("^FB144,2,0,C,0");
+    expect(toLabelHtml(resolved)).toContain("max-height:2em;overflow:hidden");
     expect(toZpl(resolved)).toContain("8 Example Street\\&Example City");
     expect(toLabelHtml(resolved)).toContain("width:18mm");
     const address = resolved.elements.find((element) => element.type === "text" && element.text.startsWith("8 Example"));

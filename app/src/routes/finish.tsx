@@ -852,7 +852,7 @@ export function registerFinish(
       main_branch: "Default for returns, new copies and pickup",
       contact_email: "Public contact address",
       library_address: "Shown on the home page",
-      label_address: "Short address for labels, for example street and city. Labels use the address above when this is blank.",
+      label_address: "Short address for labels, for example street and city: about two short lines fit. Labels use the address above when this is blank.",
       opening_hours: "Shown on the home page and account",
       timezone: "Used for due dates and notices",
       card_prefix: "Prefix for new card numbers",
