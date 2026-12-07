@@ -51,6 +51,9 @@ const DOTS_PER_MM = 8;
 /** LBL-9: the gap between labels across the roll, measured on the PC42t stock (20 mm labels on a 23 mm pitch). */
 export const ROLL_GAP_MM = 3;
 
+/** LBL-1: the widest the spine text block may be across a 20 mm label. */
+const SPINE_BLOCK_MM = 18;
+
 export function mmToDots(mm: number): number {
   return Math.round(mm * DOTS_PER_MM);
 }
@@ -97,11 +100,12 @@ export function resolveTemplate(template: LabelTemplate, data: LabelData): Label
         ? [...data.libraryName.split(/\s+/).filter(Boolean), ...data.spineLines]
         : data.spineLines;
       // More than five lines do not fit across a 20 mm label at 9 pt, so step down to 8 pt.
-      const small = lines.length > 5;
-      const fontPt = small ? Math.min(element.fontPt, 8) : element.fontPt;
+      // Rotated, centred lines (the old Koha spine) form one block centred across the label: shrink the text
+      // until the block fits within 18 mm, then start the rightmost line so the block sits in the middle.
+      const centred = element.rotate === 90 && element.align === "center";
+      const fontPt = centred ? Math.min(element.fontPt, Math.floor((SPINE_BLOCK_MM / (0.4 * lines.length)) * 2 + 1e-9) / 2) : element.fontPt;
       const lineHeight = fontPt * 0.4;
-      // Six 8 pt lines need 19.2 mm, so shift the rotated block 1.3 mm right to keep the last line on the label.
-      const startX = small && element.rotate === 90 ? element.xMm + 1.3 : element.xMm;
+      const startX = centred ? (template.widthMm + lines.length * lineHeight) / 2 - lineHeight : element.xMm;
       // Text that reads down the spine stacks its lines right to left; level text stacks them downwards.
       lines.forEach((line, index) => {
         elements.push(
@@ -183,7 +187,7 @@ export function toLabelHtml(
       // Rotated text runs along wMm (vertical-rl), so it takes a height, and text-align centres it down the label.
       const along = element.wMm !== undefined && element.rotate === 90 ? `;height:${element.wMm}mm${centre}` : "";
       const wrap = element.wMm !== undefined && element.rotate !== 90 ? `;width:${element.wMm}mm;white-space:pre-line;overflow-wrap:anywhere${centre}${clip}` : "";
-      return `<div class="el${down}" style="left:${element.xMm}mm;top:${element.yMm}mm;font-size:${element.fontPt}pt;font-weight:${element.bold ? 600 : 400}${wrap}${along}">${escapeHtml(element.text)}</div>`;
+      return `<div class="el${down}" style="left:${element.xMm}mm;top:${element.yMm}mm;font-size:${element.fontPt}pt;font-weight:${element.bold ? 700 : 400}${wrap}${along}">${escapeHtml(element.text)}</div>`;
     }
     if (element.type === "barcode") {
       const inner = renderBarcode ? renderBarcode(element) : escapeHtml(element.data);
@@ -206,7 +210,7 @@ export function spineTemplate(): LabelTemplate {
     gapMm: ROLL_GAP_MM,
     columns: 4,
     elements: [
-      { type: "text", xMm: 15.5, yMm: 2, text: "{{spine.lines}}", fontPt: 9, rotate: 90, wMm: 36, align: "center" },
+      { type: "text", xMm: 15.5, yMm: 2, text: "{{spine.lines}}", fontPt: 8.5, bold: true, rotate: 90, wMm: 36, align: "center" },
     ],
   };
 }
@@ -219,10 +223,10 @@ export function ownershipTemplate(): LabelTemplate {
     gapMm: ROLL_GAP_MM,
     columns: 4,
     elements: [
-      { type: "text", xMm: 1, yMm: 2.5, text: "{{library.name}}", fontPt: 9, wMm: 18, maxLines: 2, align: "center" },
-      { type: "text", xMm: 1, yMm: 9.5, text: "{{library.address}}", fontPt: 6, wMm: 18, maxLines: 2, align: "center" },
-      { type: "barcode", xMm: 2.5, yMm: 14.5, symbology: "qrcode", data: "{{barcode}}", heightMm: 15, humanReadable: false },
-      { type: "text", xMm: 1, yMm: 30, text: "{{barcode}}", fontPt: 8, bold: true, wMm: 18, align: "center" },
+      { type: "text", xMm: 1, yMm: 2, text: "{{library.name}}", fontPt: 8.5, bold: true, wMm: 18, maxLines: 2, align: "center" },
+      { type: "text", xMm: 1, yMm: 9, text: "{{library.address}}", fontPt: 6.5, bold: true, wMm: 18, maxLines: 2, align: "center" },
+      { type: "barcode", xMm: 1, yMm: 14, symbology: "qrcode", data: "{{barcode}}", heightMm: 18, humanReadable: false },
+      { type: "text", xMm: 1, yMm: 32.5, text: "{{barcode}}", fontPt: 8.5, bold: true, wMm: 18, align: "center" },
     ],
   };
 }

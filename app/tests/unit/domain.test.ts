@@ -182,7 +182,8 @@ describe("notices, labels, brand", () => {
     });
     const lines = resolved.elements.filter((element) => element.type === "text");
     expect(lines.map((element) => element.type === "text" && element.text)).toEqual(["Example", "Library", "BS2095", ".H86", "2017"]);
-    [15.5, 11.9, 8.3, 4.7, 1.1].forEach((x, index) => expect(lines[index]?.xMm).toBeCloseTo(x));
+    [15.1, 11.7, 8.3, 4.9, 1.5].forEach((x, index) => expect(lines[index]?.xMm).toBeCloseTo(x));
+    expect(lines.every((element) => element.type === "text" && element.bold && element.fontPt === 8.5)).toBe(true);
     expect(new Set(lines.map((element) => element.yMm)).size).toBe(1);
     expect(toZpl(resolved)).toContain("^A0R");
     expect(toZpl(resolved)).toContain("^FB288,1,0,C,0");
@@ -190,7 +191,7 @@ describe("notices, labels, brand", () => {
     expect(toLabelHtml(resolved)).toContain("height:36mm;text-align:center");
   });
 
-  it("LBL-1 steps the spine down to 8 pt when there are more than five lines", () => {
+  it("LBL-1 shrinks the spine text so six lines fit across the label, centred", () => {
     const resolved = resolveTemplate(spineTemplate(), {
       libraryName: "Example Library",
       libraryShortName: "Library",
@@ -203,9 +204,9 @@ describe("notices, labels, brand", () => {
     });
     const lines = resolved.elements.filter((element) => element.type === "text");
     expect(lines).toHaveLength(6);
-    expect(lines.every((element) => element.type === "text" && element.fontPt === 8)).toBe(true);
-    expect(lines[0]?.xMm).toBeCloseTo(16.8);
-    expect(lines[5]?.xMm).toBeCloseTo(0.8);
+    expect(lines.every((element) => element.type === "text" && element.fontPt === 7.5)).toBe(true);
+    expect(lines[0]?.xMm).toBeCloseTo(16);
+    expect(lines[5]?.xMm).toBeCloseTo(1);
   });
 
   it("LBL-2 wraps the address within the label", () => {
