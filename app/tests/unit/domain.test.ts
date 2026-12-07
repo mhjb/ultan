@@ -180,12 +180,32 @@ describe("notices, labels, brand", () => {
       branchCode: "NORTH",
       title: "Example",
     });
-    const lines = resolved.elements.filter((element) => element.type === "text" && element.text !== "Example Library");
-    [11.5, 7.9, 4.3].forEach((x, index) => expect(lines[index]?.xMm).toBeCloseTo(x));
-    expect(lines).toHaveLength(3);
+    const lines = resolved.elements.filter((element) => element.type === "text");
+    expect(lines.map((element) => element.type === "text" && element.text)).toEqual(["Example", "Library", "BS2095", ".H86", "2017"]);
+    [15.5, 11.9, 8.3, 4.7, 1.1].forEach((x, index) => expect(lines[index]?.xMm).toBeCloseTo(x));
     expect(new Set(lines.map((element) => element.yMm)).size).toBe(1);
     expect(toZpl(resolved)).toContain("^A0R");
+    expect(toZpl(resolved)).toContain("^FB288,1,0,C,0");
     expect(toLabelHtml(resolved)).toContain('class="el down"');
+    expect(toLabelHtml(resolved)).toContain("height:36mm;text-align:center");
+  });
+
+  it("LBL-1 steps the spine down to 8 pt when there are more than five lines", () => {
+    const resolved = resolveTemplate(spineTemplate(), {
+      libraryName: "Example Library",
+      libraryShortName: "Library",
+      address: "",
+      barcode: "2026-0001",
+      callNumber: "BR145.3 .G66 2010 v.2",
+      spineLines: ["BR145.3", ".G66", "2010", "v.2"],
+      branchCode: "NORTH",
+      title: "Example",
+    });
+    const lines = resolved.elements.filter((element) => element.type === "text");
+    expect(lines).toHaveLength(6);
+    expect(lines.every((element) => element.type === "text" && element.fontPt === 8)).toBe(true);
+    expect(lines[0]?.xMm).toBeCloseTo(16.8);
+    expect(lines[5]?.xMm).toBeCloseTo(0.8);
   });
 
   it("LBL-2 wraps the address within the label", () => {
