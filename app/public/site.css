@@ -1533,7 +1533,7 @@ div.email-preview p:last-child { margin-bottom: 0; }
   outline: 1px solid var(--concrete);
   background: var(--white);
   color: var(--ink);
-  font-family: var(--mono);
+  font-family: 'Andale Mono', var(--mono), monospace;
   line-height: 1;
 }
 .label-row .el { position: absolute; white-space: pre; }
