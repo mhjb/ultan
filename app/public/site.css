@@ -1123,8 +1123,6 @@ dd { margin: 0; }
   input.short, select.short,
   input.medium, select.medium { max-width: none; }
   .staff-shell { grid-template-columns: 1fr; padding-bottom: calc(64px + env(safe-area-inset-bottom, 0px)); }
-  .labels-layout { grid-template-columns: 1fr; }
-  .labels-panel { position: static; }
   .staff-shell .pane {
     display: none;
     position: fixed;
@@ -1546,9 +1544,16 @@ div.email-preview p:last-child { margin-bottom: 0; }
 .label-pick input[type="checkbox"] { margin: 0.2em 0 0; }
 .label-pick .nowrap { white-space: nowrap; }
 /* The print options and preview sit in a right-hand column; it is wide enough for the 86 mm sheet. */
-.labels-layout { display: grid; grid-template-columns: minmax(0, 2fr) minmax(22rem, 1fr); gap: var(--space-s6); align-items: start; }
+/* One column until there is room for the copy list beside the 22rem panel and the staff side pane. */
+.labels-layout { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-s6); align-items: start; }
+@media (min-width: 80rem) {
+  .labels-layout { grid-template-columns: minmax(0, 2fr) minmax(22rem, 1fr); }
+  .labels-panel { position: sticky; top: var(--space-s4); }
+}
+.labels-table { overflow-x: auto; max-width: 100%; }
+.labels-table .label-pick td:nth-child(4) { min-width: 12rem; }
 .labels-pick { display: flex; flex-direction: column; gap: var(--space-s3); min-width: 0; }
-.labels-panel { position: sticky; top: var(--space-s4); display: flex; flex-direction: column; gap: var(--space-s5); min-width: 0; }
+.labels-panel { display: flex; flex-direction: column; gap: var(--space-s5); min-width: 0; }
 .labels-panel > .btn { align-self: flex-start; }
 .labels-panel input, .labels-panel select { width: 100%; max-width: none; }
 .labels-panel fieldset { gap: var(--space-s2); }

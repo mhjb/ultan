@@ -10,6 +10,8 @@ export type LabelElement =
       rotate?: 0 | 90;
       /** LBL-2: wrap the text within this width, so a long address stays on the label. */
       wMm?: number;
+      /** LBL-2: at most this many wrapped lines; the rest is cut off so it cannot run into the QR code. */
+      maxLines?: number;
       /** Centre the text within wMm. */
       align?: "center";
     }
@@ -126,7 +128,7 @@ export function toZpl(template: LabelTemplate): string {
       // R is ZPL's 90° clockwise orientation: the text reads from top to bottom.
       const orientation = element.rotate === 90 ? "R" : "N";
       const wrapped = element.wMm !== undefined && element.rotate !== 90;
-      const block = wrapped ? `^FB${mmToDots(element.wMm ?? 0)},3,0,${element.align === "center" ? "C" : "L"},0` : "";
+      const block = wrapped ? `^FB${mmToDots(element.wMm ?? 0)},${element.maxLines ?? 3},0,${element.align === "center" ? "C" : "L"},0` : "";
       // In a field block \& is ZPL's line break.
       const text = wrapped ? escapeZpl(element.text).replaceAll("\n", "\\&") : escapeZpl(element.text);
       lines.push(`^FO${x},${y}^A0${orientation},${heightDots},${heightDots}${block}^FD${text}^FS`);
@@ -162,7 +164,8 @@ export function toLabelHtml(
     if (element.type === "text") {
       const down = element.rotate === 90 ? " down" : "";
       const centre = element.align === "center" ? ";text-align:center" : "";
-      const wrap = element.wMm !== undefined ? `;width:${element.wMm}mm;white-space:pre-line;overflow-wrap:anywhere${centre}` : "";
+      const clip = element.maxLines !== undefined ? `;max-height:${element.maxLines}em;overflow:hidden` : "";
+      const wrap = element.wMm !== undefined ? `;width:${element.wMm}mm;white-space:pre-line;overflow-wrap:anywhere${centre}${clip}` : "";
       return `<div class="el${down}" style="left:${element.xMm}mm;top:${element.yMm}mm;font-size:${element.fontPt}pt;font-weight:${element.bold ? 600 : 400}${wrap}">${escapeHtml(element.text)}</div>`;
     }
     if (element.type === "barcode") {
@@ -200,8 +203,8 @@ export function ownershipTemplate(): LabelTemplate {
     gapMm: ROLL_GAP_MM,
     columns: 4,
     elements: [
-      { type: "text", xMm: 1, yMm: 1.5, text: "{{library.name}}", fontPt: 9, wMm: 18, align: "center" },
-      { type: "text", xMm: 1, yMm: 9.5, text: "{{library.address}}", fontPt: 6, wMm: 18, align: "center" },
+      { type: "text", xMm: 1, yMm: 1.5, text: "{{library.name}}", fontPt: 9, wMm: 18, maxLines: 2, align: "center" },
+      { type: "text", xMm: 1, yMm: 9.5, text: "{{library.address}}", fontPt: 6, wMm: 18, maxLines: 2, align: "center" },
       { type: "barcode", xMm: 4, yMm: 15, symbology: "qrcode", data: "{{barcode}}", heightMm: 12, humanReadable: false },
       { type: "text", xMm: 1, yMm: 33, text: "{{barcode}}", fontPt: 8, bold: true, wMm: 18, align: "center" },
     ],

@@ -3851,22 +3851,24 @@ export function createApp(db: Database, options: AppOptions = {}) {
             <div class="labels-pick">
               <p class="label">Recently added copies</p>
               {recent.length === 0 ? <p class="empty">No copies yet.</p> : (
-                <table class="copies-table label-pick">
-                  <thead>
-                    <tr><th></th><th>Barcode</th><th class="nowrap">Call number</th><th>Title</th><th>Added</th></tr>
-                  </thead>
-                  <tbody>
-                    {recent.map((row) => (
-                      <tr>
-                        <td><input type="checkbox" name="barcode" value={row.barcode} id={`pick-${row.barcode}`} checked={chosen.has(row.barcode.toLowerCase())} aria-label={`Print labels for ${row.barcode}`} /></td>
-                        <td class="call nowrap"><label for={`pick-${row.barcode}`}>{row.barcode}</label></td>
-                        <td class="call nowrap">{row.call_number}</td>
-                        <td><a href={`/staff/records/${row.record_id}`}><i>{row.title}</i></a></td>
-                        <td class="nowrap">{row.date_acquired ?? ""}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
+                <div class="labels-table">
+                  <table class="copies-table label-pick">
+                    <thead>
+                      <tr><th></th><th>Barcode</th><th class="nowrap">Call number</th><th>Title</th><th>Added</th></tr>
+                    </thead>
+                    <tbody>
+                      {recent.map((row) => (
+                        <tr>
+                          <td><input type="checkbox" name="barcode" value={row.barcode} id={`pick-${row.barcode}`} checked={chosen.has(row.barcode.toLowerCase())} aria-label={`Print labels for ${row.barcode}`} /></td>
+                          <td class="call nowrap"><label for={`pick-${row.barcode}`}>{row.barcode}</label></td>
+                          <td class="call nowrap">{row.call_number}</td>
+                          <td><a href={`/staff/records/${row.record_id}`}><i>{row.title}</i></a></td>
+                          <td class="nowrap">{row.date_acquired ?? ""}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
               )}
             </div>
             <aside class="labels-panel">
