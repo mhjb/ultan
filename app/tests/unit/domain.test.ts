@@ -209,6 +209,19 @@ describe("notices, labels, brand", () => {
     expect(lines[5]?.xMm).toBeCloseTo(1);
   });
 
+  it("LBL-2 leaves space above and below the QR code and centres the stack", () => {
+    const elements = ownershipTemplate().elements;
+    const [name, address, qr, barcode] = elements;
+    if (name?.type !== "text" || address?.type !== "text" || qr?.type !== "barcode" || barcode?.type !== "text") throw new Error("unexpected template");
+    const lineMm = (pt: number) => pt * 0.3528;
+    const addressBottom = address.yMm + 2 * lineMm(address.fontPt);
+    expect(qr.yMm - addressBottom).toBeGreaterThanOrEqual(1.2);
+    expect(barcode.yMm - (qr.yMm + qr.heightMm)).toBeCloseTo(1.2);
+    expect(qr.xMm * 2 + qr.heightMm).toBe(20);
+    const bottom = barcode.yMm + lineMm(barcode.fontPt);
+    expect(Math.abs(name.yMm - (40 - bottom))).toBeLessThan(1);
+  });
+
   it("LBL-2 wraps the address within the label", () => {
     const resolved = resolveTemplate(ownershipTemplate(), {
       libraryName: "Example Library",

@@ -222,11 +222,12 @@ export function ownershipTemplate(): LabelTemplate {
     heightMm: 40,
     gapMm: ROLL_GAP_MM,
     columns: 4,
+    // Name, address, QR code and barcode stack centred on the 40 mm label, with 1.2 mm clear above and below the QR code.
     elements: [
-      { type: "text", xMm: 1, yMm: 2, text: "{{library.name}}", fontPt: 8.5, bold: true, wMm: 18, maxLines: 2, align: "center" },
-      { type: "text", xMm: 1, yMm: 9, text: "{{library.address}}", fontPt: 6.5, bold: true, wMm: 18, maxLines: 2, align: "center" },
-      { type: "barcode", xMm: 1, yMm: 14, symbology: "qrcode", data: "{{barcode}}", heightMm: 18, humanReadable: false },
-      { type: "text", xMm: 1, yMm: 32.5, text: "{{barcode}}", fontPt: 8.5, bold: true, wMm: 18, align: "center" },
+      { type: "text", xMm: 1, yMm: 3.5, text: "{{library.name}}", fontPt: 8.5, bold: true, wMm: 18, maxLines: 2, align: "center" },
+      { type: "text", xMm: 1, yMm: 10.5, text: "{{library.address}}", fontPt: 6.5, bold: true, wMm: 18, maxLines: 2, align: "center" },
+      { type: "barcode", xMm: 2, yMm: 16.3, symbology: "qrcode", data: "{{barcode}}", heightMm: 16, humanReadable: false },
+      { type: "text", xMm: 1, yMm: 33.5, text: "{{barcode}}", fontPt: 8.5, bold: true, wMm: 18, align: "center" },
     ],
   };
 }
