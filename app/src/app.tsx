@@ -68,6 +68,7 @@ import { staffShell } from "./web/staff-context.ts";
 import { dumpDatabase } from "./jobs/backup.ts";
 import { previewNotices } from "./jobs/notices.ts";
 import { calendarDate, formatDate } from "./domain/clock.ts";
+import { COVER_ACCEPT, COVER_IMAGE_TYPES } from "./domain/images.ts";
 import { holdReadyEmail, noticesAllowed } from "./domain/notices.ts";
 import { renderEmailBody } from "./domain/email-templates.ts";
 import { findLcCallNumber } from "./services/call-number-lookup.ts";
@@ -295,7 +296,7 @@ async function deskPatronCard(db: Database, patronId: number): Promise<DeskPatro
   };
 }
 
-const PHOTO_TYPES = new Set(["image/jpeg", "image/png", "image/webp", "image/gif"]);
+const PHOTO_TYPES = COVER_IMAGE_TYPES;
 
 async function photoResponse(bucket: ObjectBucket | undefined, key: string | null | undefined): Promise<Response> {
   if (!bucket || !key) return new Response("No profile image.", { status: 404 });
@@ -309,7 +310,7 @@ async function photoResponse(bucket: ObjectBucket | undefined, key: string | nul
 
 async function imageResponse(object: StoredObject): Promise<Response> {
   const contentType = object.httpMetadata?.contentType ?? "";
-  if (!["image/jpeg", "image/png", "image/webp", "image/gif"].includes(contentType)) return new Response("No cover.", { status: 404 });
+  if (!COVER_IMAGE_TYPES.has(contentType)) return new Response("No cover.", { status: 404 });
   const bytes = await object.arrayBuffer();
   // UX-112: empty bodies must 404 so img onerror fires (never a blank 200).
   if (bytes.byteLength === 0) return new Response("No cover.", { status: 404 });
@@ -2324,7 +2325,7 @@ export function createApp(db: Database, options: AppOptions = {}) {
             <span class="cover-thumb placeholder" aria-hidden="true" />
           )}
           <label class="field">Cover
-            <input type="file" name="cover" accept="image/jpeg,image/png,image/webp,image/gif" data-cover-auto />
+            <input type="file" name="cover" accept={COVER_ACCEPT} data-cover-auto />
             <span class="field-hint">Choosing a file uploads it</span>
           </label>
         </form>
@@ -2642,8 +2643,8 @@ export function createApp(db: Database, options: AppOptions = {}) {
     const id = Number(c.req.param("id"));
     const file = c.get("files").cover;
     const type = file?.type.split(";")[0]?.trim().toLowerCase() ?? "";
-    if (!file || !["image/jpeg", "image/png", "image/webp", "image/gif"].includes(type) || file.bytes.byteLength === 0 || file.bytes.byteLength > 1_000_000) {
-      return c.html(<MessagePage title="Cover" message="Choose a JPEG, PNG, WebP or GIF under 1 MB." staff />, 400);
+    if (!file || !COVER_IMAGE_TYPES.has(type) || file.bytes.byteLength === 0 || file.bytes.byteLength > 1_000_000) {
+      return c.html(<MessagePage title="Cover" message="Choose a JPEG, PNG, WebP, AVIF or GIF under 1 MB." staff />, 400);
     }
     if (!options.bucket) return c.html(<ErrorPage title="Cover" message="Cover storage is not configured." staff action={{ href: "/staff", label: "Staff home" }} />, 404);
     await options.bucket.put(coverRecordKey(id), file.bytes, { httpMetadata: { contentType: type } });
@@ -2772,7 +2773,7 @@ export function createApp(db: Database, options: AppOptions = {}) {
                     {csrfField(c.get("csrf"))}
                     <input type="hidden" name="next" value="/staff/covers" />
                     <label class="field">Upload
-                      <input type="file" name="cover" accept="image/jpeg,image/png,image/webp,image/gif" data-cover-auto />
+                      <input type="file" name="cover" accept={COVER_ACCEPT} data-cover-auto />
                     </label>
                   </form>
                   <p><a href={`/staff/records/${row.id}/cover/suggest?next=covers`}>Find a cover</a></p>

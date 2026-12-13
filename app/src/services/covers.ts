@@ -1,6 +1,7 @@
+import { COVER_IMAGE_TYPES } from "../domain/images.ts";
 import { z } from "zod";
 
-const IMAGE_TYPES = new Set(["image/jpeg", "image/png", "image/webp", "image/gif"]);
+const IMAGE_TYPES = COVER_IMAGE_TYPES;
 const COVER_HOSTS = new Set(["books.google.com", "books.googleusercontent.com", "covers.openlibrary.org"]);
 const COVER_LIMIT = 1_000_000;
 const MAX_REDIRECTS = 2;
