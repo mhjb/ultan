@@ -58,6 +58,8 @@ async function catalogue(db: Database) {
   await db.run(
     "insert into patrons (card_number, surname, first_name, preferred_name, category, email, expiry, status, phone_circ_enabled) values ('C0001', 'Example', 'Ada', 'Ada', 'STUDENT', 'ada@example.org.nz', '2027-01-01', 'active', 1)",
   );
+  // LBL-4: these copies are on the shelf with labels, so they show in Recently added.
+  await db.run("update items set labelled_at = date_acquired");
   return recordId;
 }
 
@@ -409,6 +411,7 @@ describe("UI review behaviours", () => {
       now: "2026-11-12T00:00:00.000Z",
       actor: "test",
     });
+    await db.run("update items set labelled_at = date_acquired");
     const app = createApp(db, { now: () => now });
     const home = await (await app.request("http://example.org.nz/")).text();
     expect(home).toContain("cover-fallback");
@@ -976,6 +979,7 @@ describe("UI review behaviours", () => {
     });
     await db.run("update items set date_acquired = ? where barcode = ?", ["2010-01-01", "OLD-1"]);
     await db.run("update items set date_acquired = ? where barcode = ?", ["2024-06-01", "NEW-1"]);
+    await db.run("update items set labelled_at = date_acquired");
     await db.run("insert into branches (code, name) values ('NORTH', 'North Branch')");
     const app = createApp(db, { now: () => now });
     const html = await (await app.request("http://example.org.nz/?sort=newest")).text();
