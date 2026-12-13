@@ -702,7 +702,7 @@ describe("node entry", () => {
     expect((await app.request("http://example.org.nz/staff/settings/labels", { headers: { cookie: staff.cookie } })).status).toBe(403);
     const editor = await (await app.request("http://example.org.nz/staff/settings/labels", { headers: { cookie: admin.cookie } })).text();
     expect(editor).toContain('name="roll.width" inputmode="decimal" value="20"');
-    expect(editor).toContain("{{spine.lines}}");
+    expect(editor).toContain("{{library.name.lines}}\n{{callnumber.lines}}");
     expect(editor).toContain('hx-post="/staff/settings/labels/preview"');
     expect(editor.match(/<article class="print-label"/g)).toHaveLength(2);
     const roll = "roll.width=20&roll.height=40&roll.gap=3&roll.columns=4&roll.nudgeX=0&roll.nudgeY=0";

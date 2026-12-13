@@ -78,6 +78,9 @@ function placeholder(key: string, data: LabelData): string {
   switch (key) {
     case "library.name":
       return data.libraryName;
+    case "library.name.lines":
+      // LBL-1: the library name one word per line, as on the old Koha spines.
+      return data.libraryName.split(/\s+/).filter(Boolean).join("\n");
     case "library.shortName":
       return data.libraryShortName;
     case "library.address":
@@ -93,6 +96,9 @@ function placeholder(key: string, data: LabelData): string {
       return data.callNumber;
     case "callnumber.lines":
       return data.spineLines.join("\n");
+    case "spine.lines":
+      // The starting spine before LBL-3 split it into its two parts; kept so saved templates still print.
+      return [...data.libraryName.split(/\s+/).filter(Boolean), ...data.spineLines].join("\n");
     default:
       return "";
   }
@@ -101,11 +107,11 @@ function placeholder(key: string, data: LabelData): string {
 export function resolveTemplate(template: LabelTemplate, data: LabelData): LabelTemplate {
   const elements: LabelElement[] = [];
   for (const element of template.elements) {
-    if (element.type === "text" && (element.text.includes("{{callnumber.lines}}") || element.text.includes("{{spine.lines}}"))) {
-      // LBL-1: {{spine.lines}} is the library name one word per line, then the call number, as on the old Koha spines.
-      const lines = element.text.includes("{{spine.lines}}")
-        ? [...data.libraryName.split(/\s+/).filter(Boolean), ...data.spineLines]
-        : data.spineLines;
+    // LBL-1, LBL-3: text that reads down the spine, or level text with no wrap width, prints one line per element,
+    // so each line of the field and each line a placeholder gives (such as {{callnumber.lines}}) is its own line.
+    if (element.type === "text" && (element.rotate === 90 || element.wMm === undefined)) {
+      const lines = applyPlaceholders(element.text, data).split("\n").map((line) => line.trimEnd()).filter((line) => line.trim() !== "");
+      if (lines.length === 0) continue;
       // More than five lines do not fit across a 20 mm label at 9 pt, so step down to 8 pt.
       // Rotated, centred lines (the old Koha spine) form one block centred across the label: shrink the text
       // until the block fits within 18 mm, then start the rightmost line so the block sits in the middle.
@@ -228,7 +234,7 @@ export function spineTemplate(): LabelTemplate {
     gapMm: ROLL_GAP_MM,
     columns: 4,
     elements: [
-      { type: "text", xMm: 15.5, yMm: 2, text: "{{spine.lines}}", fontPt: 8.5, bold: true, rotate: 90, wMm: 36, align: "center" },
+      { type: "text", xMm: 15.5, yMm: 2, text: "{{library.name.lines}}\n{{callnumber.lines}}", fontPt: 8.5, bold: true, rotate: 90, wMm: 36, align: "center" },
     ],
   };
 }
@@ -321,7 +327,7 @@ export const LABEL_PLACEHOLDERS: { key: string; meaning: string }[] = [
   { key: "{{barcode}}", meaning: "Copy barcode" },
   { key: "{{callnumber}}", meaning: "Call number on one line" },
   { key: "{{callnumber.lines}}", meaning: "Call number split at its breaks, one line each" },
-  { key: "{{spine.lines}}", meaning: "Library name one word per line, then the call number lines" },
+  { key: "{{library.name.lines}}", meaning: "Library name, one word per line" },
   { key: "{{branch.code}}", meaning: "Home branch code" },
   { key: "{{title | truncate: 30}}", meaning: "Title, cut to 30 characters" },
 ];
