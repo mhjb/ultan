@@ -142,12 +142,12 @@ export function registerLabelSettings(app: Hono<{ Variables: Vars }>, db: Databa
               <li>Positions and sizes are in mm from the label's top left corner. x and y place the element's top left.</li>
               <li>Size is the font size in points for text, and the height in mm for a barcode, QR code or box. A QR code is square.</li>
               <li>Width wraps text to that width (Centre centres it there). For text that reads down the spine, Width is its length down the label. For a box or a Code 128 or Code 39 barcode it is the width.</li>
-              <li>Lines is the most wrapped lines text may take; the rest is cut off. Down turns text to read down the spine. Number prints the number under a Code 128 or Code 39 barcode.</li>
+              <li>Each line of the text box prints as its own line, so on the spine you can delete the line with the library name, or add your own. Lines is the most wrapped lines text with a width may take; the rest is cut off. Down turns text to read down the spine. Number prints the number under a Code 128 or Code 39 barcode.</li>
               <li>To add a row, pick a type in the empty last row and press Preview. Clear a type or tick Remove to drop a row.</li>
             </ul>
             <p class="label">Placeholders</p>
             <ul>{LABEL_PLACEHOLDERS.map((item) => <li><code>{item.key}</code> {item.meaning}</li>)}</ul>
-            <p class="field-hint">A spine text row with Down and Centre ticked keeps its lines in one block centred across the label, shrinking the text when there are many lines.</p>
+            <p class="field-hint">A text row with Down and Centre ticked keeps its lines in one block centred across the label, shrinking the text when there are many lines. Saved templates that still use <code>{"{{spine.lines}}"}</code> print the library name and call number as before.</p>
           </details>
           <div class="row-actions">
             <button class="btn primary" type="submit" name="action" value="save">Save</button>

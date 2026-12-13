@@ -50,7 +50,7 @@ describe("LBL-3 label templates stored as data", () => {
   it("LBL-3 starts from the Koha-style spine and barcode labels", () => {
     const layout = defaultLabelLayout();
     expect(layout).toMatchObject({ widthMm: 20, heightMm: 40, gapMm: 3, columns: 4, nudgeXMm: 0, nudgeYMm: 0 });
-    expect(layout.spine[0]).toMatchObject({ type: "text", text: "{{spine.lines}}", rotate: 90 });
+    expect(layout.spine[0]).toMatchObject({ type: "text", text: "{{library.name.lines}}\n{{callnumber.lines}}", rotate: 90 });
     expect(layout.ownership.some((element) => element.type === "barcode" && element.symbology === "qrcode")).toBe(true);
   });
 
@@ -108,6 +108,29 @@ describe("LBL-3 label templates stored as data", () => {
     const [ownership, spine] = labelsFor("both", layout);
     expect(ownership).toMatchObject({ name: "ownership", widthMm: 25, gapMm: 2, columns: 3 });
     expect(spine).toMatchObject({ name: "spine", widthMm: 25 });
+  });
+});
+
+describe("LBL-1 spine lines in the template", () => {
+  const spineWith = (text: string) => resolveTemplate(labelsFor("spine", { ...defaultLabelLayout(), spine: [{ ...defaultLabelLayout().spine[0]!, text } as never] })[0]!, data);
+  const texts = (text: string) => spineWith(text).elements.map((element) => element.type === "text" && element.text);
+
+  it("LBL-1 prints each line of the field and of each placeholder as its own spine line", () => {
+    expect(texts("{{library.name.lines}}\n{{callnumber.lines}}")).toEqual(["Example", "Library", "BS2095", ".H86", "2017"]);
+  });
+
+  it("LBL-1 drops the library name when its line is deleted, and centres the shorter block", () => {
+    expect(texts("{{callnumber.lines}}")).toEqual(["BS2095", ".H86", "2017"]);
+    const xs = spineWith("{{callnumber.lines}}").elements.map((element) => element.xMm);
+    expect((xs[0]! + xs[2]!) / 2).toBeCloseTo(10 - 3.4 / 2);
+  });
+
+  it("LBL-1 still prints templates saved with {{spine.lines}}", () => {
+    expect(texts("{{spine.lines}}")).toEqual(["Example", "Library", "BS2095", ".H86", "2017"]);
+  });
+
+  it("LBL-1 leaves out blank lines, such as a copy with no call number", () => {
+    expect(resolveTemplate(labelsFor("spine")[0]!, { ...data, spineLines: [] }).elements.map((element) => element.type === "text" && element.text)).toEqual(["Example", "Library"]);
   });
 });
 
