@@ -82,7 +82,7 @@ describe("CIRC-4 check-in never shelves a copy for the borrower returning it", (
   });
 });
 
-describe("CIRC-6 migration 0009 closes holds the borrower already borrowed", () => {
+describe("CIRC-6 migration 0011 closes holds the borrower already borrowed", () => {
   it("CIRC-6 fills stale holds and keeps ones placed after the loan or by someone else", async () => {
     const db = await library();
     await db.run(
@@ -96,7 +96,7 @@ describe("CIRC-6 migration 0009 closes holds the borrower already borrowed", () 
        (1, 1, 'NORTH', ?, 'queued', 0, null, null)`,
       [now.toISOString(), later(2).toISOString(), now.toISOString(), later(3).toISOString()],
     );
-    await db.exec(readFileSync(new URL("../../migrations/0009_fill_holds_on_checkout.sql", import.meta.url), "utf8"));
+    await db.exec(readFileSync(new URL("../../migrations/0011_fill_holds_on_checkout.sql", import.meta.url), "utf8"));
     expect(await holdStatus(db, 1)).toBe("filled");
     await placeHold(db, { recordId: 1, patronId: 2, pickupBranch: "NORTH", actor: "ben", now: later(3) });
     expect(await holdStatus(db, 3)).toBe("queued");
