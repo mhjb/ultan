@@ -684,6 +684,51 @@ describe("node entry", () => {
     expect(settings).toContain('name="label_address"');
   });
 
+  it("LBL-3 edits the label templates in Settings with a live preview, and the Labels page prints them", async () => {
+    const db = await database();
+    await catalogue(db);
+    const admin = await session(db, { token: "admin-token", email: "admin@example.org.nz", role: "admin" });
+    const staff = await session(db, { token: "staff-token", email: "staff@example.org.nz", role: "staff" });
+    const app = createApp(db, { now: () => now });
+    const post = (path: string, body: string) =>
+      app.request(`http://example.org.nz${path}`, {
+        method: "POST",
+        headers: { cookie: admin.cookie, "content-type": "application/x-www-form-urlencoded" },
+        body: `csrf=${admin.csrf}&${body}`,
+        redirect: "manual",
+      });
+    const settings = await (await app.request("http://example.org.nz/staff/settings", { headers: { cookie: admin.cookie } })).text();
+    expect(settings).toContain('href="/staff/settings/labels"');
+    expect((await app.request("http://example.org.nz/staff/settings/labels", { headers: { cookie: staff.cookie } })).status).toBe(403);
+    const editor = await (await app.request("http://example.org.nz/staff/settings/labels", { headers: { cookie: admin.cookie } })).text();
+    expect(editor).toContain('name="roll.width" inputmode="decimal" value="20"');
+    expect(editor).toContain("{{spine.lines}}");
+    expect(editor).toContain('hx-post="/staff/settings/labels/preview"');
+    expect(editor.match(/<article class="print-label"/g)).toHaveLength(2);
+    const roll = "roll.width=20&roll.height=40&roll.gap=3&roll.columns=4&roll.nudgeX=0&roll.nudgeY=0";
+    const spine = "spine.0.type=text&spine.0.text=" + encodeURIComponent("{{callnumber.lines}}") + "&spine.0.x=2&spine.0.y=2&spine.0.size=9";
+    const ownership = "ownership.0.type=text&ownership.0.text=" + encodeURIComponent("Property of {{library.shortName}}") + "&ownership.0.x=1&ownership.0.y=2&ownership.0.size=7&ownership.0.w=18&ownership.0.centre=1"
+      + "&ownership.1.type=code128&ownership.1.text=" + encodeURIComponent("{{barcode}}") + "&ownership.1.x=1&ownership.1.y=20&ownership.1.w=18&ownership.1.size=8";
+    const preview = await (await post("/staff/settings/labels/preview", `${roll}&${spine}&${ownership}`)).text();
+    expect(preview).toContain('id="label-preview"');
+    expect(preview).toContain("Property of");
+    expect(preview).toMatch(/class="el barcode" style="[^"]*width:18mm;height:8mm"><svg/);
+    expect(await db.get("select value from settings where key = 'label_layout'")).toBeUndefined();
+    const refused = await post("/staff/settings/labels", `action=save&roll.width=30&roll.height=40&roll.gap=3&roll.columns=4&${spine}`);
+    expect(refused.status).toBe(422);
+    expect(await refused.text()).toContain("wider than the printer");
+    const saved = await post("/staff/settings/labels", `action=save&${roll}&${spine}&${ownership}`);
+    expect(saved.status).toBe(302);
+    const labels = await (await app.request("http://example.org.nz/staff/labels?barcode=2026-0001&kind=both", { headers: { cookie: admin.cookie } })).text();
+    expect(labels).toContain("Property of");
+    expect(labels).not.toContain("8 Example");
+    const zpl = await (await app.request("http://example.org.nz/staff/labels.zpl?barcode=2026-0001&kind=ownership", { headers: { cookie: admin.cookie } })).text();
+    expect(zpl).toContain("^FO8,160^BY2^BCN,64,N,N,N^FD2026-0001");
+    const reset = await post("/staff/settings/labels", "action=reset");
+    expect(reset.status).toBe(302);
+    expect(await db.get("select value from settings where key = 'label_layout'")).toBeUndefined();
+  });
+
   it("LBL-12 links a new copy to its labels, lists recent copies, and prints spines or barcodes alone", async () => {
     const db = await database();
     await catalogue(db);

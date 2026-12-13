@@ -1,3 +1,5 @@
+import { z } from "zod";
+
 export type LabelElement =
   | {
       type: "text";
@@ -22,6 +24,8 @@ export type LabelElement =
       symbology: "qrcode" | "code128" | "code39";
       data: string;
       heightMm: number;
+      /** LBL-3: the width of a linear barcode (Code 128, Code 39); a QR code is square, heightMm each way. */
+      wMm?: number;
       humanReadable: boolean;
     }
   | { type: "box"; xMm: number; yMm: number; wMm: number; hMm: number };
@@ -32,6 +36,9 @@ export type LabelTemplate = {
   heightMm: number;
   gapMm: number;
   columns: number;
+  /** LBL-8: shift every element across (x) and down (y) by this many mm, to line the print up with the stock. */
+  nudgeXMm?: number;
+  nudgeYMm?: number;
   elements: LabelElement[];
 };
 
@@ -134,8 +141,9 @@ export function toZpl(template: LabelTemplate): string {
   const height = mmToDots(template.heightMm);
   const lines = ["^XA", `^PW${width}`, `^LL${height}`, "^CI28"];
   for (const element of template.elements) {
-    const x = mmToDots(element.xMm);
-    const y = mmToDots(element.yMm);
+    // LBL-8: ZPL field origins cannot be negative, so a nudge past the edge stops at it.
+    const x = Math.max(0, mmToDots(element.xMm + (template.nudgeXMm ?? 0)));
+    const y = Math.max(0, mmToDots(element.yMm + (template.nudgeYMm ?? 0)));
     if (element.type === "text") {
       const heightDots = mmToDots(element.fontPt * 0.35);
       // R is ZPL's 90° clockwise orientation: the text reads from top to bottom.
@@ -158,7 +166,8 @@ export function toZpl(template: LabelTemplate): string {
       const barcodeHeight = mmToDots(element.heightMm);
       const readable = element.humanReadable ? "Y" : "N";
       const code = element.symbology === "code39" ? "B3N" : "BCN";
-      lines.push(`^FO${x},${y}^${code},${barcodeHeight},${readable},N,N^FD${escapeZpl(element.data)}^FS`);
+      // ^BY sets the narrow bar to whole dots; 2 dots (0.25 mm) suits the 203 dpi head (LBL-5).
+      lines.push(`^FO${x},${y}^BY2^${code},${barcodeHeight},${readable},N,N^FD${escapeZpl(element.data)}^FS`);
     } else {
       lines.push(`^FO${x},${y}^GB${mmToDots(element.wMm)},${mmToDots(element.hMm)},2^FS`);
     }
@@ -179,7 +188,11 @@ export function toLabelHtml(
   template: LabelTemplate,
   renderBarcode?: (element: Extract<LabelElement, { type: "barcode" }>) => string,
 ): string {
-  const boxes = template.elements.map((element) => {
+  const nudgeX = template.nudgeXMm ?? 0;
+  const nudgeY = template.nudgeYMm ?? 0;
+  const boxes = template.elements.map((raw) => {
+    // LBL-8: the nudge moves every element, so the label's own outline stays where the stock is.
+    const element = nudgeX || nudgeY ? { ...raw, xMm: round(raw.xMm + nudgeX), yMm: round(raw.yMm + nudgeY) } : raw;
     if (element.type === "text") {
       const down = element.rotate === 90 ? " down" : "";
       const centre = element.align === "center" ? ";text-align:center" : "";
@@ -191,11 +204,16 @@ export function toLabelHtml(
     }
     if (element.type === "barcode") {
       const inner = renderBarcode ? renderBarcode(element) : escapeHtml(element.data);
-      return `<div class="el barcode" style="left:${element.xMm}mm;top:${element.yMm}mm;width:${element.heightMm}mm;height:${element.heightMm}mm">${inner}</div>`;
+      const width = element.symbology === "qrcode" ? element.heightMm : (element.wMm ?? element.heightMm * 2);
+      return `<div class="el barcode" style="left:${element.xMm}mm;top:${element.yMm}mm;width:${width}mm;height:${element.heightMm}mm">${inner}</div>`;
     }
     return `<div class="el box" style="left:${element.xMm}mm;top:${element.yMm}mm;width:${element.wMm}mm;height:${element.hMm}mm"></div>`;
   });
   return `<article class="print-label" style="width:${template.widthMm}mm;height:${template.heightMm}mm">${boxes.join("")}</article>`;
+}
+
+function round(mm: number): number {
+  return Math.round(mm * 100) / 100;
 }
 
 function escapeHtml(value: string): string {
@@ -245,10 +263,12 @@ export function labelRow(labels: LabelTemplate[], startColumn: number): LabelTem
 export type LabelKind = "both" | "spine" | "ownership";
 
 /** LBL-10: the labels one copy needs. "both" is the pair, ownership then spine; staff can also print just one kind. */
-export function labelsFor(kind: LabelKind): LabelTemplate[] {
-  if (kind === "spine") return [spineTemplate()];
-  if (kind === "ownership") return [ownershipTemplate()];
-  return [ownershipTemplate(), spineTemplate()];
+export function labelsFor(kind: LabelKind, layout: LabelLayout = defaultLabelLayout()): LabelTemplate[] {
+  const spine = layoutTemplate(layout, "spine");
+  const ownership = layoutTemplate(layout, "ownership");
+  if (kind === "spine") return [spine];
+  if (kind === "ownership") return [ownership];
+  return [ownership, spine];
 }
 
 /** LBL-10: lay labels across the four-across roll, starting at startColumn (0-based), one array per printed row. */
@@ -271,4 +291,269 @@ export function rulerHtml(template: LabelTemplate): string {
     return `<i style="left:${mm}mm;height:${tall ? 4 : 2}mm"></i>`;
   }).join("");
   return `<div class="ruler">${ticks}</div>${toLabelHtml(template)}`;
+}
+
+/**
+ * LBL-3: the label templates staff edit in settings. Both labels share one roll, so the media size
+ * (label width and height, the gap between labels, labels across) and the LBL-8 nudge are set once,
+ * and each label kind has its own list of elements.
+ */
+export type LabelLayout = {
+  widthMm: number;
+  heightMm: number;
+  gapMm: number;
+  columns: number;
+  nudgeXMm: number;
+  nudgeYMm: number;
+  ownership: LabelElement[];
+  spine: LabelElement[];
+};
+
+export const LABEL_LAYOUT_SETTING = "label_layout";
+
+/** LBL-3: the most elements one label may have, so the editor stays a short table. */
+export const MAX_LABEL_ELEMENTS = 12;
+
+export const LABEL_PLACEHOLDERS: { key: string; meaning: string }[] = [
+  { key: "{{library.name}}", meaning: "Library name" },
+  { key: "{{library.shortName}}", meaning: "Short name" },
+  { key: "{{library.address}}", meaning: "Label address, one line per comma" },
+  { key: "{{barcode}}", meaning: "Copy barcode" },
+  { key: "{{callnumber}}", meaning: "Call number on one line" },
+  { key: "{{callnumber.lines}}", meaning: "Call number split at its breaks, one line each" },
+  { key: "{{spine.lines}}", meaning: "Library name one word per line, then the call number lines" },
+  { key: "{{branch.code}}", meaning: "Home branch code" },
+  { key: "{{title | truncate: 30}}", meaning: "Title, cut to 30 characters" },
+];
+
+const mm = (min: number, max: number) => z.number().finite().min(min).max(max);
+
+const textElementSchema = z.object({
+  type: z.literal("text"),
+  xMm: mm(-20, 200),
+  yMm: mm(-20, 200),
+  text: z.string().max(300),
+  fontPt: mm(2, 72),
+  bold: z.boolean().optional(),
+  rotate: z.union([z.literal(0), z.literal(90)]).optional(),
+  wMm: mm(0.5, 200).optional(),
+  maxLines: z.number().int().min(1).max(20).optional(),
+  align: z.literal("center").optional(),
+});
+
+const barcodeElementSchema = z.object({
+  type: z.literal("barcode"),
+  xMm: mm(-20, 200),
+  yMm: mm(-20, 200),
+  symbology: z.enum(["qrcode", "code128", "code39"]),
+  data: z.string().max(300),
+  heightMm: mm(1, 200),
+  wMm: mm(1, 200).optional(),
+  humanReadable: z.boolean(),
+});
+
+const boxElementSchema = z.object({
+  type: z.literal("box"),
+  xMm: mm(-20, 200),
+  yMm: mm(-20, 200),
+  wMm: mm(0.1, 200),
+  hMm: mm(0.1, 200),
+});
+
+const elementSchema = z.discriminatedUnion("type", [textElementSchema, barcodeElementSchema, boxElementSchema]);
+
+export const labelLayoutSchema = z.object({
+  widthMm: mm(5, 104),
+  heightMm: mm(5, 300),
+  gapMm: mm(0, 50),
+  columns: z.number().int().min(1).max(8),
+  nudgeXMm: mm(-10, 10),
+  nudgeYMm: mm(-10, 10),
+  ownership: z.array(elementSchema).max(MAX_LABEL_ELEMENTS),
+  spine: z.array(elementSchema).max(MAX_LABEL_ELEMENTS),
+});
+
+/** LBL-3: the starting templates are the Koha-style labels (LBL-1, LBL-2) on the 20 × 40 mm, four-across roll (LBL-10). */
+export function defaultLabelLayout(): LabelLayout {
+  const spine = spineTemplate();
+  const ownership = ownershipTemplate();
+  return {
+    widthMm: spine.widthMm,
+    heightMm: spine.heightMm,
+    gapMm: spine.gapMm,
+    columns: spine.columns,
+    nudgeXMm: 0,
+    nudgeYMm: 0,
+    ownership: ownership.elements,
+    spine: spine.elements,
+  };
+}
+
+/** LBL-3: the saved layout, or the starting one when nothing valid is saved, so labels always print. */
+export function parseLabelLayout(raw: string | null | undefined): LabelLayout {
+  if (!raw) return defaultLabelLayout();
+  try {
+    const parsed = labelLayoutSchema.safeParse(JSON.parse(raw));
+    return parsed.success ? (parsed.data as LabelLayout) : defaultLabelLayout();
+  } catch {
+    return defaultLabelLayout();
+  }
+}
+
+export function layoutTemplate(layout: LabelLayout, kind: "spine" | "ownership"): LabelTemplate {
+  return {
+    name: kind,
+    widthMm: layout.widthMm,
+    heightMm: layout.heightMm,
+    gapMm: layout.gapMm,
+    columns: layout.columns,
+    nudgeXMm: layout.nudgeXMm,
+    nudgeYMm: layout.nudgeYMm,
+    elements: layout[kind],
+  };
+}
+
+export type LabelElementKind = "text" | "qrcode" | "code128" | "code39" | "box";
+
+/** LBL-3: one element as the editor's form fields: every number as text, so a blank stays blank. */
+export type LabelElementFields = {
+  type: LabelElementKind | "";
+  text: string;
+  x: string;
+  y: string;
+  w: string;
+  size: string;
+  lines: string;
+  bold: boolean;
+  centre: boolean;
+  down: boolean;
+  readable: boolean;
+};
+
+export function elementFields(element: LabelElement): LabelElementFields {
+  const blank = { text: "", w: "", lines: "", bold: false, centre: false, down: false, readable: false };
+  if (element.type === "text") {
+    return {
+      ...blank,
+      type: "text",
+      text: element.text,
+      x: String(element.xMm),
+      y: String(element.yMm),
+      w: element.wMm === undefined ? "" : String(element.wMm),
+      size: String(element.fontPt),
+      lines: element.maxLines === undefined ? "" : String(element.maxLines),
+      bold: Boolean(element.bold),
+      centre: element.align === "center",
+      down: element.rotate === 90,
+    };
+  }
+  if (element.type === "barcode") {
+    return {
+      ...blank,
+      type: element.symbology,
+      text: element.data,
+      x: String(element.xMm),
+      y: String(element.yMm),
+      w: element.wMm === undefined ? "" : String(element.wMm),
+      size: String(element.heightMm),
+      readable: element.humanReadable,
+    };
+  }
+  return { ...blank, type: "box", x: String(element.xMm), y: String(element.yMm), w: String(element.wMm), size: String(element.hMm) };
+}
+
+const KIND_NAMES = { ownership: "Barcode label", spine: "Spine label" } as const;
+
+/**
+ * LBL-3: read the editor's form. Fields are named roll.width, roll.height, roll.gap, roll.columns, roll.nudgeX,
+ * roll.nudgeY, and spine.N.type, spine.N.text, spine.N.x … (and ownership.N.…) for each element row.
+ * A row with no type, or with its remove box ticked, is left out. Problems name the row a person sees.
+ */
+export function layoutFromForm(form: Record<string, string>): { layout: LabelLayout; problems: string[] } {
+  const problems: string[] = [];
+  const number = (key: string, name: string, fallback: number, min: number, max: number, whole = false): number => {
+    const raw = (form[key] ?? "").trim();
+    if (raw === "") {
+      problems.push(`${name} is needed.`);
+      return fallback;
+    }
+    const value = Number(raw);
+    if (!Number.isFinite(value) || value < min || value > max || (whole && !Number.isInteger(value))) {
+      problems.push(`${name} must be ${whole ? "a whole number" : "a number"} from ${min} to ${max}.`);
+      return fallback;
+    }
+    return value;
+  };
+  const optional = (key: string, name: string, min: number, max: number, whole = false): number | undefined => {
+    if ((form[key] ?? "").trim() === "") return undefined;
+    return number(key, name, min, min, max, whole);
+  };
+  const ticked = (key: string) => form[key] === "1" || form[key] === "on";
+  const start = defaultLabelLayout();
+  const layout: LabelLayout = {
+    widthMm: number("roll.width", "Label width", start.widthMm, 5, 104),
+    heightMm: number("roll.height", "Label height", start.heightMm, 5, 300),
+    gapMm: number("roll.gap", "Gap between labels", start.gapMm, 0, 50),
+    columns: number("roll.columns", "Labels across", start.columns, 1, 8, true),
+    nudgeXMm: optional("roll.nudgeX", "Shift across", -10, 10) ?? 0,
+    nudgeYMm: optional("roll.nudgeY", "Shift down", -10, 10) ?? 0,
+    ownership: [],
+    spine: [],
+  };
+  if (layout.columns * layout.widthMm + (layout.columns - 1) * layout.gapMm > 104) {
+    problems.push("The row is wider than the printer's 104 mm: use fewer labels across, narrower labels or a smaller gap.");
+  }
+  for (const kind of ["ownership", "spine"] as const) {
+    for (let index = 0; index <= MAX_LABEL_ELEMENTS; index += 1) {
+      const key = (field: string) => `${kind}.${index}.${field}`;
+      const type = (form[key("type")] ?? "").trim();
+      if (!type || ticked(key("remove"))) continue;
+      const row = `${KIND_NAMES[kind]}, row ${index + 1}`;
+      if (layout[kind].length >= MAX_LABEL_ELEMENTS) {
+        problems.push(`${KIND_NAMES[kind]} can have at most ${MAX_LABEL_ELEMENTS} rows.`);
+        break;
+      }
+      const xMm = number(key("x"), `${row}: x`, 0, -20, 200);
+      const yMm = number(key("y"), `${row}: y`, 0, -20, 200);
+      const text = (form[key("text")] ?? "").replace(/\r\n/g, "\n");
+      if (text.length > 300) problems.push(`${row}: the text is longer than 300 characters.`);
+      if (type === "text") {
+        if (!text.trim()) problems.push(`${row}: the text is empty.`);
+        const element: LabelElement = { type: "text", xMm, yMm, text: text.slice(0, 300), fontPt: number(key("size"), `${row}: size`, 9, 2, 72) };
+        const wMm = optional(key("w"), `${row}: width`, 0.5, 200);
+        const maxLines = optional(key("lines"), `${row}: lines`, 1, 20, true);
+        if (wMm !== undefined) element.wMm = wMm;
+        if (maxLines !== undefined) element.maxLines = maxLines;
+        if (ticked(key("bold"))) element.bold = true;
+        if (ticked(key("centre"))) element.align = "center";
+        if (ticked(key("down"))) element.rotate = 90;
+        layout[kind].push(element);
+      } else if (type === "qrcode" || type === "code128" || type === "code39") {
+        if (!text.trim()) problems.push(`${row}: the barcode data is empty.`);
+        const element: LabelElement = {
+          type: "barcode",
+          xMm,
+          yMm,
+          symbology: type,
+          data: text.slice(0, 300),
+          heightMm: number(key("size"), `${row}: size`, 10, 1, 200),
+          humanReadable: type !== "qrcode" && ticked(key("readable")),
+        };
+        const wMm = type === "qrcode" ? undefined : optional(key("w"), `${row}: width`, 1, 200);
+        if (wMm !== undefined) element.wMm = wMm;
+        layout[kind].push(element);
+      } else if (type === "box") {
+        layout[kind].push({
+          type: "box",
+          xMm,
+          yMm,
+          wMm: number(key("w"), `${row}: width`, 1, 0.1, 200),
+          hMm: number(key("size"), `${row}: size`, 1, 0.1, 200),
+        });
+      } else {
+        problems.push(`${row}: unknown type.`);
+      }
+    }
+  }
+  return { layout, problems };
 }
