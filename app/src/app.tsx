@@ -7,7 +7,8 @@ import { buildGoogleAuthorizeUrl, newToken, pkceChallenge, safeEqual, sha256 } f
 import { lcShapeWarning, lcSortKey, spineLines } from "./domain/call-number.ts";
 import { nextItemBarcode } from "./domain/items.ts";
 import { holdStatusText, holdsToCsv, organizeStaffHolds, queuePosition } from "./domain/holds.ts";
-import { labelRows, labelsFor, resolveTemplate, rowWidthMm, spineTemplate, toLabelHtml, toZpl, type LabelData, type LabelKind } from "./domain/labels.ts";
+import { LABEL_LAYOUT_SETTING, labelsFor, parseLabelLayout, resolveTemplate, toZpl, type LabelData, type LabelKind } from "./domain/labels.ts";
+import { labelSheet } from "./web/label-sheet.ts";
 import {
   authorClusterGroups,
   authorStringClusters,
@@ -81,6 +82,7 @@ import {
 } from "./services/covers.ts";
 import { extractFromImprintPhotos, loadVisionConfig, monthlyVisionSpend } from "./services/imprint-extract.ts";
 import { registerFinish } from "./routes/finish.tsx";
+import { registerLabelSettings } from "./routes/label-settings.tsx";
 import { fetchGooglePicture } from "./services/patron-photo.ts";
 import { searchCatalogueSources, testCatalogueSource } from "./services/sru.ts";
 import { AddRecordPage, CandidateList, CopySourcesPage, type SourceTestOutcome } from "./web/add-record.tsx";
@@ -3824,20 +3826,13 @@ export function createApp(db: Database, options: AppOptions = {}) {
     return { barcodes, kind, start };
   }
 
-  function qrSvg(element: { data: string; heightMm: number }): string {
-    return bwipjs.toSVG({ bcid: "qrcode", text: element.data, scale: 1, includetext: false, backgroundcolor: "FFFFFF", barcolor: "000000" });
-  }
-
   app.get("/staff/labels", async (c) => {
     const query = labelQuery(c);
     const { found, missing, noCallNumber } = await labelDataFor(query.barcodes);
-    const labels = found.flatMap((data) => labelsFor(query.kind).map((template) => resolveTemplate(template, data)));
-    const rows = labels.length ? labelRows(labels, query.start - 1) : [];
-    const first = labels[0] ?? spineTemplate();
-    const pageWidth = rowWidthMm(first);
-    const sheet = rows
-      .map((row) => `<div class="label-row" style="width:${pageWidth}mm;height:${first.heightMm}mm;gap:${first.gapMm}mm">${row.map((label) => toLabelHtml(label, qrSvg)).join("")}</div>`)
-      .join("");
+    // LBL-3: the templates saved in Settings → Label templates, or the starting ones.
+    const layout = parseLabelLayout(await setting(db, LABEL_LAYOUT_SETTING));
+    const labels = found.flatMap((data) => labelsFor(query.kind, layout).map((template) => resolveTemplate(template, data)));
+    const { html: sheet, pageWidthMm: pageWidth, pageHeightMm } = labelSheet(labels, query.start - 1);
     const recent = await db.all<{ barcode: string; call_number: string; title: string; record_id: number; date_acquired: string | null }>(
       `select i.barcode, i.call_number, r.title, r.id as record_id, i.date_acquired
        from items i join records r on r.id = i.record_id order by i.id desc limit 25`,
@@ -3889,17 +3884,18 @@ export function createApp(db: Database, options: AppOptions = {}) {
                 <span class="field-hint">Counting from the left of the roll, for a row that is partly used</span>
               </label>
               <button class="btn primary" type="submit">Preview</button>
+              <a class="field-hint" href="/staff/settings/labels">Change the label layout</a>
               {missing.length ? <p class="banner">Not in the catalogue: {missing.join(", ")}</p> : null}
               {noCallNumber.length && query.kind !== "ownership" ? <p class="banner">No call number yet, so the spine label will be blank apart from the library name: {noCallNumber.join(", ")}</p> : null}
               {sheet ? (
                 <section class="labels-preview">
                   <p class="label">Preview</p>
-                  <style>{`@page { size: ${pageWidth}mm ${first.heightMm}mm; margin: 0; }`}</style>
+                  <style>{`@page { size: ${pageWidth}mm ${pageHeightMm}mm; margin: 0; }`}</style>
                   <div class="label-sheet" dangerouslySetInnerHTML={{ __html: sheet }} />
                   <div class="row-actions">
                     <button class="btn primary" type="button" data-print-labels>Print</button>
                   </div>
-                  <p class="field-hint">Print to the label printer with margins set to none and scale at 100%. Each row of the roll is one page, {pageWidth} × {first.heightMm} mm.</p>
+                  <p class="field-hint">Print to the label printer with margins set to none, scale at 100% and quality at the printer's own resolution (203 dpi for the PC42t): a higher setting prints the labels too large. Each row of the roll is one page, {pageWidth} × {pageHeightMm} mm.</p>
                   <script src="/labels.js" defer />
                 </section>
               ) : null}
@@ -3915,7 +3911,8 @@ export function createApp(db: Database, options: AppOptions = {}) {
     z.string().min(1).parse(query.barcodes[0]);
     const { found } = await labelDataFor(query.barcodes);
     if (found.length === 0) return c.html(<ErrorPage title="Labels" message="That barcode is not in the catalogue." staff action={{ href: "/staff/labels", label: "Back" }} />, 404);
-    const zpl = found.flatMap((data) => labelsFor(query.kind).map((template) => toZpl(resolveTemplate(template, data)))).join("\n");
+    const layout = parseLabelLayout(await setting(db, LABEL_LAYOUT_SETTING));
+    const zpl = found.flatMap((data) => labelsFor(query.kind, layout).map((template) => toZpl(resolveTemplate(template, data)))).join("\n");
     return c.text(zpl, 200, { "content-type": "text/plain; charset=utf-8" });
   });
 
@@ -4125,6 +4122,7 @@ export function createApp(db: Database, options: AppOptions = {}) {
   });
 
   registerFinish(app as unknown as Parameters<typeof registerFinish>[0], db, now, { fetch: options.fetch, secureCookies: options.secureCookies });
+  registerLabelSettings(app as unknown as Parameters<typeof registerLabelSettings>[0], db);
 
   app.onError((error, c) => {
     if (error instanceof z.ZodError) {

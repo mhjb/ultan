@@ -1565,6 +1565,16 @@ div.email-preview p:last-child { margin-bottom: 0; }
 .labels-pick > .label { margin: 0; }
 .labels-panel .label-sheet { overflow-x: auto; }
 
+/* LBL-3: the label template editor in Settings. */
+.label-roll { display: flex; flex-wrap: wrap; gap: var(--space-s3) var(--space-s5); }
+.label-elements { overflow-x: auto; max-width: 100%; }
+.label-elements td { vertical-align: top; padding-right: var(--space-s2); }
+.label-elements input.tiny { width: 4.5em; }
+.label-elements textarea { width: 16rem; min-height: 0; font-family: var(--mono), monospace; }
+.label-elements select { width: auto; }
+.label-editor .row-actions { display: flex; flex-wrap: wrap; gap: var(--space-s2); }
+@media screen { .label-editor-preview .label-sheet { zoom: 2; } }
+
 @media print {
   /* Only the sheet prints: every other box is removed so it takes no pages. */
   body *:not(:has(.label-sheet)):not(.label-sheet):not(.label-sheet *) { display: none !important; }
@@ -1572,6 +1582,9 @@ div.email-preview p:last-child { margin-bottom: 0; }
   /* On screen the sheet scrolls sideways inside the panel; in print that scroll box clipped the fourth label. */
   .label-sheet { gap: 0; margin: 0; overflow: visible !important; width: auto !important; max-width: none !important; }
   .label-row { break-after: page; page-break-after: always; }
+  /* The driver's paper is a little shorter than the label (the PC42t queue's "40 mm" is 1.569 in, 39.85 mm),
+     so a full-height row spills a sliver onto a second, blank page. Print each row 0.5 mm short and clip it. */
+  .label-row { height: calc(var(--row-h, 40mm) - 0.5mm) !important; overflow: hidden; }
   .label-row:last-child { break-after: auto; page-break-after: auto; }
   .label-row .print-label { outline: none; }
 }
