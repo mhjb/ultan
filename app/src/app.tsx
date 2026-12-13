@@ -67,7 +67,7 @@ import { absoluteUrl, catalogueDescription, recordDescription, SocialHead } from
 import { staffShell } from "./web/staff-context.ts";
 import { dumpDatabase } from "./jobs/backup.ts";
 import { previewNotices } from "./jobs/notices.ts";
-import { formatDate } from "./domain/clock.ts";
+import { calendarDate, formatDate } from "./domain/clock.ts";
 import { holdReadyEmail, noticesAllowed } from "./domain/notices.ts";
 import { renderEmailBody } from "./domain/email-templates.ts";
 import { findLcCallNumber } from "./services/call-number-lookup.ts";
@@ -3882,14 +3882,27 @@ export function createApp(db: Database, options: AppOptions = {}) {
     const layout = parseLabelLayout(await setting(db, LABEL_LAYOUT_SETTING));
     const labels = found.flatMap((data) => labelsFor(query.kind, layout).map((template) => resolveTemplate(template, data)));
     const { html: sheet, pageWidthMm: pageWidth, pageHeightMm } = labelSheet(labels, query.start - 1);
-    const recent = await db.all<{ barcode: string; call_number: string; title: string; record_id: number; date_acquired: string | null }>(
-      `select i.barcode, i.call_number, r.title, r.id as record_id, i.date_acquired
+    const recent = await db.all<{ barcode: string; call_number: string; title: string; record_id: number; date_acquired: string | null; labelled_at: string | null }>(
+      `select i.barcode, i.call_number, r.title, r.id as record_id, i.date_acquired, i.labelled_at
        from items i join records r on r.id = i.record_id order by i.id desc limit 25`,
     );
     const chosen = new Set(found.map((data) => data.barcode.toLowerCase()));
+    const zone = (await identity(db)).zone;
+    const here = `${c.req.path}${c.req.url.includes("?") ? `?${c.req.url.split("?")[1]}` : ""}`;
+    const unlabelledShown = found.length
+      ? await db.all<{ barcode: string }>(
+          `select barcode from items where labelled_at is null and barcode collate nocase in (${found.map(() => "?").join(", ")})`,
+          found.map((data) => data.barcode),
+        )
+      : [];
     return c.html(
-      <Layout title="Labels" {...staffShell(c)}>
+      <Layout title="Labels" {...staffShell(c)} flash={takeFlash(c)}>
         <h1>Labels</h1>
+        {/* LBL-4: the Labelled buttons submit this form (form="labelled-form"), since they sit inside the GET form below. */}
+        <form id="labelled-form" method="post" action="/staff/labels/labelled">
+          {csrfField(c.get("csrf"))}
+          <input type="hidden" name="back" value={here} />
+        </form>
         <form method="get" action="/staff/labels">
           <div class="labels-layout">
             <div class="labels-pick">
@@ -3898,7 +3911,7 @@ export function createApp(db: Database, options: AppOptions = {}) {
                 <div class="labels-table">
                   <table class="copies-table label-pick">
                     <thead>
-                      <tr><th></th><th>Barcode</th><th class="nowrap">Call number</th><th>Title</th><th>Added</th></tr>
+                      <tr><th></th><th>Barcode</th><th class="nowrap">Call number</th><th>Title</th><th>Added</th><th>Labelled</th></tr>
                     </thead>
                     <tbody>
                       {recent.map((row) => (
@@ -3908,6 +3921,16 @@ export function createApp(db: Database, options: AppOptions = {}) {
                           <td class="call nowrap">{row.call_number}</td>
                           <td><a href={`/staff/records/${row.record_id}`}><i>{row.title}</i></a></td>
                           <td class="nowrap">{row.date_acquired ?? ""}</td>
+                          <td class="nowrap labelled-cell">
+                            {row.labelled_at ? (
+                              <>
+                                <span>{row.labelled_at.length > 10 ? calendarDate(new Date(row.labelled_at), zone) : row.labelled_at}</span>{" "}
+                                <button class="btn link" type="submit" form="labelled-form" name="unlabelled" value={row.barcode} aria-label={`Mark ${row.barcode} as not labelled`}>Undo</button>
+                              </>
+                            ) : (
+                              <button class="btn secondary labelled-mark" type="submit" form="labelled-form" name="labelled" value={row.barcode}>Mark labelled</button>
+                            )}
+                          </td>
                         </tr>
                       ))}
                     </tbody>
@@ -3943,6 +3966,11 @@ export function createApp(db: Database, options: AppOptions = {}) {
                   <div class="label-sheet" dangerouslySetInnerHTML={{ __html: sheet }} />
                   <div class="row-actions">
                     <button class="btn primary" type="button" data-print-labels>Print</button>
+                    {unlabelledShown.length ? (
+                      <button class="btn secondary" type="submit" form="labelled-form" name="labelled" value={unlabelledShown.map((data) => data.barcode).join(" ")}>
+                        Mark {unlabelledShown.length === 1 ? "this copy" : `these ${unlabelledShown.length} copies`} labelled
+                      </button>
+                    ) : null}
                   </div>
                   <p class="field-hint">Print to the label printer with margins set to none, scale at 100% and quality at the printer's own resolution (203 dpi for the PC42t): a higher setting prints the labels too large. Each row of the roll is one page, {pageWidth} × {pageHeightMm} mm.</p>
                   <script src="/labels.js" defer />
@@ -3953,6 +3981,26 @@ export function createApp(db: Database, options: AppOptions = {}) {
         </form>
       </Layout>,
     );
+  });
+
+  /** LBL-4: confirm a copy's labels are on (it then shows in Recently added, OPAC-10), or undo that. */
+  app.post("/staff/labels/labelled", async (c) => {
+    const form = c.get("form");
+    const on = (form.labelled ?? "").trim();
+    const barcodes = [...new Set((on || form.unlabelled || "").split(/[\s,]+/).map((value) => value.trim()).filter(Boolean))].slice(0, 100);
+    const raw = z.string().max(2000).catch("/staff/labels").parse(form.back ?? "/staff/labels");
+    const back = raw.startsWith("/staff/labels") ? raw : "/staff/labels";
+    if (barcodes.length === 0) return c.redirect(back);
+    const stamp = now().toISOString();
+    await db.batch(
+      barcodes.map((barcode) =>
+        on
+          ? { sql: "update items set labelled_at = ? where barcode = ? collate nocase and labelled_at is null", params: [stamp, barcode] }
+          : { sql: "update items set labelled_at = null where barcode = ? collate nocase", params: [barcode] },
+      ),
+    );
+    const what = barcodes.length === 1 ? barcodes[0] : `${barcodes.length} copies`;
+    return flashRedirect(c, back, on ? `${what} marked labelled: now in Recently added.` : `${what} marked not labelled: off Recently added until it is.`);
   });
 
   app.get("/staff/labels.zpl", async (c) => {
