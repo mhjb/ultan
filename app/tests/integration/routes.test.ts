@@ -210,6 +210,41 @@ describe("catalogue and lending", () => {
     expect(linked?.n).toBe(0);
   });
 
+  it("OPAC-7 accepts an AVIF cover upload and serves it as AVIF", async () => {
+    const db = await database();
+    const recordId = await catalogue(db);
+    const staff = await session(db, { token: "staff-token", email: "staff@example.org.nz", role: "staff" });
+    const stored = new Map<string, { body: Uint8Array; type: string }>();
+    const bucket: ObjectBucket = {
+      async put(key, value, options) {
+        const bytes = typeof value === "string" ? new TextEncoder().encode(value) : new Uint8Array(value);
+        stored.set(key, { body: bytes, type: options?.httpMetadata?.contentType ?? "" });
+      },
+      async get(key) {
+        const hit = stored.get(key);
+        if (!hit) return null;
+        return {
+          arrayBuffer: async () => hit.body.buffer.slice(hit.body.byteOffset, hit.body.byteOffset + hit.body.byteLength) as ArrayBuffer,
+          httpMetadata: { contentType: hit.type },
+        };
+      },
+      async delete(key) {
+        stored.delete(key);
+      },
+    };
+    const app = createApp(db, { now: () => now, bucket });
+    const page = await (await app.request(`http://example.org.nz/staff/records/${recordId}`, { headers: { cookie: staff.cookie } })).text();
+    expect(page).toContain('accept="image/jpeg,image/png,image/webp,image/gif,image/avif"');
+    const form = new FormData();
+    form.set("csrf", staff.csrf);
+    form.set("cover", new File([Uint8Array.of(0, 0, 0, 28, 102, 116, 121, 112, 97, 118, 105, 102)], "cover.avif", { type: "image/avif" }));
+    const upload = await app.request(`http://example.org.nz/staff/records/${recordId}/cover`, { method: "POST", headers: { cookie: staff.cookie }, body: form, redirect: "manual" });
+    expect(upload.status).toBe(302);
+    const served = await app.request(`http://example.org.nz/covers/record/${recordId}`);
+    expect(served.status).toBe(200);
+    expect(served.headers.get("content-type")).toBe("image/avif");
+  });
+
   it("ACCT-2 fills a blank name from Google and stores the profile image", async () => {
     const db = await database();
     await catalogue(db);
