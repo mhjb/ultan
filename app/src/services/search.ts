@@ -104,6 +104,11 @@ export async function searchRecords(
         and not exists (select 1 from loans l where l.item_id = i.id and l.returned_at is null)
     )`);
   }
+  if (filters.sort === "newest" && parsed.kind === "browse") {
+    // LBL-4, OPAC-10: Recently added (browsing newest first with no query) shows only titles with a labelled copy,
+    // so a new book appears once its labels are on. A search still finds unlabelled copies.
+    where.push("exists (select 1 from items i where i.record_id = r.id and i.labelled_at is not null)");
+  }
   const rank = parsed.kind === "match" ? ", bm25(records_fts, 10.0, 8.0, 6.0, 4.0, 3.0, 3.0, 1.0) as rank" : "";
   const order =
     filters.sort === "title"
@@ -111,7 +116,7 @@ export async function searchRecords(
       : filters.sort === "author"
         ? "r.author_sort"
         : filters.sort === "newest"
-          ? "(select max(i.date_acquired) from items i where i.record_id = r.id) desc, r.id desc"
+          ? "(select max(i.date_acquired) from items i where i.record_id = r.id and i.labelled_at is not null) desc, r.id desc"
           : filters.sort === "call"
             ? "(select min(i.call_number_sort) from items i where i.record_id = r.id)"
             : parsed.kind === "match"

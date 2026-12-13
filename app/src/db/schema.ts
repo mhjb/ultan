@@ -54,6 +54,8 @@ export const items = sqliteTable(
     publicNote: text("public_note").notNull().default(""),
     staffNote: text("staff_note").notNull().default(""),
     dateAcquired: text("date_acquired"),
+    /** LBL-4: set when staff confirm the copy is labelled; null keeps it off Recently added. */
+    labelledAt: text("labelled_at"),
     dateLastSeen: text("date_last_seen"),
     totalLoans: integer("total_loans").notNull().default(0),
     kohaItemnumber: integer("koha_itemnumber"),
