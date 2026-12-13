@@ -103,6 +103,7 @@ export const patrons = sqliteTable("patrons", {
   extra: text("extra").notNull().default("{}"),
   photoKey: text("photo_key"),
   kohaBorrowernumber: integer("koha_borrowernumber"),
+  mergedInto: integer("merged_into"),
 }, (table) => [uniqueIndex("patrons_card").on(table.cardNumber), index("patrons_email").on(table.email)]);
 
 export const loans = sqliteTable(

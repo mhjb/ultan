@@ -1588,3 +1588,8 @@ div.email-preview p:last-child { margin-bottom: 0; }
   .label-row:last-child { break-after: auto; page-break-after: auto; }
   .label-row .print-label { outline: none; }
 }
+
+/* PAT-6: merge borrowers comparison */
+.merge-table label.merge-choice { display: flex; flex-direction: row; align-items: center; gap: var(--space-s2); font-weight: 400; }
+.merge-table label.merge-choice input[type="radio"] { width: auto; margin: 0; flex: none; }
+.merge-group { margin-block-end: var(--space-s4); }

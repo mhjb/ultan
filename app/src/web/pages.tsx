@@ -902,7 +902,10 @@ export function PatronListPage(props: {
         <input id="patron-q" type="search" name="q" value={props.query} placeholder="Name, card number, or email" />
         <button class="btn primary" type="submit">Search</button>
       </form>
-      <p><a class="btn secondary" href="/staff/patrons/new">Add a borrower</a></p>
+      <p class="action-row">
+        <a class="btn secondary" href="/staff/patrons/new">Add a borrower</a>
+        <a class="btn secondary" href="/staff/patrons/duplicates">Possible duplicates</a>
+      </p>
       <ul class="hits">
         {props.patrons.map((patron) => (
           <li class={patron.photo_key ? "with-photo" : undefined}>
@@ -1007,7 +1010,10 @@ export function PatronEditPage(props: {
       {props.patron.id != null ? (
         <div class="danger-zone">
           <p class="label">Danger zone</p>
-          <p class="muted">Unlink removes the Google sign-in link. Anonymise permanently clears personal data.</p>
+          <p class="muted">Merge folds a duplicate record into this one. Unlink removes the Google sign-in link. Anonymise permanently clears personal data.</p>
+          <p>
+            <a class="btn danger" href={`/staff/patrons/${props.patron.id}/merge`}>Merge with another borrower</a>
+          </p>
           <form class="inline-form" method="post" action={`/staff/patrons/${props.patron.id}/unlink`}>
             {csrfField(props.csrf)}
             <button class="btn danger" type="submit">Unlink Google</button>
