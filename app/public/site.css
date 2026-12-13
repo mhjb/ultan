@@ -1552,6 +1552,9 @@ div.email-preview p:last-child { margin-bottom: 0; }
 }
 .labels-table { overflow-x: auto; max-width: 100%; }
 .labels-table .label-pick td:nth-child(4) { min-width: 12rem; }
+/* LBL-4: the Labelled column: a date and Undo, or a compact Mark labelled button. */
+.label-pick .labelled-cell .btn.link { padding: 0; min-height: 0; text-decoration: underline; }
+.label-pick .labelled-cell .labelled-mark { min-height: 0; padding: var(--space-s1) var(--space-s2); font-size: 13px; }
 .labels-pick { display: flex; flex-direction: column; gap: var(--space-s3); min-width: 0; }
 .labels-panel { display: flex; flex-direction: column; gap: var(--space-s5); min-width: 0; }
 .labels-panel > .btn { align-self: flex-start; }

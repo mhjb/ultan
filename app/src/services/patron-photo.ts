@@ -1,6 +1,7 @@
+import { COVER_IMAGE_TYPES } from "../domain/images.ts";
 import { googlePictureUrl } from "../domain/patrons.ts";
 
-const PHOTO_TYPES = new Set(["image/jpeg", "image/png", "image/webp", "image/gif"]);
+const PHOTO_TYPES = COVER_IMAGE_TYPES;
 const PHOTO_LIMIT = 512 * 1024;
 
 export type PatronPhoto = {
