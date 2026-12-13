@@ -230,9 +230,10 @@ export function catalogueLoad(input: {
     statements.push({
       sql: `insert into items (
           record_id, home_branch, current_branch, barcode, call_number, call_number_sort, item_type, collection, location,
-          enumchron, copy_number, not_for_loan, lost, withdrawn, damaged, public_note, staff_note, date_acquired, total_loans, koha_itemnumber
+          enumchron, copy_number, not_for_loan, lost, withdrawn, damaged, public_note, staff_note, date_acquired, total_loans, koha_itemnumber, labelled_at
         )
-        select r.id, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+        -- LBL-4: copies from Koha already carry labels.
+        select r.id, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, coalesce(?, '2000-01-01')
         from records r
         where r.koha_biblionumber = ?
           and not exists (select 1 from items i where i.barcode = ?)`,
@@ -256,6 +257,7 @@ export function catalogueLoad(input: {
         acquired,
         item.totalLoans,
         item.kohaItemnumber,
+        acquired,
         item.kohaBiblionumber,
         item.barcode,
       ],

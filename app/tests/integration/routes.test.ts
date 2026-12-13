@@ -1,4 +1,5 @@
-import { readFileSync, statSync } from "node:fs";
+import { copyFileSync, mkdtempSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
@@ -208,6 +209,41 @@ describe("catalogue and lending", () => {
     expect(await callback.text()).toContain("Please ask at the desk.");
     const linked = await db.get<{ n: number }>("select count(*) as n from patron_identities");
     expect(linked?.n).toBe(0);
+  });
+
+  it("OPAC-7 accepts an AVIF cover upload and serves it as AVIF", async () => {
+    const db = await database();
+    const recordId = await catalogue(db);
+    const staff = await session(db, { token: "staff-token", email: "staff@example.org.nz", role: "staff" });
+    const stored = new Map<string, { body: Uint8Array; type: string }>();
+    const bucket: ObjectBucket = {
+      async put(key, value, options) {
+        const bytes = typeof value === "string" ? new TextEncoder().encode(value) : new Uint8Array(value);
+        stored.set(key, { body: bytes, type: options?.httpMetadata?.contentType ?? "" });
+      },
+      async get(key) {
+        const hit = stored.get(key);
+        if (!hit) return null;
+        return {
+          arrayBuffer: async () => hit.body.buffer.slice(hit.body.byteOffset, hit.body.byteOffset + hit.body.byteLength) as ArrayBuffer,
+          httpMetadata: { contentType: hit.type },
+        };
+      },
+      async delete(key) {
+        stored.delete(key);
+      },
+    };
+    const app = createApp(db, { now: () => now, bucket });
+    const page = await (await app.request(`http://example.org.nz/staff/records/${recordId}`, { headers: { cookie: staff.cookie } })).text();
+    expect(page).toContain('accept="image/jpeg,image/png,image/webp,image/gif,image/avif"');
+    const form = new FormData();
+    form.set("csrf", staff.csrf);
+    form.set("cover", new File([Uint8Array.of(0, 0, 0, 28, 102, 116, 121, 112, 97, 118, 105, 102)], "cover.avif", { type: "image/avif" }));
+    const upload = await app.request(`http://example.org.nz/staff/records/${recordId}/cover`, { method: "POST", headers: { cookie: staff.cookie }, body: form, redirect: "manual" });
+    expect(upload.status).toBe(302);
+    const served = await app.request(`http://example.org.nz/covers/record/${recordId}`);
+    expect(served.status).toBe(200);
+    expect(served.headers.get("content-type")).toBe("image/avif");
   });
 
   it("ACCT-2 fills a blank name from Google and stores the profile image", async () => {
@@ -727,6 +763,55 @@ describe("node entry", () => {
     const reset = await post("/staff/settings/labels", "action=reset");
     expect(reset.status).toBe(302);
     expect(await db.get("select value from settings where key = 'label_layout'")).toBeUndefined();
+  });
+
+  it("LBL-4 keeps a new copy off Recently added until it is marked labelled on the Labels page, and can undo that", async () => {
+    const db = await database();
+    await catalogue(db);
+    const staff = await session(db, { token: "staff-token", email: "staff@example.org.nz", role: "staff" });
+    const app = createApp(db, { now: () => now });
+    const recordId = await insertRecord(db, marcFromQuickForm({
+      title: "A brand new book", author: "B. Example", isbn: "", edition: "", publisher: "", pubYear: "2026", extent: "", series: "",
+      note: "", summary: "", subjects: [], lcClass: "BX", lcCutter: ".N4", dewey: "",
+    }), { now: now.toISOString(), actor: "test", source: "staff edit" });
+    await insertItem(db, { recordId, homeBranch: "NORTH", currentBranch: "NORTH", barcode: "2026-0009", callNumber: "BX1 .N4 2026", itemType: "BOOK", now: now.toISOString(), actor: "test" });
+    await db.run("update items set labelled_at = date_acquired where barcode = '2026-0001'");
+    const home = async () => (await app.request("http://example.org.nz/")).text();
+    expect(await home()).toContain("Example title");
+    expect(await home()).not.toContain("A brand new book");
+    expect(await (await app.request("http://example.org.nz/?q=brand")).text()).toContain("A brand new book");
+    const labels = await (await app.request("http://example.org.nz/staff/labels?barcode=2026-0009", { headers: { cookie: staff.cookie } })).text();
+    expect(labels).toContain('<form id="labelled-form" method="post" action="/staff/labels/labelled">');
+    expect(labels).toMatch(/form="labelled-form" name="labelled" value="2026-0009">Mark labelled/);
+    expect(labels).toContain("Mark this copy labelled");
+    const mark = (field: string) =>
+      app.request("http://example.org.nz/staff/labels/labelled", {
+        method: "POST",
+        headers: { cookie: staff.cookie, "content-type": "application/x-www-form-urlencoded" },
+        body: `csrf=${staff.csrf}&${field}=2026-0009&back=${encodeURIComponent("/staff/labels?barcode=2026-0009")}`,
+        redirect: "manual",
+      });
+    const marked = await mark("labelled");
+    expect(marked.headers.get("location")).toBe("/staff/labels?barcode=2026-0009");
+    expect((await db.get<{ labelled_at: string }>("select labelled_at from items where barcode = '2026-0009'"))?.labelled_at).toBe(now.toISOString());
+    expect(await home()).toContain("A brand new book");
+    const after = await (await app.request("http://example.org.nz/staff/labels?barcode=2026-0009", { headers: { cookie: staff.cookie } })).text();
+    expect(after).toContain('name="unlabelled" value="2026-0009"');
+    expect(after).not.toContain("Mark this copy labelled");
+    await mark("unlabelled");
+    expect(await home()).not.toContain("A brand new book");
+  });
+
+  it("LBL-4 counts copies already in the catalogue as labelled when the column arrives", async () => {
+    const db = openSqlite();
+    const files = readdirSync(migrations).filter((name) => name.endsWith(".sql")).sort();
+    const before = mkdtempSync(join(tmpdir(), "migrations-"));
+    for (const name of files.filter((file) => file < "0009")) copyFileSync(join(migrations, name), join(before, name));
+    await applyMigrationFiles(db, before);
+    await catalogue(db);
+    await db.run("update items set date_acquired = '2019-05-01'");
+    await db.exec(readFileSync(join(migrations, "0009_items_labelled_at.sql"), "utf8"));
+    expect((await db.get<{ labelled_at: string }>("select labelled_at from items"))?.labelled_at).toBe("2019-05-01");
   });
 
   it("LBL-12 links a new copy to its labels, lists recent copies, and prints spines or barcodes alone", async () => {
