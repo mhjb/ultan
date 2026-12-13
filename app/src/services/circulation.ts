@@ -118,7 +118,7 @@ export async function checkoutBarcode(
     overrideReason?: string | null;
     returnBranch?: string | null;
   },
-): Promise<{ ok: true; dueAt: string } | { ok: false; code: string; message: string; needsConfirm?: boolean }> {
+): Promise<{ ok: true; dueAt: string; holdFilled?: number } | { ok: false; code: string; message: string; needsConfirm?: boolean }> {
   const { zone } = await identity(db);
   const patron = await db.get<PatronRow>("select * from patrons where id = ?", [input.patronId]);
   if (!patron) return { ok: false, code: "UNKNOWN_BARCODE", message: "Borrower not found." };
@@ -145,6 +145,15 @@ export async function checkoutBarcode(
     ? await db.get<{ id: number }>(
         "select id from holds where record_id = ? and status = 'queued' and patron_id != ? limit 1",
         [item.record_id, patron.id],
+      )
+    : undefined;
+  // CIRC-13: the borrower's own hold that this checkout fills: the copy waiting for them, else their queued hold on the record.
+  const ownHold = item
+    ? await db.get<{ id: number }>(
+        `select id from holds where patron_id = ? and record_id = ?
+           and ((status = 'waiting' and item_id = ?) or status = 'queued')
+         order by case status when 'waiting' then 0 else 1 end, placed_at limit 1`,
+        [patron.id, item.record_id, item.id],
       )
     : undefined;
   const overdue = await db.get<{ n: number }>(
@@ -203,14 +212,18 @@ export async function checkoutBarcode(
     sql: "update items set total_loans = total_loans + 1, current_branch = ? where id = ?",
     params: [input.returnBranch || item.current_branch, item.id],
   });
+  if (ownHold) {
+    statements.push({ sql: "update holds set status = 'filled', item_id = ? where id = ?", params: [item.id, ownHold.id] });
+  }
   statements.push(audit(input.now, input.channel === "phone" ? "patron phone" : "staff", input.actor, "checkout", item.id, patron.id, {
     dueAt: decision.dueAt,
     channel: input.channel,
     override: input.staffOverride ?? false,
     reason: input.overrideReason ?? "",
+    ...(ownHold ? { holdFilled: ownHold.id } : {}),
   }));
   await db.batch(statements);
-  return { ok: true, dueAt: decision.dueAt };
+  return { ok: true, dueAt: decision.dueAt, ...(ownHold ? { holdFilled: ownHold.id } : {}) };
 }
 
 export async function checkinBarcode(

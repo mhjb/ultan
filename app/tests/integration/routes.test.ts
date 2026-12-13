@@ -369,6 +369,89 @@ describe("catalogue and lending", () => {
     expect(signedOut.headers.get("set-cookie")).toContain("session=");
   });
 
+  it("CIRC-13 Check out shows the borrower's waiting holds, lends one from the list, and fills their queued hold", async () => {
+    const db = await database();
+    await catalogue(db);
+    const second = await insertRecord(db, marcFromQuickForm({
+      title: "Second example",
+      author: "B. Example",
+      isbn: "",
+      edition: "",
+      publisher: "",
+      pubYear: "2020",
+      extent: "",
+      series: "",
+      note: "",
+      summary: "",
+      subjects: [],
+      lcClass: "BR115",
+      lcCutter: ".E3",
+      dewey: "",
+    }), { now: now.toISOString(), actor: "test", source: "staff edit" });
+    await insertItem(db, {
+      recordId: second,
+      homeBranch: "NORTH",
+      currentBranch: "NORTH",
+      barcode: "2026-0002",
+      callNumber: "BR115 .E3 2020",
+      itemType: "BOOK",
+      now: now.toISOString(),
+      actor: "test",
+    });
+    await db.run(
+      "insert into holds (record_id, item_id, patron_id, pickup_branch, placed_at, status, waiting_since, expires_at, priority) values (1, 1, 1, 'NORTH', ?, 'waiting', ?, '2026-11-18T00:00:00.000Z', 0)",
+      [now.toISOString(), now.toISOString()],
+    );
+    await db.run(
+      "insert into holds (record_id, patron_id, pickup_branch, placed_at, status, priority) values (?, 1, 'NORTH', ?, 'queued', 0)",
+      [second, now.toISOString()],
+    );
+    const staff = await session(db, { token: "staff-token", email: "staff@example.org.nz", role: "admin" });
+    const app = createApp(db, { now: () => now });
+
+    // Choosing the borrower (or arriving from their page) lists what is waiting, with a Lend button for the shelf copy.
+    const chosen = await (await app.request("http://example.org.nz/staff/checkout?patron_id=1", { headers: { cookie: staff.cookie } })).text();
+    expect(chosen).toContain("Waiting for pickup");
+    expect(chosen).toContain('id="desk-hold-1"');
+    expect(chosen).toContain("Example title");
+    expect(chosen).toMatch(/name="barcode" value="2026-0001"/);
+    expect(chosen).toContain("Ready to collect");
+    expect(chosen).toContain("Not ready yet");
+    expect(chosen).toContain("First in the queue");
+    const found = await (await app.request("http://example.org.nz/staff/checkout", {
+      method: "POST",
+      headers: { cookie: staff.cookie, "content-type": "application/x-www-form-urlencoded" },
+      body: `csrf=${staff.csrf}&patron_id=1`,
+    })).text();
+    expect(found).toContain("Waiting for pickup");
+
+    // Lend from the list: the loan is made, the hold is filled, and the row is removed from the page.
+    const lent = await app.request("http://example.org.nz/staff/checkout", {
+      method: "POST",
+      headers: { cookie: staff.cookie, "content-type": "application/x-www-form-urlencoded", "HX-Request": "true" },
+      body: `csrf=${staff.csrf}&patron_id=1&barcode=2026-0001`,
+    });
+    expect(lent.status).toBe(200);
+    const lentHtml = await lent.text();
+    expect(lentHtml).toContain("Example title");
+    expect(lentHtml).toMatch(/id="desk-hold-1" hx-swap-oob="delete"/);
+    expect((await db.get<{ status: string }>("select status from holds where id = 1"))?.status).toBe("filled");
+
+    // Lending a shelf copy of a record they have queued fills that hold too.
+    const shelf = await app.request("http://example.org.nz/staff/checkout", {
+      method: "POST",
+      headers: { cookie: staff.cookie, "content-type": "application/x-www-form-urlencoded" },
+      body: `csrf=${staff.csrf}&patron_id=1&barcode=2026-0002`,
+    });
+    expect(shelf.status).toBe(200);
+    expect((await db.get<{ status: string; item_id: number }>("select status, item_id from holds where id = 2"))).toEqual({ status: "filled", item_id: 2 });
+    const after = await shelf.text();
+    expect(after).not.toContain("Waiting for pickup");
+    expect(after).not.toContain("Not ready yet");
+    const audit = await db.get<{ details: string }>("select details from audit_log where action = 'checkout' order by id desc limit 1");
+    expect(audit?.details ?? "").toContain("holdFilled");
+  });
+
   it("ACCT-7 unlinks Google, CIRC-4 fills a hold, CIRC-8 stores a closed day, and CIRC-10 clears a lost loan", async () => {
     const db = await database();
     await catalogue(db);
