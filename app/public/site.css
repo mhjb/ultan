@@ -1596,3 +1596,10 @@ div.email-preview p:last-child { margin-bottom: 0; }
 .merge-table label.merge-choice { display: flex; flex-direction: row; align-items: center; gap: var(--space-s2); font-weight: 400; }
 .merge-table label.merge-choice input[type="radio"] { width: auto; margin: 0; flex: none; }
 .merge-group { margin-block-end: var(--space-s4); }
+
+/* CIRC-13: holds waiting for the chosen borrower on Check out */
+.desk-holds h2 { margin-bottom: 0; }
+.desk-holds h3 { margin: 24px 0 0; }
+.desk-hold-list li { align-items: center; }
+.desk-hold-list .desk-hold-text { flex: 1; min-width: 12rem; }
+.desk-hold-list .desk-action { margin: 0 0 0 auto; }
