@@ -902,7 +902,10 @@ export function PatronListPage(props: {
         <input id="patron-q" type="search" name="q" value={props.query} placeholder="Name, card number, or email" />
         <button class="btn primary" type="submit">Search</button>
       </form>
-      <p><a class="btn secondary" href="/staff/patrons/new">Add a borrower</a></p>
+      <p class="action-row">
+        <a class="btn secondary" href="/staff/patrons/new">Add a borrower</a>
+        <a class="btn secondary" href="/staff/patrons/duplicates">Possible duplicates</a>
+      </p>
       <ul class="hits">
         {props.patrons.map((patron) => (
           <li class={patron.photo_key ? "with-photo" : undefined}>
@@ -1007,7 +1010,10 @@ export function PatronEditPage(props: {
       {props.patron.id != null ? (
         <div class="danger-zone">
           <p class="label">Danger zone</p>
-          <p class="muted">Unlink removes the Google sign-in link. Anonymise permanently clears personal data.</p>
+          <p class="muted">Merge folds a duplicate record into this one. Unlink removes the Google sign-in link. Anonymise permanently clears personal data.</p>
+          <p>
+            <a class="btn danger" href={`/staff/patrons/${props.patron.id}/merge`}>Merge with another borrower</a>
+          </p>
           <form class="inline-form" method="post" action={`/staff/patrons/${props.patron.id}/unlink`}>
             {csrfField(props.csrf)}
             <button class="btn danger" type="submit">Unlink Google</button>
@@ -1418,7 +1424,87 @@ export type DeskPatron = {
   restrictionNote?: string;
   onLoan?: number;
   overdue?: number;
+  holds?: DeskHold[];
 };
+
+/** CIRC-13: a hold shown on the Check out page once the borrower is chosen. */
+export type DeskHold = {
+  id: number;
+  recordId: number;
+  title: string;
+  author: string;
+  ready: boolean;
+  /** The copy on the holds shelf, for waiting holds. */
+  barcode?: string;
+  callNumber?: string;
+  statusText: string;
+};
+
+/**
+ * CIRC-13: holds the chosen borrower has waiting for pickup, each with a Lend button that checks out
+ * the copy on the holds shelf; holds still in the queue follow in a quieter list.
+ */
+export function DeskHoldsPanel(props: { csrf: string; patronId: number; holds: DeskHold[] }) {
+  const waiting = props.holds.filter((hold) => hold.ready);
+  const queued = props.holds.filter((hold) => !hold.ready);
+  if (props.holds.length === 0) return null;
+  return (
+    <section class="desk-holds" id="desk-holds" aria-labelledby="desk-holds-heading">
+      {waiting.length > 0 ? (
+        <>
+          <h2 id="desk-holds-heading">Waiting for pickup</h2>
+          <ul class="desk-session desk-hold-list">
+            {waiting.map((hold) => (
+              <li id={`desk-hold-${hold.id}`}>
+                <span class="desk-hold-text">
+                  <a href={`/staff/records/${hold.recordId}`}><cite>{hold.title}</cite></a>
+                  {hold.author ? <> · {hold.author}</> : null}
+                  <br />
+                  {hold.callNumber ? <><span class="call">{hold.callNumber}</span> · </> : null}
+                  {hold.barcode ? <><span class="call">{hold.barcode}</span> · </> : null}
+                  <span class="muted">{hold.statusText}</span>
+                </span>
+                {hold.barcode ? (
+                  <form
+                    class="inline-form desk-action"
+                    method="post"
+                    action="/staff/checkout"
+                    hx-post="/staff/checkout"
+                    hx-target="#desk-live"
+                    hx-swap="afterbegin"
+                  >
+                    {csrfField(props.csrf)}
+                    <input type="hidden" name="patron_id" value={String(props.patronId)} />
+                    <input type="hidden" name="barcode" value={hold.barcode} />
+                    <button class="btn secondary" type="submit" aria-label={`Lend ${hold.title}`}>Lend</button>
+                  </form>
+                ) : null}
+              </li>
+            ))}
+          </ul>
+        </>
+      ) : null}
+      {queued.length > 0 ? (
+        <>
+          {waiting.length > 0 ? (
+            <h3 class="muted">Not ready yet</h3>
+          ) : (
+            <h2 id="desk-holds-heading" class="muted">On hold, not ready yet</h2>
+          )}
+          <ul class="desk-session desk-hold-list muted">
+            {queued.map((hold) => (
+              <li id={`desk-hold-${hold.id}`}>
+                <span class="desk-hold-text">
+                  <cite>{hold.title}</cite>{hold.author ? <> · {hold.author}</> : null} · {hold.statusText}
+                </span>
+              </li>
+            ))}
+          </ul>
+        </>
+      ) : null}
+    </section>
+  );
+}
 
 export function NoticesToggle(props: {
   id: number;
@@ -1637,6 +1723,7 @@ export function DeskCheckoutWorkspace(props: {
               </form>
             </div>
           ) : null}
+          <DeskHoldsPanel csrf={props.csrf} patronId={props.patron.id} holds={props.patron.holds ?? []} />
           <ul id="desk-live" class="desk-session" aria-live="polite">
             {(props.rows ?? []).map((row) => (
               <li class={row.ok ? "status good" : "status critical"}>

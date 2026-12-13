@@ -85,6 +85,7 @@ import {
 import { extractFromImprintPhotos, loadVisionConfig, monthlyVisionSpend } from "./services/imprint-extract.ts";
 import { registerFinish } from "./routes/finish.tsx";
 import { registerLabelSettings } from "./routes/label-settings.tsx";
+import { registerPatronMerge } from "./routes/patron-merge.tsx";
 import { fetchGooglePicture } from "./services/patron-photo.ts";
 import { searchCatalogueSources, testCatalogueSource } from "./services/sru.ts";
 import { AddRecordPage, CandidateList, CopySourcesPage, type SourceTestOutcome } from "./web/add-record.tsx";
@@ -111,6 +112,7 @@ import {
   RegisterPage,
   StaffHome,
   StaffHoldsReportPage,
+  type DeskHold,
   type DeskPatron,
   type PatronFields,
   type SearchState,
@@ -243,7 +245,10 @@ async function resolvePatron(db: Database, raw: string): Promise<{ id: number | 
     const byId = await db.get<{ id: number }>("select id from patrons where id = ? and anonymised_at is null", [Number(query)]);
     if (byId) return { id: byId.id, matchCount: 1 };
   }
-  const byCard = await db.get<{ id: number }>("select id from patrons where card_number = ? and anonymised_at is null", [query]);
+  const byCard = await db.get<{ id: number }>(
+    "select coalesce(merged_into, id) as id from patrons where card_number = ? and (anonymised_at is null or merged_into is not null)",
+    [query],
+  );
   if (byCard) return { id: byCard.id, matchCount: 1 };
   const lowered = query.toLowerCase();
   const byEmail = await db.all<{ id: number }>("select id from patrons where lower(email) = ? and anonymised_at is null", [lowered]);
@@ -263,7 +268,7 @@ async function resolvePatron(db: Database, raw: string): Promise<{ id: number | 
   return { id: null, matchCount: byName.length };
 }
 
-async function deskPatronCard(db: Database, patronId: number): Promise<DeskPatron | null> {
+async function deskPatronCard(db: Database, patronId: number, today: Date = new Date()): Promise<DeskPatron | null> {
   const patron = await db.get<{
     id: number;
     surname: string;
@@ -288,6 +293,47 @@ async function deskPatronCard(db: Database, patronId: number): Promise<DeskPatro
   );
   const categories = await lookupOptions(db, "patron_category");
   const categoryLabel = categories.find((row) => row.code === patron.category)?.label ?? patron.category;
+  // CIRC-13: holds waiting on the shelf for this borrower (with the copy to lend), then the ones still queued.
+  const zone = (await identity(db)).zone;
+  const branches = await branchOptions(db);
+  const branchLabel = (code: string) => branches.find((branch) => branch.code === code)?.label ?? code;
+  const holdRows = await db.all<{
+    id: number;
+    record_id: number;
+    title: string;
+    author: string;
+    status: "queued" | "waiting";
+    pickup_branch: string;
+    expires_at: string | null;
+    barcode: string | null;
+    call_number: string | null;
+  }>(
+    `select h.id, h.record_id, r.title, r.author, h.status, h.pickup_branch, h.expires_at, i.barcode, i.call_number
+     from holds h join records r on r.id = h.record_id left join items i on i.id = h.item_id
+     where h.patron_id = ? and h.status in ('queued', 'waiting')
+     order by case h.status when 'waiting' then 0 else 1 end, h.waiting_since, h.placed_at, h.id`,
+    [patronId],
+  );
+  const holds: DeskHold[] = [];
+  for (const hold of holdRows) {
+    const ready = hold.status === "waiting";
+    const position = ready ? null : queuePosition(await recordHoldQueue(db, hold.record_id), hold.id);
+    holds.push({
+      id: hold.id,
+      recordId: hold.record_id,
+      title: displayTitle(hold.title) || "Untitled",
+      author: hold.author ? displayAuthor(hold.author) : "",
+      ready,
+      barcode: ready ? (hold.barcode ?? undefined) : undefined,
+      callNumber: ready ? (hold.call_number ?? undefined) : undefined,
+      statusText: holdStatusText({
+        status: hold.status,
+        position,
+        pickup: branchLabel(hold.pickup_branch),
+        expires: hold.expires_at ? formatDate(hold.expires_at, zone, today) : undefined,
+      }),
+    });
+  }
   return {
     id: patron.id,
     name: patron.preferred_name || [patron.first_name, patron.surname].filter(Boolean).join(" ") || patron.card_number,
@@ -299,6 +345,7 @@ async function deskPatronCard(db: Database, patronId: number): Promise<DeskPatro
     restrictionNote: patron.restriction_note || undefined,
     onLoan: onLoan?.n ?? 0,
     overdue: overdue?.n ?? 0,
+    holds,
   };
 }
 
@@ -394,10 +441,10 @@ async function patronCategories(db: Database) {
 }
 
 async function loadPatron(db: Database, id: number) {
-  return db.get<PatronFields & { id: number; card_number: string; anonymised_at: string | null; photo_key: string | null }>(
+  return db.get<PatronFields & { id: number; card_number: string; anonymised_at: string | null; photo_key: string | null; merged_into: number | null }>(
     `select id, card_number, surname, first_name, preferred_name, category, email, phone,
             coalesce(expiry, '') as expiry, staff_note, restriction_note, coalesce(restricted_until, '') as restricted_until,
-            phone_circ_enabled, notices_enabled, anonymised_at, photo_key, status
+            phone_circ_enabled, notices_enabled, anonymised_at, photo_key, status, merged_into
      from patrons where id = ?`,
     [id],
   );
@@ -1355,11 +1402,18 @@ export function createApp(db: Database, options: AppOptions = {}) {
     );
   });
 
+  // PAT-6: registered before /staff/patrons/:id so /staff/patrons/duplicates is not read as an id.
+  registerPatronMerge(app as unknown as Parameters<typeof registerPatronMerge>[0], db, now, { bucket: options.bucket });
+
   app.get("/staff/patrons", async (c) => {
     const query = (c.req.query("q") ?? "").trim();
     const status = c.req.query("status") === "pending" ? "pending" : "";
     if (query) {
-      const exact = await db.get<{ id: number }>("select id from patrons where card_number = ? and anonymised_at is null", [query]);
+      // PAT-6: a merged borrower's old card number still finds the borrower it was merged into.
+      const exact = await db.get<{ id: number }>(
+        "select coalesce(merged_into, id) as id from patrons where card_number = ? and (anonymised_at is null or merged_into is not null)",
+        [query],
+      );
       if (exact) return c.redirect(`/staff/patrons/${exact.id}`);
     }
     const like = `%${query.toLowerCase()}%`;
@@ -1465,6 +1519,7 @@ export function createApp(db: Database, options: AppOptions = {}) {
 
   app.get("/staff/patrons/:id", async (c) => {
     const patron = await loadPatron(db, Number(c.req.param("id")));
+    if (patron?.merged_into != null) return c.redirect(`/staff/patrons/${patron.merged_into}`);
     if (!patron) {
       return c.html(
         <ErrorPage title="Borrower" message="Borrower not found." staff action={{ href: "/staff/patrons", label: "Borrowers" }} />,
@@ -1783,8 +1838,11 @@ export function createApp(db: Database, options: AppOptions = {}) {
   });
 
   app.get("/staff/checkout", async (c) => {
+    // "Check out to this borrower" links arrive with the borrower already chosen.
+    const chosen = Number(c.req.query("patron_id") ?? "");
+    const patron = Number.isInteger(chosen) && chosen > 0 ? await deskPatronCard(db, chosen, now()) : null;
     return c.html(
-      <DeskCheckoutPage csrf={c.get("csrf")} path="/staff/checkout" staffEmail={c.get("email")} />,
+      <DeskCheckoutPage csrf={c.get("csrf")} path="/staff/checkout" staffEmail={c.get("email")} patron={patron} />,
     );
   });
 
@@ -1824,7 +1882,7 @@ export function createApp(db: Database, options: AppOptions = {}) {
         matchCount: matchCount > 1 ? matchCount : undefined,
       }));
     }
-    const patronCard = await deskPatronCard(db, patronId);
+    const patronCard = await deskPatronCard(db, patronId, now());
     if (!form.barcode) {
       const fragment = <DeskCheckoutWorkspace csrf={c.get("csrf")} patron={patronCard} />;
       return renderDesk(c, fragment, page({ patron: patronCard }));
@@ -1860,19 +1918,22 @@ export function createApp(db: Database, options: AppOptions = {}) {
     };
     if (isHtmx(c)) {
       return c.html(
-        <li class={row.ok ? "status good" : "status critical"}>
-          {row.ok ? (
-            <>✓ <cite>{row.title}</cite>{row.callNumber ? <> · <span class="call">{row.callNumber}</span></> : null} · due {row.dueAt.slice(0, 10)}</>
-          ) : (
-            <>✗ {row.message}</>
-          )}
-        </li>,
+        <>
+          <li class={row.ok ? "status good" : "status critical"}>
+            {row.ok ? (
+              <>✓ <cite>{row.title}</cite>{row.callNumber ? <> · <span class="call">{row.callNumber}</span></> : null} · due {row.dueAt.slice(0, 10)}</>
+            ) : (
+              <>✗ {row.message}</>
+            )}
+          </li>
+          {result.ok && result.holdFilled ? <li id={`desk-hold-${result.holdFilled}`} hx-swap-oob="delete" /> : null}
+        </>,
         result.ok ? 200 : 422,
       );
     }
     return c.html(
       page({
-        patron: patronCard,
+        patron: result.ok ? await deskPatronCard(db, patronId, now()) : patronCard,
         rows: [row],
         error: result.ok ? undefined : result.message,
         override: !result.ok,

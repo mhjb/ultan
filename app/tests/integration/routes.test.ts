@@ -430,6 +430,89 @@ describe("catalogue and lending", () => {
     expect(signedOut.headers.get("set-cookie")).toContain("session=");
   });
 
+  it("CIRC-13 Check out shows the borrower's waiting holds, lends one from the list, and fills their queued hold", async () => {
+    const db = await database();
+    await catalogue(db);
+    const second = await insertRecord(db, marcFromQuickForm({
+      title: "Second example",
+      author: "B. Example",
+      isbn: "",
+      edition: "",
+      publisher: "",
+      pubYear: "2020",
+      extent: "",
+      series: "",
+      note: "",
+      summary: "",
+      subjects: [],
+      lcClass: "BR115",
+      lcCutter: ".E3",
+      dewey: "",
+    }), { now: now.toISOString(), actor: "test", source: "staff edit" });
+    await insertItem(db, {
+      recordId: second,
+      homeBranch: "NORTH",
+      currentBranch: "NORTH",
+      barcode: "2026-0002",
+      callNumber: "BR115 .E3 2020",
+      itemType: "BOOK",
+      now: now.toISOString(),
+      actor: "test",
+    });
+    await db.run(
+      "insert into holds (record_id, item_id, patron_id, pickup_branch, placed_at, status, waiting_since, expires_at, priority) values (1, 1, 1, 'NORTH', ?, 'waiting', ?, '2026-11-18T00:00:00.000Z', 0)",
+      [now.toISOString(), now.toISOString()],
+    );
+    await db.run(
+      "insert into holds (record_id, patron_id, pickup_branch, placed_at, status, priority) values (?, 1, 'NORTH', ?, 'queued', 0)",
+      [second, now.toISOString()],
+    );
+    const staff = await session(db, { token: "staff-token", email: "staff@example.org.nz", role: "admin" });
+    const app = createApp(db, { now: () => now });
+
+    // Choosing the borrower (or arriving from their page) lists what is waiting, with a Lend button for the shelf copy.
+    const chosen = await (await app.request("http://example.org.nz/staff/checkout?patron_id=1", { headers: { cookie: staff.cookie } })).text();
+    expect(chosen).toContain("Waiting for pickup");
+    expect(chosen).toContain('id="desk-hold-1"');
+    expect(chosen).toContain("Example title");
+    expect(chosen).toMatch(/name="barcode" value="2026-0001"/);
+    expect(chosen).toContain("Ready to collect");
+    expect(chosen).toContain("Not ready yet");
+    expect(chosen).toContain("First in the queue");
+    const found = await (await app.request("http://example.org.nz/staff/checkout", {
+      method: "POST",
+      headers: { cookie: staff.cookie, "content-type": "application/x-www-form-urlencoded" },
+      body: `csrf=${staff.csrf}&patron_id=1`,
+    })).text();
+    expect(found).toContain("Waiting for pickup");
+
+    // Lend from the list: the loan is made, the hold is filled, and the row is removed from the page.
+    const lent = await app.request("http://example.org.nz/staff/checkout", {
+      method: "POST",
+      headers: { cookie: staff.cookie, "content-type": "application/x-www-form-urlencoded", "HX-Request": "true" },
+      body: `csrf=${staff.csrf}&patron_id=1&barcode=2026-0001`,
+    });
+    expect(lent.status).toBe(200);
+    const lentHtml = await lent.text();
+    expect(lentHtml).toContain("Example title");
+    expect(lentHtml).toMatch(/id="desk-hold-1" hx-swap-oob="delete"/);
+    expect((await db.get<{ status: string }>("select status from holds where id = 1"))?.status).toBe("filled");
+
+    // Lending a shelf copy of a record they have queued fills that hold too.
+    const shelf = await app.request("http://example.org.nz/staff/checkout", {
+      method: "POST",
+      headers: { cookie: staff.cookie, "content-type": "application/x-www-form-urlencoded" },
+      body: `csrf=${staff.csrf}&patron_id=1&barcode=2026-0002`,
+    });
+    expect(shelf.status).toBe(200);
+    expect((await db.get<{ status: string; item_id: number }>("select status, item_id from holds where id = 2"))).toEqual({ status: "filled", item_id: 2 });
+    const after = await shelf.text();
+    expect(after).not.toContain("Waiting for pickup");
+    expect(after).not.toContain("Not ready yet");
+    const audit = await db.get<{ details: string }>("select details from audit_log where action = 'checkout' order by id desc limit 1");
+    expect(audit?.details ?? "").toContain("holdFilled");
+  });
+
   it("ACCT-7 unlinks Google, CIRC-4 fills a hold, CIRC-8 stores a closed day, and CIRC-10 clears a lost loan", async () => {
     const db = await database();
     await catalogue(db);
@@ -878,5 +961,122 @@ describe("node entry", () => {
     const zpl = await (await app.request("http://example.org.nz/staff/labels.zpl?barcode=2026-0001&kind=spine", { headers: { cookie: staff.cookie } })).text();
     expect(zpl.match(/\^XA/g)).toHaveLength(1);
     expect(zpl).toContain("^A0R");
+  });
+});
+
+describe("PAT-6 merge borrowers", () => {
+  it("PAT-6 lists likely duplicates and merges one into another after a confirm step", async () => {
+    const db = await database();
+    const recordId = await catalogue(db);
+    // Patron 1 (C0001) came from Koha; patron 2 signed in with Google and has a photo.
+    await db.run("update patrons set koha_borrowernumber = 42, staff_note = 'From Koha' where id = 1");
+    await db.run(
+      "insert into patrons (card_number, surname, first_name, category, email, status, photo_key) values ('C1001', 'Example', 'Ada', 'STAFF', 'ada.google@example.org.nz', 'active', 'patrons/2/photo')",
+    );
+    await db.run("insert into patrons (card_number, surname, first_name, category, email, status) values ('C1002', 'Reader', 'Bea', 'COMMUNITY', 'bea@example.org.nz', 'active')");
+    await db.run(
+      "insert into loans (item_id, patron_id, checked_out_at, due_at, channel) values (1, 2, '2026-11-01T00:00:00.000Z', '2026-12-01T00:00:00.000Z', 'desk')",
+    );
+    await db.run(
+      "insert into holds (record_id, patron_id, pickup_branch, placed_at, status) values (?, 2, 'NORTH', '2026-11-02T00:00:00.000Z', 'queued')",
+      [recordId],
+    );
+    await db.run("insert into patron_identities (patron_id, provider, subject, email, created_at) values (2, 'google', 'sub-2', 'ada.google@example.org.nz', '2026-11-01T00:00:00.000Z')");
+    const stored = new Map<string, { body: Uint8Array; type: string }>();
+    stored.set("patrons/2/photo", { body: new Uint8Array([1, 2, 3]), type: "image/jpeg" });
+    const bucket: ObjectBucket = {
+      async put(key, value, options) {
+        const bytes = typeof value === "string" ? new TextEncoder().encode(value) : new Uint8Array(value);
+        stored.set(key, { body: bytes, type: options?.httpMetadata?.contentType ?? "" });
+      },
+      async get(key) {
+        const hit = stored.get(key);
+        if (!hit) return null;
+        return {
+          arrayBuffer: async () => hit.body.buffer.slice(hit.body.byteOffset, hit.body.byteOffset + hit.body.byteLength) as ArrayBuffer,
+          httpMetadata: { contentType: hit.type },
+        };
+      },
+      async delete(key) {
+        stored.delete(key);
+      },
+    };
+    const staff = await session(db, { token: "staff-token", email: "staff@example.org.nz", role: "staff" });
+    const app = createApp(db, { now: () => now, bucket });
+
+    const duplicates = await app.request("http://example.org.nz/staff/patrons/duplicates", { headers: { cookie: staff.cookie } });
+    const duplicatesHtml = await duplicates.text();
+    expect(duplicates.status).toBe(200);
+    expect(duplicatesHtml).toContain("/staff/patrons/1/merge/2");
+    expect(duplicatesHtml).not.toContain("C1002");
+
+    const picker = await app.request("http://example.org.nz/staff/patrons/1/merge", { headers: { cookie: staff.cookie } });
+    expect(await picker.text()).toContain("/staff/patrons/1/merge/2");
+
+    const compare = await app.request("http://example.org.nz/staff/patrons/1/merge/2", { headers: { cookie: staff.cookie } });
+    const compareHtml = await compare.text();
+    expect(compareHtml).toContain("C0001");
+    expect(compareHtml).toContain("1 on loan");
+
+    const choices = "card=a&name=a&category=b&email=b&phone=a&expiry=a&photo=b";
+    const confirm = await app.request(`http://example.org.nz/staff/patrons/1/merge/2/confirm?${choices}`, { headers: { cookie: staff.cookie } });
+    const confirmHtml = await confirm.text();
+    expect(confirmHtml).toContain("cannot be undone");
+    expect(confirmHtml).toContain("1 on loan");
+    // Nothing changes until the confirm form is posted.
+    expect((await db.get<{ n: number }>("select count(*) as n from loans where patron_id = 2"))?.n).toBe(1);
+
+    const merged = await app.request("http://example.org.nz/staff/patrons/1/merge/2", {
+      method: "POST",
+      headers: { cookie: staff.cookie, "content-type": "application/x-www-form-urlencoded" },
+      body: `csrf=${staff.csrf}&${choices}`,
+      redirect: "manual",
+    });
+    expect(merged.status).toBe(302);
+    expect(merged.headers.get("location")).toBe("/staff/patrons/1");
+
+    const keep = await db.get<{ card_number: string; category: string; email: string; photo_key: string | null; koha_borrowernumber: number; staff_note: string }>(
+      "select card_number, category, email, photo_key, koha_borrowernumber, staff_note from patrons where id = 1",
+    );
+    expect(keep).toMatchObject({ card_number: "C0001", category: "STAFF", email: "ada.google@example.org.nz", photo_key: "patrons/1/photo", koha_borrowernumber: 42 });
+    expect(keep?.staff_note).toContain("Merged with card C1001");
+    const gone = await db.get<{ email: string; status: string; merged_into: number; anonymised_at: string | null }>(
+      "select email, status, merged_into, anonymised_at from patrons where id = 2",
+    );
+    expect(gone).toMatchObject({ email: "", status: "merged", merged_into: 1 });
+    expect(gone?.anonymised_at).toBeTruthy();
+    for (const table of ["loans", "holds", "patron_identities"]) {
+      expect((await db.get<{ n: number }>(`select count(*) as n from ${table} where patron_id = 1`))?.n).toBe(1);
+      expect((await db.get<{ n: number }>(`select count(*) as n from ${table} where patron_id = 2`))?.n).toBe(0);
+    }
+    expect(stored.has("patrons/1/photo")).toBe(true);
+    expect(stored.has("patrons/2/photo")).toBe(false);
+    const audit = await db.get<{ details: string }>("select details from audit_log where action = 'patron-merge' and patron_id = 1");
+    expect(JSON.parse(audit?.details ?? "{}")).toMatchObject({ mergedId: 2, mergedCard: "C1001" });
+
+    // The retired card number and record page lead to the survivor.
+    const byOldCard = await app.request("http://example.org.nz/staff/patrons?q=C1001", { headers: { cookie: staff.cookie }, redirect: "manual" });
+    expect(byOldCard.headers.get("location")).toBe("/staff/patrons/1");
+    const oldPage = await app.request("http://example.org.nz/staff/patrons/2", { headers: { cookie: staff.cookie }, redirect: "manual" });
+    expect(oldPage.headers.get("location")).toBe("/staff/patrons/1");
+    // A retired record can't be merged again.
+    const again = await app.request("http://example.org.nz/staff/patrons/1/merge/2", { headers: { cookie: staff.cookie } });
+    expect(again.status).toBe(404);
+  });
+
+  it("PAT-6 refuses a merge post without the CSRF token", async () => {
+    const db = await database();
+    await catalogue(db);
+    await db.run("insert into patrons (card_number, surname, first_name, category, email, status) values ('C1001', 'Example', 'Ada', 'STAFF', '', 'active')");
+    const staff = await session(db, { token: "staff-token", email: "staff@example.org.nz", role: "staff" });
+    const app = createApp(db, { now: () => now });
+    const res = await app.request("http://example.org.nz/staff/patrons/1/merge/2", {
+      method: "POST",
+      headers: { cookie: staff.cookie, "content-type": "application/x-www-form-urlencoded" },
+      body: "card=a",
+      redirect: "manual",
+    });
+    expect(res.status).toBeGreaterThanOrEqual(400);
+    expect((await db.get<{ status: string }>("select status from patrons where id = 2"))?.status).toBe("active");
   });
 });
