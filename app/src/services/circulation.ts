@@ -239,12 +239,14 @@ export async function checkinBarcode(
     [item.id],
   );
   const borrower = loaned?.borrower || undefined;
+  // CIRC-4: the copy never goes to the hold shelf for the borrower who is returning it.
   const hold = await db.get<{ id: number; patron_id: number; first_name: string; surname: string }>(
     `select h.id, h.patron_id, p.first_name, p.surname
      from holds h join patrons p on p.id = h.patron_id
      where h.record_id = ? and h.status = 'queued'
+       and h.patron_id is not (select patron_id from loans where item_id = ? and returned_at is null)
      order by h.placed_at, h.priority, h.id limit 1`,
-    [item.record_id],
+    [item.record_id, item.id],
   );
   const statements: Statement[] = [
     {
