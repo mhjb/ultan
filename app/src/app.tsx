@@ -6,6 +6,7 @@ import { exchangeGoogleCode, type GoogleProfile } from "./auth/google.ts";
 import { buildGoogleAuthorizeUrl, newToken, pkceChallenge, safeEqual, sha256 } from "./auth/tokens.ts";
 import { lcShapeWarning, lcSortKey, spineLines } from "./domain/call-number.ts";
 import { nextItemBarcode } from "./domain/items.ts";
+import { kohaTarget } from "./domain/koha-urls.ts";
 import { holdStatusText, holdsToCsv, organizeStaffHolds, queuePosition } from "./domain/holds.ts";
 import { LABEL_LAYOUT_SETTING, labelsFor, parseLabelLayout, resolveTemplate, toZpl, type LabelData, type LabelKind } from "./domain/labels.ts";
 import { labelSheet } from "./web/label-sheet.ts";
@@ -157,6 +158,11 @@ export type AppOptions = {
   aiGatewayUrl?: string;
   /** Optional Cloudflare AI Gateway auth token. */
   aiGatewayToken?: string;
+  /**
+   * SEO-5: the one public hostname. Requests to any other public hostname (an old trial domain) are
+   * redirected here with the same path and query. Loopback and workers.dev hosts are left alone.
+   */
+  canonicalHost?: string;
 };
 
 type SessionRow = {
@@ -455,6 +461,19 @@ async function patronLoans(db: Database, id: number) {
 
 export function createApp(db: Database, options: AppOptions = {}) {
   const app = new Hono<{ Variables: Vars }>();
+  const canonicalHost = options.canonicalHost?.trim().toLowerCase();
+  if (canonicalHost) {
+    app.use("*", async (c, next) => {
+      const url = new URL(c.req.url);
+      const host = url.hostname.toLowerCase();
+      if (host === canonicalHost || !isPublicHost(host)) return next();
+      url.hostname = canonicalHost;
+      url.protocol = "https:";
+      url.port = "";
+      const method = c.req.method;
+      return c.redirect(url.toString(), method === "GET" || method === "HEAD" ? 301 : 308);
+    });
+  }
   const now = () => options.now?.() ?? new Date();
   const copySearchLimiter = createRateLimiter({ limit: 30, windowMs: 60_000 });
 
@@ -976,12 +995,17 @@ export function createApp(db: Database, options: AppOptions = {}) {
       Number(c.req.param("id")),
     ]);
     if (!row) return c.html(<ErrorPage title="Not found" message="No record matched that address. Search the catalogue." action={{ href: "/", label: "Search" }} />, 404);
-    return c.redirect(`/records/${row.id}`);
+    return c.redirect(`/records/${row.id}`, 301);
   });
 
-  app.get("/cgi-bin/koha/opac-detail.pl", async (c) => {
-    const id = c.req.query("biblionumber");
-    return c.redirect(id ? `/bib/${id}` : "/");
+  // KOHA-4: every old Koha OPAC and staff URL lands somewhere useful, permanently.
+  app.get("/cgi-bin/koha/*", async (c) => {
+    const url = new URL(c.req.url);
+    const target = kohaTarget(url.pathname.slice("/cgi-bin/koha/".length), url.searchParams);
+    if (target.kind === "path") return c.redirect(target.to, 301);
+    if (!target.staff) return c.redirect(`/bib/${target.biblionumber}`, 301);
+    const row = await db.get<{ id: number }>("select id from records where koha_biblionumber = ?", [target.biblionumber]);
+    return c.redirect(row ? `/staff/records/${row.id}` : "/staff", 301);
   });
 
   app.get("/isbn/:isbn", async (c) => {

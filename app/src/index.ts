@@ -31,6 +31,8 @@ export interface Env {
   AI_GATEWAY_URL?: string;
   /** Optional Cloudflare AI Gateway auth token (Wrangler secret). */
   AI_GATEWAY_TOKEN?: string;
+  /** SEO-5: the public hostname; other custom domains on this Worker redirect to it. */
+  CANONICAL_HOST?: string;
 }
 
 function mailerFor(env: Env, name: () => string = libraryName): Mailer | undefined {
@@ -51,6 +53,7 @@ const worker = {
       visionApiKey: env.VISION_API_KEY,
       aiGatewayUrl: env.AI_GATEWAY_URL,
       aiGatewayToken: env.AI_GATEWAY_TOKEN,
+      canonicalHost: env.CANONICAL_HOST,
     });
     return app.fetch(request);
   },

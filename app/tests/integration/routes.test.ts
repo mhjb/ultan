@@ -83,8 +83,33 @@ describe("catalogue and lending", () => {
     await db.run("update records set koha_biblionumber = 42 where id = 1");
     const app = createApp(db, { now: () => now });
     const response = await app.request("http://example.org.nz/cgi-bin/koha/opac-detail.pl?biblionumber=42", { redirect: "manual" });
-    expect(response.status).toBe(302);
+    expect(response.status).toBe(301);
     expect(response.headers.get("location")).toBe("/bib/42");
+    const bib = await app.request("http://example.org.nz/bib/42", { redirect: "manual" });
+    expect(bib.status).toBe(301);
+    expect(bib.headers.get("location")).toBe("/records/1");
+    const search = await app.request("http://example.org.nz/cgi-bin/koha/opac-search.pl?idx=ti&q=kung+fu", { redirect: "manual" });
+    expect(search.status).toBe(301);
+    expect(search.headers.get("location")).toBe("/?q=ti%3A%22kung+fu%22");
+    const user = await app.request("http://example.org.nz/cgi-bin/koha/opac-user.pl", { redirect: "manual" });
+    expect(user.headers.get("location")).toBe("/account");
+    const staffDetail = await app.request("http://example.org.nz/cgi-bin/koha/catalogue/detail.pl?biblionumber=42", { redirect: "manual" });
+    expect(staffDetail.headers.get("location")).toBe("/staff/records/1");
+    const unknown = await app.request("http://example.org.nz/cgi-bin/koha/mainpage.pl", { redirect: "manual" });
+    expect(unknown.headers.get("location")).toBe("/staff");
+  });
+
+  it("SEO-5 redirects other public hostnames to the canonical host", async () => {
+    const db = await database();
+    const app = createApp(db, { now: () => now, canonicalHost: "library.example.org.nz" });
+    const old = await app.request("https://new-library.example.org.nz/records/1?x=1", { redirect: "manual" });
+    expect(old.status).toBe(301);
+    expect(old.headers.get("location")).toBe("https://library.example.org.nz/records/1?x=1");
+    const post = await app.request("https://new-library.example.org.nz/auth/email", { method: "POST", redirect: "manual" });
+    expect(post.status).toBe(308);
+    expect((await app.request("https://library.example.org.nz/privacy", { redirect: "manual" })).status).toBe(200);
+    expect((await app.request("https://library-staging.example.workers.dev/privacy", { redirect: "manual" })).status).toBe(200);
+    expect((await app.request("http://localhost:8787/privacy", { redirect: "manual" })).status).toBe(200);
   });
 
   it("CSRF rejects a staff checkout without a token and CIRC-1 checks out with one", async () => {
