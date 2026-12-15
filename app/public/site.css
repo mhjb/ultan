@@ -855,6 +855,12 @@ dd { margin: 0; }
   flex: none;
 }
 .record-cover-pick .cover-thumb.placeholder { display: block; }
+.social-image-preview {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  border: 1px solid var(--concrete);
+}
 .cover-worklist { list-style: none; padding: 0; margin: 16px 0; }
 .cover-worklist .record-cover-pick { margin: 8px 0; }
 .cover-suggestions { list-style: none; padding: 0; margin: 16px 0; max-width: 40rem; }

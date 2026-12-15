@@ -64,7 +64,18 @@ import { StaffOverduesPage } from "./web/overdues.tsx";
 import { organizeOverdues, overduesToCsv } from "./domain/overdues.ts";
 import { staffOverdues } from "./services/overdues.ts";
 import { type Mailer, signInMessage } from "./services/mail.ts";
-import { absoluteUrl, catalogueDescription, recordDescription, SocialHead } from "./web/seo.tsx";
+import {
+  absoluteUrl,
+  catalogueDescription,
+  DEFAULT_SOCIAL_IMAGE,
+  homeDescription,
+  homeTitle,
+  recordDescription,
+  SITE_SOCIAL_IMAGE_KEY,
+  SITE_SOCIAL_IMAGE_PATH,
+  SocialHead,
+  type SocialImage,
+} from "./web/seo.tsx";
 import { staffShell } from "./web/staff-context.ts";
 import { dumpDatabase } from "./jobs/backup.ts";
 import { previewNotices } from "./jobs/notices.ts";
@@ -350,6 +361,8 @@ async function deskPatronCard(db: Database, patronId: number, today: Date = new 
 }
 
 const PHOTO_TYPES = COVER_IMAGE_TYPES;
+/** SEO-6: link-preview images must be JPEG or PNG; not every preview service reads WebP or AVIF. */
+const SOCIAL_IMAGE_TYPES: ReadonlySet<string> = new Set(["image/jpeg", "image/png"]);
 
 async function photoResponse(bucket: ObjectBucket | undefined, key: string | null | undefined): Promise<Response> {
   if (!bucket || !key) return new Response("No profile image.", { status: 404 });
@@ -461,6 +474,26 @@ async function patronLoans(db: Database, id: number) {
 
 export function createApp(db: Database, options: AppOptions = {}) {
   const app = new Hono<{ Variables: Vars }>();
+
+  /** SEO-6: a stored cover is one the record has itself, or one cached for any of its ISBNs (as /covers/record/:id serves). */
+  async function recordHasStoredCover(recordId: number, isbnsJson: string): Promise<boolean> {
+    if (!options.bucket) return false;
+    if (await options.bucket.get(coverRecordKey(recordId))) return true;
+    for (const isbn of JSON.parse(isbnsJson) as string[]) {
+      if (await options.bucket.get(coverIsbnKey(isbn))) return true;
+    }
+    return false;
+  }
+
+  /** SEO-6: the staff-uploaded preview image if there is one, otherwise the generated default. */
+  async function siteSocialImage(origin: string): Promise<SocialImage> {
+    const alt = libraryName();
+    if (options.bucket && (await options.bucket.get(SITE_SOCIAL_IMAGE_KEY))) {
+      return { url: absoluteUrl(origin, SITE_SOCIAL_IMAGE_PATH), alt, wide: true };
+    }
+    return { url: absoluteUrl(origin, DEFAULT_SOCIAL_IMAGE.path), alt, wide: true, width: DEFAULT_SOCIAL_IMAGE.width, height: DEFAULT_SOCIAL_IMAGE.height };
+  }
+
   const canonicalHost = options.canonicalHost?.trim().toLowerCase();
   if (canonicalHost) {
     app.use("*", async (c, next) => {
@@ -861,6 +894,7 @@ export function createApp(db: Database, options: AppOptions = {}) {
       : (await searchRecords(db, "", { sort: "newest", limit: 8, offset: 0 })).hits;
     const returned = filtering ? [] : await recentlyReturned(db, 8);
     const origin = new URL(c.req.url).origin;
+    const titleCount = filtering ? 0 : ((await db.get<{ n: number }>("select count(*) as n from records"))?.n ?? 0);
     const here = new URL(c.req.url);
     const reserve = c.get("patronId") != null
       ? { ...(await reserveContext(c, c.get("patronId")!, result.hits.map((hit) => hit.id))), returnTo: here.pathname + here.search }
@@ -899,10 +933,11 @@ export function createApp(db: Database, options: AppOptions = {}) {
       searchReturnTo: filtering ? searchStateHref(state) : undefined,
       head: (
         <SocialHead
-          title="Catalogue"
-          description={catalogueDescription()}
+          title={filtering ? "Catalogue" : homeTitle()}
+          description={filtering ? catalogueDescription() : homeDescription({ titles: titleCount, custom: await setting(db, "site_description") })}
           url={absoluteUrl(origin, c.req.path + (c.req.url.includes("?") ? `?${c.req.url.split("?")[1]}` : ""))}
           type="website"
+          image={await siteSocialImage(origin)}
         />
       ),
     };
@@ -942,7 +977,7 @@ export function createApp(db: Database, options: AppOptions = {}) {
       ? await db.get<{ preferred_name: string; first_name: string }>("select preferred_name, first_name from patrons where id = ?", [c.get("patronId")])
       : null;
     const origin = new URL(c.req.url).origin;
-    const hasCover = Boolean(options.bucket && (await options.bucket.get(coverRecordKey(page.record.id))));
+    const hasCover = await recordHasStoredCover(page.record.id, page.record.isbns);
     const reserve = c.get("patronId") != null ? await reserveContext(c, c.get("patronId")!, [page.record.id]) : undefined;
     const library = await identity(db);
     const marc = JSON.parse(page.record.marc) as MarcRecord;
@@ -980,10 +1015,18 @@ export function createApp(db: Database, options: AppOptions = {}) {
         head={
           <SocialHead
             title={pageTitle}
-            description={recordDescription(page.record)}
+            description={recordDescription({
+              ...page.record,
+              subtitle,
+              subjects: JSON.parse(page.record.subjects) as string[],
+            })}
             url={absoluteUrl(origin, `/records/${page.record.id}`)}
             type="book"
-            image={hasCover ? absoluteUrl(origin, `/covers/record/${page.record.id}`) : null}
+            image={
+              hasCover
+                ? { url: absoluteUrl(origin, `/covers/record/${page.record.id}`), alt: `Cover of ${pageTitle}`, wide: false }
+                : await siteSocialImage(origin)
+            }
           />
         }
       />,
@@ -2379,7 +2422,7 @@ export function createApp(db: Database, options: AppOptions = {}) {
     // CAT-9 / CAT-11: the record's 050/090, else another copy's call number; if neither, look one up after the page loads.
     const copyCallNumber = page.holdings.map((holding) => holding.callNumber).find((value) => value && value.trim()) ?? "";
     const defaultCallNumber = extracted.callNumber || copyCallNumber;
-    const hasCover = Boolean(options.bucket && (await options.bucket.get(coverRecordKey(page.record.id))));
+    const hasCover = await recordHasStoredCover(page.record.id, page.record.isbns);
     return c.html(
       <Layout title={page.record.title} {...staffShell(c, "/staff/records")}>
         <h1>{page.record.title}</h1>
@@ -3298,6 +3341,32 @@ export function createApp(db: Database, options: AppOptions = {}) {
     });
   });
 
+  app.get(SITE_SOCIAL_IMAGE_PATH, async (c) => {
+    const stored = options.bucket ? await options.bucket.get(SITE_SOCIAL_IMAGE_KEY) : null;
+    if (!stored) return c.redirect(DEFAULT_SOCIAL_IMAGE.path, 302);
+    const response = await imageResponse(stored);
+    // Short cache so a replaced image shows up in new previews within the hour.
+    if (response.ok) response.headers.set("cache-control", "public, max-age=3600");
+    return response;
+  });
+
+  app.post("/staff/settings/social-image", async (c) => {
+    if (!options.bucket) {
+      return c.html(<ErrorPage title="Link preview image" message="Image storage is not configured." staff action={{ href: "/staff/settings", label: "Settings" }} />, 404);
+    }
+    if (c.get("form").remove === "1") {
+      await options.bucket.delete(SITE_SOCIAL_IMAGE_KEY);
+      return flashRedirect(c, "/staff/settings", "Link preview image removed. Previews use the default image.");
+    }
+    const file = c.get("files").image;
+    const type = file?.type.split(";")[0]?.trim().toLowerCase() ?? "";
+    if (!file || !SOCIAL_IMAGE_TYPES.has(type) || file.bytes.byteLength === 0 || file.bytes.byteLength > 5_000_000) {
+      return c.html(<MessagePage title="Link preview image" message="Choose a JPEG or PNG under 5 MB." staff />, 400);
+    }
+    await options.bucket.put(SITE_SOCIAL_IMAGE_KEY, file.bytes, { httpMetadata: { contentType: type } });
+    return flashRedirect(c, "/staff/settings", "Link preview image saved.");
+  });
+
   app.get("/favicon.svg", async (c) => {
     const library = await identity(db);
     const initials = library.shortName
@@ -3334,7 +3403,6 @@ export function createApp(db: Database, options: AppOptions = {}) {
       "User-agent: *",
       "Allow: /$",
       "Allow: /records/",
-      "Allow: /lists",
       "Allow: /privacy",
       "Allow: /browse/",
       // Search and filter URLs form an endless link graph; records are listed in the sitemap instead.

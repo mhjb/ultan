@@ -6,6 +6,7 @@ import { applyMigrationFiles } from "../../src/db/migrate.ts";
 import { openSqlite } from "../../src/db/sqlite.ts";
 import { marcFromQuickForm } from "../../src/domain/marc.ts";
 import { insertItem, insertRecord } from "../../src/db/queries.ts";
+import type { ObjectBucket } from "../../src/storage.ts";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
@@ -583,6 +584,93 @@ describe("UI review behaviours", () => {
     const icon = await app.request("http://example.org.nz/favicon.svg");
     expect(icon.status).toBe(200);
     expect(icon.headers.get("content-type")).toContain("image/svg+xml");
+  });
+
+  function memoryBucket(): ObjectBucket & { keys: () => string[] } {
+    const stored = new Map<string, { body: Uint8Array; type: string }>();
+    return {
+      keys: () => [...stored.keys()],
+      async put(key, value, options) {
+        const bytes = typeof value === "string" ? new TextEncoder().encode(value) : new Uint8Array(value);
+        stored.set(key, { body: bytes, type: options?.httpMetadata?.contentType ?? "" });
+      },
+      async get(key) {
+        const hit = stored.get(key);
+        if (!hit) return null;
+        return {
+          arrayBuffer: async () => hit.body.buffer.slice(hit.body.byteOffset, hit.body.byteOffset + hit.body.byteLength) as ArrayBuffer,
+          httpMetadata: { contentType: hit.type },
+        };
+      },
+      async delete(key) {
+        stored.delete(key);
+      },
+    };
+  }
+
+  it("SEO-6 gives every public page a preview image: covers small, the site image large", async () => {
+    const db = await database();
+    const id = await catalogue(db);
+    const bucket = memoryBucket();
+    const app = createApp(db, { now: () => now, bucket });
+    const home = await (await app.request("http://example.org.nz/")).text();
+    expect(home).toContain('property="og:image" content="http://example.org.nz/social-default.png"');
+    expect(home).toContain('property="og:image:width" content="1200"');
+    expect(home).toContain('name="twitter:card" content="summary_large_image"');
+    let record = await (await app.request(`http://example.org.nz/records/${id}`)).text();
+    expect(record).toContain('property="og:image" content="http://example.org.nz/social-default.png"');
+    // A cover cached under the record's ISBN counts, not only one stored for the record itself.
+    await bucket.put("covers/isbn/9780306406157", Uint8Array.of(255, 216, 255), { httpMetadata: { contentType: "image/jpeg" } });
+    record = await (await app.request(`http://example.org.nz/records/${id}`)).text();
+    expect(record).toContain(`property="og:image" content="http://example.org.nz/covers/record/${id}"`);
+    expect(record).toContain('property="og:image:alt" content="Cover of Example title"');
+    expect(record).toContain('name="twitter:card" content="summary"');
+
+    const fallback = await app.request("http://example.org.nz/social-image", { redirect: "manual" });
+    expect(fallback.status).toBe(302);
+    expect(fallback.headers.get("location")).toBe("/social-default.png");
+
+    const staff = await session(db, { token: "staff-seo6", email: "staff@example.org.nz", role: "staff" });
+    const settings = await (await app.request("http://example.org.nz/staff/settings", { headers: { cookie: staff.cookie } })).text();
+    expect(settings).toContain('action="/staff/settings/social-image"');
+    const rejected = new FormData();
+    rejected.set("csrf", staff.csrf);
+    rejected.set("image", new File([Uint8Array.of(1, 2, 3)], "preview.webp", { type: "image/webp" }));
+    const bad = await app.request("http://example.org.nz/staff/settings/social-image", { method: "POST", headers: { cookie: staff.cookie }, body: rejected });
+    expect(bad.status).toBe(400);
+    const form = new FormData();
+    form.set("csrf", staff.csrf);
+    form.set("image", new File([Uint8Array.of(137, 80, 78, 71)], "preview.png", { type: "image/png" }));
+    const upload = await app.request("http://example.org.nz/staff/settings/social-image", { method: "POST", headers: { cookie: staff.cookie }, body: form, redirect: "manual" });
+    expect(upload.status).toBe(302);
+    const served = await app.request("http://example.org.nz/social-image");
+    expect(served.status).toBe(200);
+    expect(served.headers.get("content-type")).toBe("image/png");
+    const uploadedHome = await (await app.request("http://example.org.nz/")).text();
+    expect(uploadedHome).toContain('property="og:image" content="http://example.org.nz/social-image"');
+
+    const remove = new FormData();
+    remove.set("csrf", staff.csrf);
+    remove.set("remove", "1");
+    await app.request("http://example.org.nz/staff/settings/social-image", { method: "POST", headers: { cookie: staff.cookie }, body: remove, redirect: "manual" });
+    expect(bucket.keys()).not.toContain("site/social-image");
+  });
+
+  it("SEO-7 titles the home page with the library name and describes the catalogue", async () => {
+    const db = await database();
+    await catalogue(db);
+    await db.run("insert into settings (key, value) values ('library_name', 'Example Library') on conflict(key) do update set value = excluded.value");
+    await db.run("insert into settings (key, value) values ('library_short_name', 'Example') on conflict(key) do update set value = excluded.value");
+    const app = createApp(db, { now: () => now });
+    let home = await (await app.request("http://example.org.nz/")).text();
+    expect(home).toContain("<title>Example Library catalogue</title>");
+    expect(home).toContain('property="og:title" content="Example Library catalogue"');
+    expect(home).toContain('name="description" content="Search 1 title in the Example Library catalogue');
+    await db.run("insert into settings (key, value) values ('site_description', 'A small theological library in Wellington.')");
+    home = await (await app.request("http://example.org.nz/")).text();
+    expect(home).toContain('name="description" content="A small theological library in Wellington."');
+    const results = await (await app.request("http://example.org.nz/?q=Example")).text();
+    expect(results).toContain("<title>Catalogue — Example</title>");
   });
 
   it("SEO-3 keeps crawlers out of staging and off the search link graph", async () => {

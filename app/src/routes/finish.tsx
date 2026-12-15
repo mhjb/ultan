@@ -70,6 +70,7 @@ const SETTING_KEYS = [
   "library_address",
   "label_address",
   "opening_hours",
+  "site_description",
   "timezone",
   "card_prefix",
   "due_soon_days",
@@ -826,6 +827,7 @@ export function registerFinish(
       library_address: "Address",
       label_address: "Label address",
       opening_hours: "Opening hours",
+      site_description: "Search and link description",
       timezone: "Time zone",
       card_prefix: "Card number prefix",
       due_soon_days: "Reminder days before due",
@@ -854,6 +856,7 @@ export function registerFinish(
       library_address: "Shown on the home page",
       label_address: "Short address for labels, for example street and city: about two short lines fit. Labels use the address above when this is blank.",
       opening_hours: "Shown on the home page and account",
+      site_description: "One or two sentences shown under the home page in search results and link previews. Leave blank for a generated one.",
       timezone: "Used for due dates and notices",
       card_prefix: "Prefix for new card numbers",
       due_soon_days: "Days before due for a reminder",
@@ -862,7 +865,7 @@ export function registerFinish(
       notices_enabled: "Email due-date and overdue notices each morning. Leave off while another system still sends them.",
     };
     const groups: { legend: string; keys: (typeof SETTING_KEYS)[number][] }[] = [
-      { legend: "Library", keys: ["library_name", "library_short_name", "main_branch", "contact_email", "library_address", "label_address", "opening_hours", "timezone"] },
+      { legend: "Library", keys: ["library_name", "library_short_name", "main_branch", "contact_email", "library_address", "label_address", "opening_hours", "site_description", "timezone"] },
       { legend: "Cards and borrowers", keys: ["card_prefix", "auto_approve_domains", "retention_years"] },
       { legend: "Notices", keys: ["notices_enabled", "due_soon_days", "overdue_days"] },
       { legend: "Desk and phone", keys: ["phone_circ_open", "desk_sound", "auto_lc_subjects", "analytics_token", "copy_sources"] },
@@ -935,6 +938,23 @@ export function registerFinish(
             </label>
           </fieldset>
           <button class="btn primary" type="submit">Save</button>
+        </form>
+        <form class="stack" method="post" action="/staff/settings/social-image" enctype="multipart/form-data">
+          {csrfField(c.get("csrf"))}
+          <fieldset>
+            <legend class="label">Link preview image</legend>
+            <img class="social-image-preview" src="/social-image" alt="Current link preview image" width="600" height="315" />
+            <label class="field">Replace image
+              <input type="file" name="image" accept="image/jpeg,image/png" />
+              <span class="field-hint">
+                Shown when the home page, or a record without a cover, is shared or found in search (SEO-6). Use a JPEG or PNG 1200 × 630 pixels with the library name in it.
+              </span>
+            </label>
+            <p>
+              <button class="btn primary" type="submit">Upload</button>
+              <button class="btn secondary" type="submit" name="remove" value="1">Use the default image</button>
+            </p>
+          </fieldset>
         </form>
       </Layout>,
     );

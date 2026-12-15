@@ -16,6 +16,7 @@ import type { Child } from "hono/jsx";
 import { B_SUBCLASSES, LC_CLASSES } from "./lc-classes.ts";
 import { displayCode } from "./labels.ts";
 import { csrfField, ErrorPage, Layout } from "./layout.tsx";
+import { homeTitle } from "./seo.tsx";
 
 export { ErrorPage };
 
@@ -391,7 +392,7 @@ export function HomePage(props: {
   if (props.liveFragment) return liveBody;
   return (
     <Layout
-      title="Catalogue"
+      title={searching ? "Catalogue" : homeTitle()}
       staff={false}
       showStaff={props.staff}
       signedInName={props.signedInName}
