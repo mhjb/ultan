@@ -1,5 +1,6 @@
 import type { Child } from "hono/jsx";
-import { libraryName, libraryShortName } from "../lib/brand.ts";
+import { THEME_FONTS, themeAccent, themeCss } from "../domain/theme.ts";
+import { libraryName, libraryShortName, libraryTheme } from "../lib/brand.ts";
 import { appVersionLabel } from "../lib/version.ts";
 import { StaffPane } from "./staff-nav.tsx";
 
@@ -23,6 +24,8 @@ export function Layout(props: {
   children: Child;
 }) {
   const name = libraryName();
+  const look = libraryTheme();
+  const lookCss = themeCss(look);
   const shortName = libraryShortName();
   const dense = props.app || props.staff;
   const loadHtmx = Boolean(props.staff || props.app || props.htmx);
@@ -35,12 +38,13 @@ export function Layout(props: {
       <head>
         <meta charset="utf-8" />
         <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-        <meta name="theme-color" content="#F5C400" />
+        <meta name="theme-color" content={themeAccent(look)} />
         <title>{props.title ? `${props.title} — ${shortName}` : name}</title>
         <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
         <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
-        <link rel="preload" href="/fonts/ibm-plex-sans-latin-400.woff2" as="font" type="font/woff2" crossorigin="anonymous" />
+        <link rel="preload" href={THEME_FONTS[look.bodyFont].regular} as="font" type="font/woff2" crossorigin="anonymous" />
         <link rel="stylesheet" href="/site.css" />
+        {lookCss ? <style dangerouslySetInnerHTML={{ __html: lookCss }} /> : null}
         <link rel="manifest" href="/manifest.webmanifest" />
         {loadHtmx ? (
           <meta
