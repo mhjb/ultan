@@ -1,7 +1,8 @@
 import type { Child } from "hono/jsx";
 import { THEME_FONTS, themeAccent, themeCss } from "../domain/theme.ts";
-import { libraryName, libraryShortName, libraryTheme } from "../lib/brand.ts";
+import { libraryName, libraryTheme } from "../lib/brand.ts";
 import { appVersionLabel } from "../lib/version.ts";
+import { titleWithShortName } from "./seo.tsx";
 import { StaffPane } from "./staff-nav.tsx";
 
 export function Layout(props: {
@@ -26,7 +27,6 @@ export function Layout(props: {
   const name = libraryName();
   const look = libraryTheme();
   const lookCss = themeCss(look);
-  const shortName = libraryShortName();
   const dense = props.app || props.staff;
   const loadHtmx = Boolean(props.staff || props.app || props.htmx);
   const privateSurface = Boolean(props.staff || props.app || props.kiosk || props.noindex);
@@ -39,7 +39,7 @@ export function Layout(props: {
         <meta charset="utf-8" />
         <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
         <meta name="theme-color" content={themeAccent(look)} />
-        <title>{props.title ? `${props.title} — ${shortName}` : name}</title>
+        <title>{props.title ? titleWithShortName(props.title) : name}</title>
         <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
         <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
         <link rel="preload" href={THEME_FONTS[look.bodyFont].regular} as="font" type="font/woff2" crossorigin="anonymous" />
