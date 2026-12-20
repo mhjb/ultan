@@ -8,6 +8,7 @@ import { openSqlite } from "../../src/db/sqlite.ts";
 import { marcFromQuickForm } from "../../src/domain/marc.ts";
 import { insertItem, insertRecord } from "../../src/db/queries.ts";
 import { fileURLToPath } from "node:url";
+import type { ObjectBucket } from "../../src/storage.ts";
 
 const migrations = fileURLToPath(new URL("../../migrations", import.meta.url));
 const now = new Date("2026-11-11T00:00:00.000Z");
@@ -58,6 +59,80 @@ async function catalogue(db: Database) {
   );
   await db.run("insert into branches (code, name) values ('NORTH', 'North Branch') on conflict(code) do update set name = excluded.name");
 }
+
+describe("BRAND-6 appearance", () => {
+  it("BRAND-6 saves a theme colour, fonts and header picture, shows them on every page, and keeps the house look by default", async () => {
+    const db = await database();
+    await catalogue(db);
+    const staff = await session(db, { token: "staff-token", email: "staff@example.org.nz", role: "admin" });
+    const stored = new Map<string, { body: Uint8Array; type: string }>();
+    const bucket: ObjectBucket = {
+      async put(key, value, options) {
+        const bytes = typeof value === "string" ? new TextEncoder().encode(value) : new Uint8Array(value);
+        stored.set(key, { body: bytes, type: options?.httpMetadata?.contentType ?? "" });
+      },
+      async get(key) {
+        const hit = stored.get(key);
+        if (!hit) return null;
+        return {
+          arrayBuffer: async () => hit.body.buffer.slice(hit.body.byteOffset, hit.body.byteOffset + hit.body.byteLength) as ArrayBuffer,
+          httpMetadata: { contentType: hit.type },
+        };
+      },
+      async delete(key) {
+        stored.delete(key);
+      },
+    };
+    const app = createApp(db, { now: () => now, bucket });
+    const before = await (await app.request("http://example.org.nz/")).text();
+    expect(before).toContain('<meta name="theme-color" content="#F5C400"/>');
+    expect(before).not.toContain("--accent:");
+
+    const bad = await app.request("http://example.org.nz/staff/settings", {
+      method: "POST",
+      headers: { cookie: staff.cookie, "content-type": "application/x-www-form-urlencoded" },
+      body: `csrf=${staff.csrf}&settings_form=1&theme_colour=${encodeURIComponent("red;}")}`,
+    });
+    expect(bad.status).toBe(400);
+
+    const form = new FormData();
+    form.set("csrf", staff.csrf);
+    form.set("settings_form", "1");
+    form.set("theme_colour", "a22534");
+    form.set("theme_heading_font", "lora");
+    form.set("theme_body_font", "not-a-font");
+    form.set("theme_header_image", new File([Uint8Array.of(255, 216, 255, 224)], "wall.jpg", { type: "image/jpeg" }));
+    const saved = await app.request("http://example.org.nz/staff/settings", { method: "POST", headers: { cookie: staff.cookie }, body: form, redirect: "manual" });
+    expect(saved.status).toBe(302);
+
+    const home = await (await app.request("http://example.org.nz/")).text();
+    expect(home).toContain('<meta name="theme-color" content="#A22534"/>');
+    expect(home).toContain("--accent: #A22534; --on-accent: #FFFFFF");
+    expect(home).toContain('--heading: "Lora"');
+    expect(home).not.toContain("--sans:");
+    expect(home).toMatch(/--band-image: url\("\/theme\/header-image\?v=\d+"\)/);
+    const picture = await app.request("http://example.org.nz/theme/header-image");
+    expect(picture.status).toBe(200);
+    expect(picture.headers.get("content-type")).toBe("image/jpeg");
+    const manifest = await (await app.request("http://example.org.nz/manifest.webmanifest")).json() as { theme_color: string };
+    expect(manifest.theme_color).toBe("#A22534");
+    const settingsPage = await (await app.request("http://example.org.nz/staff/settings", { headers: { cookie: staff.cookie } })).text();
+    expect(settingsPage).toContain("Remove the header picture");
+
+    const remove = new FormData();
+    remove.set("csrf", staff.csrf);
+    remove.set("settings_form", "1");
+    remove.set("theme_colour", "");
+    remove.set("theme_heading_font", "plex");
+    remove.set("theme_body_font", "plex");
+    remove.set("theme_header_image_remove", "1");
+    await app.request("http://example.org.nz/staff/settings", { method: "POST", headers: { cookie: staff.cookie }, body: remove, redirect: "manual" });
+    const after = await (await app.request("http://example.org.nz/")).text();
+    expect(after).toContain('<meta name="theme-color" content="#F5C400"/>');
+    expect(after).not.toContain("--accent:");
+    expect((await app.request("http://example.org.nz/theme/header-image")).status).toBe(404);
+  });
+});
 
 describe("the rest of the catalogue", () => {
   it("OPAC-3 browses a class, OPAC-6 downloads a citation, OPAC-8 stays free of a beacon until REP-5 has a token, BR-2 shows the branch, and ACCT-5 places a hold", async () => {

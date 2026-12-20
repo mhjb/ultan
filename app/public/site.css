@@ -1,6 +1,14 @@
 @import url("/house-tokens.css");
 @import url("/house-components.css");
 
+/* BRAND-6: theme hooks. Defaults are the house style; a library's Appearance settings override them. */
+:root {
+  --accent: var(--buttercup);
+  --on-accent: var(--ink);
+  --heading: var(--sans);
+  --band-image: none;
+}
+
 /* UX-1: latin Plex weights used by the house style */
 @font-face {
   font-family: "IBM Plex Sans";
@@ -43,6 +51,72 @@
   unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
 }
 
+/* BRAND-6: optional theme fonts (SIL OFL, latin subsets from Fontsource). Browsers fetch them only when a theme uses them. */
+@font-face {
+  font-family: "Lora";
+  src: url("/fonts/lora-latin-400.woff2") format("woff2");
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+@font-face {
+  font-family: "Lora";
+  src: url("/fonts/lora-latin-400-italic.woff2") format("woff2");
+  font-weight: 400;
+  font-style: italic;
+  font-display: swap;
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+@font-face {
+  font-family: "Lora";
+  src: url("/fonts/lora-latin-600.woff2") format("woff2");
+  font-weight: 600;
+  font-style: normal;
+  font-display: swap;
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+@font-face {
+  font-family: "Lora";
+  src: url("/fonts/lora-latin-700.woff2") format("woff2");
+  font-weight: 700;
+  font-style: normal;
+  font-display: swap;
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+@font-face {
+  font-family: "Raleway";
+  src: url("/fonts/raleway-latin-400.woff2") format("woff2");
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+@font-face {
+  font-family: "Raleway";
+  src: url("/fonts/raleway-latin-400-italic.woff2") format("woff2");
+  font-weight: 400;
+  font-style: italic;
+  font-display: swap;
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+@font-face {
+  font-family: "Raleway";
+  src: url("/fonts/raleway-latin-600.woff2") format("woff2");
+  font-weight: 600;
+  font-style: normal;
+  font-display: swap;
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+@font-face {
+  font-family: "Raleway";
+  src: url("/fonts/raleway-latin-700.woff2") format("woff2");
+  font-weight: 700;
+  font-style: normal;
+  font-display: swap;
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+
 * { box-sizing: border-box; }
 
 .visually-hidden {
@@ -77,12 +151,14 @@ html { background: var(--white); color: var(--ink); }
 body {
   margin: 0;
   font-family: var(--sans);
+  font-variant-numeric: lining-nums; /* BRAND-6: Raleway and Lora default to old-style figures */
   font-size: 16px;
   line-height: 24px;
   -webkit-font-smoothing: antialiased;
 }
 
 h1, h2, h3, p, ul, ol, figure { margin: 0; }
+h1, h2, h3, .brand { font-family: var(--heading); }
 h1 { font-weight: 700; font-size: 34px; line-height: 40px; letter-spacing: -0.01em; }
 h2 { font-weight: 700; font-size: 22px; line-height: 28px; margin-top: 24px; }
 h3 { font-weight: 600; font-size: 16px; line-height: 22px; }
@@ -90,7 +166,7 @@ h3 { font-weight: 600; font-size: 16px; line-height: 22px; }
 /* UX-3: buttercup underline only in running text; lists stay quiet until hover/focus */
 a {
   color: var(--ink);
-  text-decoration-color: var(--buttercup);
+  text-decoration-color: var(--accent);
   text-decoration-thickness: 3px;
   text-underline-offset: 4px;
 }
@@ -109,7 +185,7 @@ table a {
 .staff-nav a:focus-visible,
 table a:focus-visible {
   text-decoration: underline;
-  text-decoration-color: var(--buttercup);
+  text-decoration-color: var(--accent);
   text-decoration-thickness: 3px;
   text-underline-offset: 4px;
 }
@@ -117,7 +193,7 @@ table a:focus-visible {
   a:hover { text-decoration-color: var(--ink); }
   .hits a:hover, .facets a:hover, .nav a:hover, .pane a:hover, .staff-nav a:hover, table a:hover {
     text-decoration: underline;
-    text-decoration-color: var(--buttercup);
+    text-decoration-color: var(--accent);
     text-decoration-thickness: 3px;
     text-underline-offset: 4px;
   }
@@ -130,15 +206,18 @@ a:active, .hits a:active, .facets a:active, .nav a:active {
 :focus-visible {
   outline: 3px solid var(--ink);
   outline-offset: 2px;
-  box-shadow: 0 0 0 6px var(--buttercup);
+  box-shadow: 0 0 0 6px var(--accent);
 }
 
 .wrap { width: min(72rem, calc(100% - 2rem)); margin: 0 auto; padding: 24px 0 48px; }
 main.wrap { padding-top: 24px; }
 
 .band {
-  background: var(--buttercup);
-  color: var(--ink);
+  background-color: var(--accent);
+  background-image: var(--band-image);
+  background-size: cover;
+  background-position: center;
+  color: var(--on-accent);
   padding: 28px 0 20px;
 }
 .band .wrap {
@@ -159,7 +238,13 @@ main.wrap { padding-top: 24px; }
   letter-spacing: -0.02em;
   text-transform: uppercase;
   text-decoration: none;
-  color: var(--ink);
+  color: var(--on-accent);
+}
+.band a, .band .kicker, .band .nav button.linkish { color: var(--on-accent); }
+.band .nav a { white-space: nowrap; }
+.band a:focus-visible, .band .nav button.linkish:focus-visible { text-decoration-color: var(--on-accent); }
+@media (hover: hover) {
+  .band .nav a:hover, .band .nav button.linkish:hover { text-decoration-color: var(--on-accent); }
 }
 .nav { display: flex; flex-wrap: wrap; gap: 8px 16px; font-size: 14px; line-height: 20px; align-items: center; }
 .nav a, .nav button.linkish {
@@ -179,7 +264,7 @@ main.wrap { padding-top: 24px; }
 }
 .nav button.linkish:focus-visible {
   text-decoration: underline;
-  text-decoration-color: var(--buttercup);
+  text-decoration-color: var(--accent);
   text-decoration-thickness: 3px;
   text-underline-offset: 4px;
 }
@@ -187,7 +272,7 @@ main.wrap { padding-top: 24px; }
   .brand:hover { text-decoration: none; }
   .nav button.linkish:hover {
     text-decoration: underline;
-    text-decoration-color: var(--buttercup);
+    text-decoration-color: var(--accent);
     text-decoration-thickness: 3px;
     text-underline-offset: 4px;
   }
@@ -308,8 +393,8 @@ button, .button, .btn {
   justify-content: center;
   gap: 8px;
   font: 600 14px/20px var(--sans);
-  background: var(--buttercup);
-  color: var(--ink);
+  background: var(--accent);
+  color: var(--on-accent);
   border: 1.5px solid var(--ink);
   border-radius: 0;
   padding: 11px 18px;
@@ -317,7 +402,7 @@ button, .button, .btn {
   text-decoration: none;
   cursor: pointer;
 }
-.btn.primary { background: var(--buttercup); }
+.btn.primary { background: var(--accent); }
 .btn.secondary, button.secondary, .button.secondary {
   background: var(--white);
   color: var(--ink);
@@ -540,7 +625,7 @@ th, td { text-align: left; padding: 8px 6px; border-bottom: 1px solid var(--conc
 .banner {
   background: var(--receipt);
   border: 1.5px solid var(--ink);
-  border-left: 4px solid var(--buttercup);
+  border-left: 4px solid var(--accent);
   padding: 12px 14px;
   margin: 16px 0;
 }
@@ -574,7 +659,7 @@ th, td { text-align: left; padding: 8px 6px; border-bottom: 1px solid var(--conc
 .staff-shell .pane { position: sticky; top: 0; max-height: 100vh; }
 .staff-shell .pane a[aria-current="page"] {
   font-weight: 600;
-  box-shadow: inset 4px 0 0 var(--buttercup);
+  box-shadow: inset 4px 0 0 var(--accent);
   padding-left: 8px;
 }
 .staff-content { min-width: 0; padding-inline: 24px 0; }
@@ -607,7 +692,7 @@ button.btn.link {
   border: 0;
   color: var(--ink);
   text-decoration: underline;
-  text-decoration-color: var(--buttercup);
+  text-decoration-color: var(--accent);
   text-decoration-thickness: 3px;
   min-height: 32px;
   padding: 4px 0;
@@ -627,7 +712,7 @@ button.btn.link {
   border: 0;
   color: var(--ink);
   text-decoration: underline;
-  text-decoration-color: var(--buttercup);
+  text-decoration-color: var(--accent);
   text-decoration-thickness: 3px;
   min-height: 32px;
   padding: 4px 0;
@@ -1017,10 +1102,10 @@ dd { margin: 0; }
   pointer-events: none;
   z-index: 2;
   box-shadow:
-    inset 3px 3px 0 0 var(--buttercup),
+    inset 3px 3px 0 0 var(--accent),
     inset -3px -3px 0 0 var(--ink),
     inset 3px -3px 0 0 var(--ink),
-    inset -3px 3px 0 0 var(--buttercup);
+    inset -3px 3px 0 0 var(--accent);
 }
 .scan-frame #scan,
 .scan-frame #desk-scan-start { position: relative; z-index: 3; }
@@ -1333,7 +1418,7 @@ dd { margin: 0; }
 }
 .ai-field { display: flex; flex-direction: column; gap: 4px; }
 .ai-filled {
-  border-left: 4px solid var(--buttercup);
+  border-left: 4px solid var(--accent);
   background: var(--receipt);
   padding: 8px 12px;
 }
@@ -1609,3 +1694,8 @@ div.email-preview p:last-child { margin-bottom: 0; }
 .desk-hold-list li { align-items: center; }
 .desk-hold-list .desk-hold-text { flex: 1; min-width: 12rem; }
 .desk-hold-list .desk-action { margin: 0 0 0 auto; }
+
+/* BRAND-6: header picture preview on Settings */
+.theme-preview { display: flex; flex-direction: column; gap: 8px; }
+.theme-preview .band { padding: 20px 0; }
+.theme-preview .band .wrap { width: auto; padding-inline: 16px; }

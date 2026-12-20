@@ -41,8 +41,9 @@ import {
 } from "./domain/record-opac.ts";
 import { displayAuthor, displayTitle } from "./domain/text.ts";
 import type { Database } from "./db/database.ts";
-import { identity, insertItem, insertRecord, loadTemplate, revisionStatement, setting, updateRecord } from "./db/queries.ts";
-import { withLibraryIdentity, libraryName } from "./lib/brand.ts";
+import { identity, theme, insertItem, insertRecord, loadTemplate, revisionStatement, setting, updateRecord } from "./db/queries.ts";
+import { withLibraryIdentity, libraryName, libraryTheme } from "./lib/brand.ts";
+import { themeAccent, themeOnAccent } from "./domain/theme.ts";
 import {
   cancelHold,
   checkinBarcode,
@@ -623,6 +624,7 @@ export function createApp(db: Database, options: AppOptions = {}) {
 
   app.use("*", async (c, next) => {
     const library = await identity(db);
+    const look = await theme(db);
     if (options.bootstrapAdminEmail) {
       const existing = await db.get<{ n: number }>("select count(*) as n from staff_users");
       if ((existing?.n ?? 0) === 0) {
@@ -632,7 +634,7 @@ export function createApp(db: Database, options: AppOptions = {}) {
         ]);
       }
     }
-    return withLibraryIdentity(library.name, library.shortName, () => next());
+    return withLibraryIdentity(library.name, library.shortName, () => next(), look);
   });
 
   app.use("*", async (c, next) => {
@@ -743,6 +745,7 @@ export function createApp(db: Database, options: AppOptions = {}) {
           path === "/house-tokens.css" ||
           path === "/house-components.css" ||
           path === "/manifest.webmanifest" ||
+          path === "/theme/header-image" ||
           path === "/sw.js" ||
           path === "/scan.js" ||
           path === "/scan-detector.js" ||
@@ -3332,7 +3335,7 @@ export function createApp(db: Database, options: AppOptions = {}) {
       start_url: "/app",
       display: "standalone",
       background_color: "#F6F5F1",
-      theme_color: "#F5C400",
+      theme_color: themeAccent(libraryTheme()),
       icons: [
         { src: `${origin}/icon-192.png`, sizes: "192x192", type: "image/png", purpose: "any" },
         { src: `${origin}/icon-512.png`, sizes: "512x512", type: "image/png", purpose: "any" },
@@ -3375,7 +3378,8 @@ export function createApp(db: Database, options: AppOptions = {}) {
       .join("")
       .slice(0, 2)
       .toUpperCase() || "L";
-    const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img"><rect width="64" height="64" fill="#F5C400"/><text x="32" y="40" text-anchor="middle" font-family="system-ui,sans-serif" font-size="28" font-weight="700" fill="#1A1A18">${initials}</text></svg>`;
+    const look = libraryTheme();
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img"><rect width="64" height="64" fill="${themeAccent(look)}"/><text x="32" y="40" text-anchor="middle" font-family="system-ui,sans-serif" font-size="28" font-weight="700" fill="${themeOnAccent(look)}">${initials}</text></svg>`;
     return c.body(svg, 200, {
       "content-type": "image/svg+xml; charset=utf-8",
       "cache-control": "public, max-age=86400",
@@ -4323,7 +4327,7 @@ export function createApp(db: Database, options: AppOptions = {}) {
     );
   });
 
-  registerFinish(app as unknown as Parameters<typeof registerFinish>[0], db, now, { fetch: options.fetch, secureCookies: options.secureCookies });
+  registerFinish(app as unknown as Parameters<typeof registerFinish>[0], db, now, { fetch: options.fetch, secureCookies: options.secureCookies, bucket: options.bucket });
   registerLabelSettings(app as unknown as Parameters<typeof registerLabelSettings>[0], db);
 
   app.onError((error, c) => {

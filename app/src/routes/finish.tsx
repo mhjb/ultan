@@ -40,6 +40,8 @@ import { csrfField, Layout } from "../web/layout.tsx";
 import { ErrorPage, MessagePage } from "../web/pages.tsx";
 import { flashRedirect, takeFlash } from "../web/flash.ts";
 import { staffShell } from "../web/staff-context.ts";
+import type { ObjectBucket } from "../storage.ts";
+import { HEADER_IMAGE_PATH, parseThemeColour, parseThemeFont, THEME_FONTS, themeFromSettings } from "../domain/theme.ts";
 
 function csvEscape(value: string): string {
   return /[",\n]/.test(value) ? `"${value.replaceAll('"', '""')}"` : value;
@@ -90,7 +92,15 @@ const SETTING_KEYS = [
   "vision_nzd_per_usd",
   "vision_input_usd_per_m",
   "vision_output_usd_per_m",
+  "theme_colour",
+  "theme_heading_font",
+  "theme_body_font",
 ] as const;
+
+/** BRAND-6: the band picture lives in R2 under one fixed key. */
+const HEADER_IMAGE_KEY = "site/header-image";
+const HEADER_IMAGE_TYPES = /^image\/(jpeg|png|webp|avif)$/i;
+const HEADER_IMAGE_MAX_BYTES = 2 * 1024 * 1024;
 
 /** On/off settings: shown as checkboxes, stored as "1" when on and "" when off. */
 const BOOLEAN_SETTINGS: ReadonlySet<string> = new Set(["notices_enabled", "phone_circ_open", "desk_sound", "auto_lc_subjects"]);
@@ -99,8 +109,20 @@ export function registerFinish(
   app: Hono<{ Variables: Vars }>,
   db: Database,
   now: () => Date,
-  options: { fetch?: typeof fetch; secureCookies?: boolean } = {},
+  options: { fetch?: typeof fetch; secureCookies?: boolean; bucket?: ObjectBucket } = {},
 ): void {
+  // BRAND-6: public, so the band picture shows on every page including the kiosk.
+  app.get(HEADER_IMAGE_PATH, async (c) => {
+    const object = options.bucket ? await options.bucket.get(HEADER_IMAGE_KEY) : null;
+    if (!object) return c.body("No header image.", 404);
+    const type = object.httpMetadata?.contentType ?? "";
+    return c.body(await object.arrayBuffer(), 200, {
+      "content-type": HEADER_IMAGE_TYPES.test(type) ? type : "application/octet-stream",
+      "cache-control": "public, max-age=31536000, immutable",
+      "x-content-type-options": "nosniff",
+    });
+  });
+
   app.get("/search", async (c) => {
     const { LC_CLASSES } = await import("../web/lc-classes.ts");
     const classCounts = await db.all<{ letter: string; n: number }>(
@@ -847,6 +869,9 @@ export function registerFinish(
       vision_nzd_per_usd: "NZD per USD rate",
       vision_input_usd_per_m: "Input cost (USD per 1M tokens)",
       vision_output_usd_per_m: "Output cost (USD per 1M tokens)",
+      theme_colour: "Theme colour",
+      theme_heading_font: "Heading font",
+      theme_body_font: "Body font",
     };
     const hints: Record<string, string> = {
       library_name: "Shown in the band, emails and labels",
@@ -863,11 +888,15 @@ export function registerFinish(
       overdue_days: "Comma-separated days overdue for each notice, e.g. 1,14,28",
       desk_sound: "Play a tone on desk scan success or error",
       notices_enabled: "Email due-date and overdue notices each morning. Leave off while another system still sends them.",
+      theme_colour: "Header band, buttons and link underlines. A hex colour such as #1B6E3A; leave blank for the house buttercup. Text on it switches to white or ink, whichever reads better.",
+      theme_heading_font: "Headings and the library name in the band",
+      theme_body_font: "Everything else. Call numbers and barcodes stay in Plex Mono.",
     };
     const groups: { legend: string; keys: (typeof SETTING_KEYS)[number][] }[] = [
       { legend: "Library", keys: ["library_name", "library_short_name", "main_branch", "contact_email", "library_address", "label_address", "opening_hours", "site_description", "timezone"] },
       { legend: "Cards and borrowers", keys: ["card_prefix", "auto_approve_domains", "retention_years"] },
       { legend: "Notices", keys: ["notices_enabled", "due_soon_days", "overdue_days"] },
+      { legend: "Appearance", keys: ["theme_colour", "theme_heading_font", "theme_body_font"] },
       { legend: "Desk and phone", keys: ["phone_circ_open", "desk_sound", "auto_lc_subjects", "analytics_token", "copy_sources"] },
       {
         legend: "Photo extraction",
@@ -883,6 +912,7 @@ export function registerFinish(
       },
     ];
     const booksKeySet = Boolean(values.google_books_api_key);
+    const headerImage = themeFromSettings(values).headerImage;
     const visionSpend = await monthlyVisionSpend(db, now());
     const { branchOptions } = await import("../services/lookups.ts");
     const branches = await branchOptions(db);
@@ -892,7 +922,7 @@ export function registerFinish(
         <p class="muted">
           <a href="/staff/sources">Manage catalogue sources</a> · <a href="/staff/settings/labels">Label templates</a> · Photo extraction spend ({visionSpend.month}): NZ${visionSpend.totalNzd.toFixed(4)} ({visionSpend.calls} call{visionSpend.calls === 1 ? "" : "s"}).
         </p>
-        <form class="stack" method="post" action="/staff/settings">
+        <form class="stack" method="post" action="/staff/settings" enctype="multipart/form-data">
           {csrfField(c.get("csrf"))}
           <input type="hidden" name="settings_form" value="1" />
           {groups.map((group) => (
@@ -916,6 +946,12 @@ export function registerFinish(
                         <option value={branch.code} selected={values[key] === branch.code}>{branch.label}</option>
                       ))}
                     </select>
+                  ) : key === "theme_heading_font" || key === "theme_body_font" ? (
+                    <select class="medium" name={key}>
+                      {Object.entries(THEME_FONTS).map(([value, font]) => (
+                        <option value={value} selected={parseThemeFont(values[key]) === value}>{font.label}</option>
+                      ))}
+                    </select>
                   ) : key === "timezone" ? (
                     <select class="medium" name={key}>
                       {["Pacific/Auckland", "UTC", "Australia/Sydney", "Pacific/Chatham"].map((zone) => (
@@ -930,6 +966,24 @@ export function registerFinish(
               ))}
             </fieldset>
           ))}
+          <fieldset>
+            <legend class="label">Header picture</legend>
+            {headerImage ? (
+              <div class="theme-preview">
+                <header class="band" style={`background-image: url("${HEADER_IMAGE_PATH}?v=${headerImage}")`}>
+                  <div class="wrap"><span class="brand">{values.library_short_name || values.library_name || "Library"}</span></div>
+                </header>
+                <label class="field inline-check">
+                  <input type="checkbox" name="theme_header_image_remove" value="1" />
+                  Remove the header picture
+                </label>
+              </div>
+            ) : null}
+            <label class="field">{headerImage ? "Replace picture" : "Upload a picture"}
+              <input type="file" name="theme_header_image" accept="image/jpeg,image/png,image/webp,image/avif" />
+              <span class="field-hint">Fills the header band behind the library name, over the theme colour. A wide photo or texture, at least 1600 pixels across, under 2 MB. Choose a theme colour close to it so buttons match.</span>
+            </label>
+          </fieldset>
           <fieldset>
             <legend class="label">Covers</legend>
             <label class="field">Google Books API key
@@ -973,6 +1027,38 @@ export function registerFinish(
       }
       await db.run("insert into settings (key, value) values (?, ?) on conflict(key) do update set value = excluded.value", [key, value]);
       return c.redirect("/staff/settings");
+    }
+    // BRAND-6: normalise theme values before the generic save, and refuse a colour we can't read.
+    if ("theme_colour" in form) {
+      const raw = (form.theme_colour ?? "").trim();
+      const colour = parseThemeColour(raw);
+      if (raw && !colour) {
+        return c.html(<MessagePage title="Settings" message="The theme colour must be a hex colour such as #1B6E3A." staff />, 400);
+      }
+      form.theme_colour = colour ?? "";
+    }
+    for (const key of ["theme_heading_font", "theme_body_font"] as const) {
+      if (key in form) form[key] = parseThemeFont(form[key]);
+    }
+    const headerFile = c.get("files").theme_header_image;
+    if (headerFile && headerFile.bytes.byteLength > 0) {
+      if (!options.bucket) {
+        return c.html(<MessagePage title="Settings" message="Picture storage is not configured." staff />, 400);
+      }
+      if (!HEADER_IMAGE_TYPES.test(headerFile.type)) {
+        return c.html(<MessagePage title="Settings" message="The header picture must be JPEG, PNG, WebP or AVIF." staff />, 400);
+      }
+      if (headerFile.bytes.byteLength > HEADER_IMAGE_MAX_BYTES) {
+        return c.html(<MessagePage title="Settings" message="The header picture must be under 2 MB." staff />, 400);
+      }
+      await options.bucket.put(HEADER_IMAGE_KEY, headerFile.bytes, { httpMetadata: { contentType: headerFile.type.toLowerCase() } });
+      await db.run(
+        "insert into settings (key, value) values ('theme_header_image', ?) on conflict(key) do update set value = excluded.value",
+        [String(now().getTime())],
+      );
+    } else if (form.theme_header_image_remove === "1") {
+      await options.bucket?.delete(HEADER_IMAGE_KEY);
+      await db.run("delete from settings where key = 'theme_header_image'");
     }
     for (const key of SETTING_KEYS) {
       if (BOOLEAN_SETTINGS.has(key)) {
