@@ -1,3 +1,4 @@
+import { themeFromSettings, type Theme } from "../domain/theme.ts";
 import { templateDefinition, type TemplateKind } from "../domain/email-templates.ts";
 import { lcSortKey } from "../domain/call-number.ts";
 import type { MarcRecord } from "../domain/marc.ts";
@@ -16,6 +17,14 @@ export async function identity(db: Database): Promise<{ name: string; shortName:
     shortName: (await setting(db, "library_short_name")) ?? "Library",
     zone: (await setting(db, "timezone")) ?? "Pacific/Auckland",
   };
+}
+
+/** BRAND-6: Appearance settings, read in one query. */
+export async function theme(db: Database): Promise<Theme> {
+  const rows = await db.all<{ key: string; value: string }>(
+    "select key, value from settings where key in ('theme_colour', 'theme_heading_font', 'theme_body_font', 'theme_header_image')",
+  );
+  return themeFromSettings(Object.fromEntries(rows.map((row) => [row.key, row.value])));
 }
 
 function ftsParams(recordId: number, extracted: ReturnType<typeof extractRecord>): SqlParam[] {
