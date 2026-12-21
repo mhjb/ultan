@@ -7,6 +7,7 @@ import type { Database } from "../db/database.ts";
 import { loadTemplate, revisionStatement, setting, updateRecord } from "../db/queries.ts";
 import { ALLOWED_TAGS_HINT, TEMPLATES, templateDefinition, templateProblems } from "../domain/email-templates.ts";
 import { bibtex, citationDownloadFilename, ris, type CitationSource } from "../domain/citations.ts";
+import { cursorPartyScript } from "../domain/cursor-party.ts";
 import {
   KOHA_CONSUMERS,
   KOHA_PATRON_COLUMNS,
@@ -95,7 +96,11 @@ const SETTING_KEYS = [
   "theme_colour",
   "theme_heading_font",
   "theme_body_font",
+  "cursor_party_url",
 ] as const;
+
+/** BRAND-7 */
+const CURSOR_PARTY_INVALID = "The cursor party script must be an https address ending in .js, such as https://cursors.example.org.nz/cursors.js.";
 
 /** BRAND-6: the band picture lives in R2 under one fixed key. */
 const HEADER_IMAGE_KEY = "site/header-image";
@@ -872,6 +877,7 @@ export function registerFinish(
       theme_colour: "Theme colour",
       theme_heading_font: "Heading font",
       theme_body_font: "Body font",
+      cursor_party_url: "Cursor party script",
     };
     const hints: Record<string, string> = {
       library_name: "Shown in the band, emails and labels",
@@ -891,12 +897,13 @@ export function registerFinish(
       theme_colour: "Header band, buttons and link underlines. A hex colour such as #1B6E3A; leave blank for the house buttercup. Text on it switches to white or ink, whichever reads better.",
       theme_heading_font: "Headings and the library name in the band",
       theme_body_font: "Everything else. Call numbers and barcodes stay in Plex Mono.",
+      cursor_party_url: "Optional. The https address of a cursor-party server's cursors.js. Visitors to public catalogue pages see each other's cursors, can chat by pressing /, and see how many are here; staff, account and kiosk pages never show it. The server's allowed websites must include this library's address. Leave blank for off.",
     };
     const groups: { legend: string; keys: (typeof SETTING_KEYS)[number][] }[] = [
       { legend: "Library", keys: ["library_name", "library_short_name", "main_branch", "contact_email", "library_address", "label_address", "opening_hours", "site_description", "timezone"] },
       { legend: "Cards and borrowers", keys: ["card_prefix", "auto_approve_domains", "retention_years"] },
       { legend: "Notices", keys: ["notices_enabled", "due_soon_days", "overdue_days"] },
-      { legend: "Appearance", keys: ["theme_colour", "theme_heading_font", "theme_body_font"] },
+      { legend: "Appearance", keys: ["theme_colour", "theme_heading_font", "theme_body_font", "cursor_party_url"] },
       { legend: "Desk and phone", keys: ["phone_circ_open", "desk_sound", "auto_lc_subjects", "analytics_token", "copy_sources"] },
       {
         legend: "Photo extraction",
@@ -1025,6 +1032,9 @@ export function registerFinish(
       if (key === "analytics_token" && value && !analyticsToken(value)) {
         return c.html(<MessagePage title="Settings" message="That token is not valid." staff />, 400);
       }
+      if (key === "cursor_party_url" && value.trim() && !cursorPartyScript(value)) {
+        return c.html(<MessagePage title="Settings" message={CURSOR_PARTY_INVALID} staff />, 400);
+      }
       await db.run("insert into settings (key, value) values (?, ?) on conflict(key) do update set value = excluded.value", [key, value]);
       return c.redirect("/staff/settings");
     }
@@ -1073,6 +1083,9 @@ export function registerFinish(
       const value = z.string().max(2000).parse(form[key] ?? "");
       if (key === "analytics_token" && value && !analyticsToken(value)) {
         return c.html(<MessagePage title="Settings" message="That token is not valid." staff />, 400);
+      }
+      if (key === "cursor_party_url" && value.trim() && !cursorPartyScript(value)) {
+        return c.html(<MessagePage title="Settings" message={CURSOR_PARTY_INVALID} staff />, 400);
       }
       await db.run("insert into settings (key, value) values (?, ?) on conflict(key) do update set value = excluded.value", [key, value]);
     }
