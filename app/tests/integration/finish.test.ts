@@ -60,6 +60,62 @@ async function catalogue(db: Database) {
   await db.run("insert into branches (code, name) values ('NORTH', 'North Branch') on conflict(code) do update set name = excluded.name");
 }
 
+describe("BRAND-7 cursor party", () => {
+  it("BRAND-7 adds the cursor party script to public pages only, widens the CSP for it, and refuses a bad address", async () => {
+    const db = await database();
+    await catalogue(db);
+    const staff = await session(db, { token: "staff-token", email: "staff@example.org.nz", role: "admin" });
+    const patron = await session(db, { token: "patron-token", email: "ada@example.org.nz", patronId: 1 });
+    const app = createApp(db, { now: () => now });
+    const script = "https://cursors.example.org.nz/cursors.js";
+
+    const off = await app.request("http://example.org.nz/");
+    expect(await off.text()).not.toContain("cursors.example.org.nz");
+    expect(off.headers.get("content-security-policy")).not.toContain("wss:");
+
+    const bad = await app.request("http://example.org.nz/staff/settings", {
+      method: "POST",
+      headers: { cookie: staff.cookie, "content-type": "application/x-www-form-urlencoded" },
+      body: `csrf=${staff.csrf}&settings_form=1&cursor_party_url=${encodeURIComponent("http://cursors.example.org.nz/cursors.js")}`,
+    });
+    expect(bad.status).toBe(400);
+    expect(await bad.text()).toContain("must be an https address");
+
+    const saved = await app.request("http://example.org.nz/staff/settings", {
+      method: "POST",
+      headers: { cookie: staff.cookie, "content-type": "application/x-www-form-urlencoded" },
+      body: `csrf=${staff.csrf}&settings_form=1&cursor_party_url=${encodeURIComponent(script)}`,
+      redirect: "manual",
+    });
+    expect(saved.status).toBe(302);
+    const settingsPage = await (await app.request("http://example.org.nz/staff/settings", { headers: { cookie: staff.cookie } })).text();
+    expect(settingsPage).toContain("Cursor party script");
+    expect(settingsPage).toContain(`value="${script}"`);
+
+    for (const path of ["/", "/records/1", "/search"]) {
+      const page = await app.request(`http://example.org.nz${path}`);
+      expect(await page.text()).toContain(`<script src="${script}"></script></body>`);
+      const csp = page.headers.get("content-security-policy") ?? "";
+      expect(csp).toContain("script-src 'self' 'wasm-unsafe-eval' 'unsafe-eval' https://cursors.example.org.nz;");
+      expect(csp).toContain("connect-src 'self' https://cursors.example.org.nz wss://cursors.example.org.nz;");
+    }
+    for (const [path, cookie] of [["/staff/settings", staff.cookie], ["/account", patron.cookie], ["/kiosk", staff.cookie]] as const) {
+      const page = await app.request(`http://example.org.nz${path}`, { headers: { cookie } });
+      expect(page.status).toBe(200);
+      expect(await page.text()).not.toContain(`<script src="${script}">`);
+      expect(page.headers.get("content-security-policy") ?? "").not.toContain("cursors.example.org.nz");
+    }
+
+    await app.request("http://example.org.nz/staff/settings", {
+      method: "POST",
+      headers: { cookie: staff.cookie, "content-type": "application/x-www-form-urlencoded" },
+      body: `csrf=${staff.csrf}&settings_form=1&cursor_party_url=`,
+      redirect: "manual",
+    });
+    expect(await (await app.request("http://example.org.nz/")).text()).not.toContain("cursors.example.org.nz");
+  });
+});
+
 describe("BRAND-6 appearance", () => {
   it("BRAND-6 saves a theme colour, fonts and header picture, shows them on every page, and keeps the house look by default", async () => {
     const db = await database();

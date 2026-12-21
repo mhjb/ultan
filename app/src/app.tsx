@@ -27,6 +27,7 @@ import {
   parseCopySources,
   type CopySource,
 } from "./domain/copy-cataloguing.ts";
+import { contentSecurityPolicy, cursorPartyScript, cursorPartyTag } from "./domain/cursor-party.ts";
 import { analyticsToken, build008, nearDuplicateGroups, nearHeadingMatches, staffMayUseBranch, usageEvent, weeklySummary } from "./domain/finish.ts";
 import { imprintToDraftForm, queryFromExtraction, type ImprintDraftForm, type PhotoSlot } from "./domain/imprint.ts";
 import { duplicateWarning, extractRecord, linkExactHeadings, marcFromLines, marcFromQuickForm, marcRecordSchema, marcToLines, normaliseHeading, overlayMarc, type MarcRecord } from "./domain/marc.ts";
@@ -791,16 +792,17 @@ export function createApp(db: Database, options: AppOptions = {}) {
     }
     const token = type.includes("text/html") ? await setting(db, "analytics_token") : null;
     const beacon = analyticsToken(token);
+    // BRAND-7: cursor party only on public pages, never on staff, account, sign-in or kiosk screens.
+    const party = publicHtml ? cursorPartyScript(await setting(db, "cursor_party_url")) : null;
     // SCAN-1: ZXing WASM needs wasm-unsafe-eval; Safari ≤15 also needs unsafe-eval. blob: for decode helpers.
-    c.header(
-      "Content-Security-Policy",
-      beacon
-        ? "default-src 'self'; img-src 'self' data: blob:; media-src 'self' blob:; worker-src 'self' blob:; style-src 'self' 'unsafe-inline'; script-src 'self' 'wasm-unsafe-eval' 'unsafe-eval' https://static.cloudflareinsights.com; connect-src 'self' https://cloudflareinsights.com; frame-ancestors 'none'"
-        : "default-src 'self'; img-src 'self' data: blob:; media-src 'self' blob:; worker-src 'self' blob:; style-src 'self' 'unsafe-inline'; script-src 'self' 'wasm-unsafe-eval' 'unsafe-eval'; connect-src 'self'; frame-ancestors 'none'",
-    );
-    if (!beacon || !type.includes("text/html")) return;
-    const html = await c.res.text();
-    c.res = new Response(html.replace("</head>", `<script defer src="https://static.cloudflareinsights.com/beacon.min.js" data-cf-beacon='{"token":"${beacon}"}'></script></head>`), {
+    c.header("Content-Security-Policy", contentSecurityPolicy({ analytics: Boolean(beacon), cursorParty: party }));
+    if ((!beacon && !party) || !type.includes("text/html")) return;
+    let html = await c.res.text();
+    if (beacon) {
+      html = html.replace("</head>", `<script defer src="https://static.cloudflareinsights.com/beacon.min.js" data-cf-beacon='{"token":"${beacon}"}'></script></head>`);
+    }
+    if (party) html = html.replace("</body>", `${cursorPartyTag(party)}</body>`);
+    c.res = new Response(html, {
       status: c.res.status,
       headers: c.res.headers,
     });
