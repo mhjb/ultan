@@ -375,6 +375,29 @@ export async function recordPage(db: Database, id: number) {
 }
 
 /**
+ * OPAC-10: titles whose labelled copies arrived most recently, for the home page. Same order as browsing newest
+ * first, without the counts and availability lookups that the results list needs.
+ */
+export async function recentlyAdded(db: Database, limit = 8): Promise<SearchHit[]> {
+  return db.all<SearchHit>(
+    `select r.id, r.title, r.author, r.pub_year as pubYear,
+            coalesce(
+              (select call_number from items where record_id = r.id and trim(call_number) != '' order by id limit 1),
+              nullif(trim(r.lc_class), ''),
+              ''
+            ) as callNumber
+     from (
+       select record_id, max(date_acquired) as acquired from items
+       where labelled_at is not null
+       group by record_id order by acquired desc, record_id desc limit ?
+     ) newest
+     join records r on r.id = newest.record_id
+     order by newest.acquired desc, r.id desc`,
+    [limit],
+  );
+}
+
+/**
  * OPAC-10: titles checked in most recently that are back on the shelf, newest first, one row per record.
  * Reads the newest returns through loans_returned_at, so a home page view stays cheap. No dates or borrowers.
  */
