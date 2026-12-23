@@ -673,6 +673,18 @@ describe("UI review behaviours", () => {
     expect(results).toContain("<title>Catalogue — Example</title>");
   });
 
+  it("OPAC-11 shows the welcome from Settings on the home page only, with a way to join, and nothing when blank", async () => {
+    const db = await database();
+    await catalogue(db);
+    const app = createApp(db, { now: () => now });
+    expect(await (await app.request("http://example.org.nz/")).text()).not.toContain("home-welcome");
+    await db.run("insert into settings (key, value) values ('home_welcome', ?)", ["Everyone is welcome.\r\n\r\nMembership is <b>free</b>."]);
+    const home = await (await app.request("http://example.org.nz/")).text();
+    expect(home).toContain("<p>Everyone is welcome.</p><p>Membership is &lt;b&gt;free&lt;/b&gt;.</p>");
+    expect(home).toContain('<a href="/register">Join the library</a>');
+    expect(await (await app.request("http://example.org.nz/?q=example")).text()).not.toContain("home-welcome");
+  });
+
   it("SEO-3 keeps crawlers out of staging and off the search link graph", async () => {
     const db = await database();
     await catalogue(db);

@@ -1532,6 +1532,10 @@ dd { margin: 0; }
 .search-meta { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: 4px 24px; margin: 12px 0 0; }
 .search-meta p { margin: 0; }
 .home-layout { margin-top: 40px; }
+/* OPAC-11: the library's own welcome, above the browse and new-title columns. */
+.home-welcome { margin-top: 32px; max-width: 40rem; }
+.home-welcome p { margin: 0 0 12px; }
+.home-welcome p:last-child { margin-bottom: 0; }
 .home-layout .how-to-borrow > .label:first-child,
 .home-columns .label { margin-top: 0; }
 .home-columns { display: grid; column-gap: 40px; row-gap: 32px; grid-template-columns: repeat(auto-fit, minmax(18rem, 1fr)); align-items: start; }

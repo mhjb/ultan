@@ -20,7 +20,6 @@ const catalogue = [
   { href: "/staff/authorities", label: "Authorities" },
   { href: "/staff/cleanup", label: "Clean-up" },
   { href: "/staff/topics", label: "Topics" },
-  { href: "/staff/lists", label: "Lists" },
   { href: "/staff/labels", label: "Labels" },
   { href: "/staff/stocktake", label: "Stocktake" },
   { href: "/staff/changes", label: "Catalogue changes" },

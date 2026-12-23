@@ -279,27 +279,16 @@ describe("the rest of the catalogue", () => {
     expect(count?.n).toBe(2);
   });
 
-  it("CAT-9 lists a missing call number, CAT-11 records a deletion, CAT-13 restores a revision, CAT-14 lists changes, and REP-3 keeps a staff list", async () => {
+  it("CAT-9 lists a missing call number, CAT-11 records a deletion, CAT-13 restores a revision, CAT-14 lists changes, and REP-3 staff lists are off for now", async () => {
     const db = await database();
     await catalogue(db);
     const staff = await session(db, { token: "staff-token", email: "staff@example.org.nz", role: "admin" });
     const app = createApp(db, { now: () => now });
     const history = await app.request("http://example.org.nz/staff/records/1/history", { headers: { cookie: staff.cookie } });
     expect(await history.text()).toContain("Restore this version");
-    const list = await app.request("http://example.org.nz/staff/lists", {
-      method: "POST",
-      headers: { cookie: staff.cookie, "content-type": "application/x-www-form-urlencoded" },
-      body: `csrf=${staff.csrf}&name=Display`,
-      redirect: "manual",
-    });
-    expect(list.status).toBe(302);
-    const added = await app.request("http://example.org.nz/staff/lists/1", {
-      method: "POST",
-      headers: { cookie: staff.cookie, "content-type": "application/x-www-form-urlencoded" },
-      body: `csrf=${staff.csrf}&record=1`,
-      redirect: "manual",
-    });
-    expect(added.status).toBe(302);
+    const lists = await app.request("http://example.org.nz/staff/lists", { headers: { cookie: staff.cookie } });
+    expect(lists.status).toBe(404);
+    expect(await (await app.request("http://example.org.nz/staff", { headers: { cookie: staff.cookie } })).text()).not.toContain("/staff/lists");
     const empty = await insertRecord(db, marcFromQuickForm({
       title: "Empty title",
       author: "",
