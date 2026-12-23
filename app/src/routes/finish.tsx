@@ -74,6 +74,7 @@ const SETTING_KEYS = [
   "label_address",
   "opening_hours",
   "site_description",
+  "home_welcome",
   "timezone",
   "card_prefix",
   "due_soon_days",
@@ -606,58 +607,6 @@ export function registerFinish(
     }
   });
 
-  app.get("/staff/lists", async (c) => {
-    const lists = await db.all<{ id: number; name: string }>("select id, name from lists order by name");
-    return c.html(
-      <Layout title="Lists" {...staffShell(c)}>
-        <h1>Lists</h1>
-        <form class="stack" method="post" action="/staff/lists">
-          {csrfField(c.get("csrf"))}
-          <label class="field">Name <span class="required-note">Required</span>
-            <input class="medium" name="name" required />
-          </label>
-          <button class="btn primary" type="submit">Create</button>
-        </form>
-        {lists.length === 0 ? <p class="empty">No lists yet.</p> : (
-          <ul class="squares">{lists.map((list) => <li><a href={`/staff/lists/${list.id}`}>{list.name}</a></li>)}</ul>
-        )}
-      </Layout>,
-    );
-  });
-
-  app.post("/staff/lists", async (c) => {
-    await db.run("insert into lists (name, owner) values (?, ?)", [z.string().min(1).max(80).parse(c.get("form").name), c.get("email")]);
-    return c.redirect("/staff/lists");
-  });
-
-  app.get("/staff/lists/:id", async (c) => {
-    const id = Number(c.req.param("id"));
-    const list = await db.get<{ name: string }>("select name from lists where id = ?", [id]);
-    if (!list) return c.html(<ErrorPage title="Lists" message="List not found." staff action={{ href: "/staff/lists", label: "Lists" }} />, 404);
-    const records = await db.all<{ id: number; title: string }>(
-      `select r.id, r.title from list_entries e join records r on r.id = e.record_id where e.list_id = ? order by e.position, r.title_sort`,
-      [id],
-    );
-    return c.html(
-      <Layout title={list.name} {...staffShell(c)}>
-        <h1>{list.name}</h1>
-        <form method="post" action={`/staff/lists/${id}`}>
-          {csrfField(c.get("csrf"))}
-          <label>Record id <input name="record" required /></label>
-          <button type="submit">Add</button>
-        </form>
-        <ul>{records.map((record) => <li><a href={`/records/${record.id}`}>{record.title}</a></li>)}</ul>
-      </Layout>,
-    );
-  });
-
-  app.post("/staff/lists/:id", async (c) => {
-    const id = Number(c.req.param("id"));
-    const recordId = z.coerce.number().parse(c.get("form").record);
-    await db.run("insert into list_entries (list_id, record_id, position) values (?, ?, 0)", [id, recordId]);
-    return c.redirect(`/staff/lists/${id}`);
-  });
-
   app.get("/staff/reports", async (c) => {
     const branch = c.req.query("branch") ?? "";
     const branchSql = branch ? " and i.home_branch = ?" : "";
@@ -854,6 +803,7 @@ export function registerFinish(
       library_address: "Address",
       label_address: "Label address",
       opening_hours: "Opening hours",
+      home_welcome: "Home page welcome",
       site_description: "Search and link description",
       timezone: "Time zone",
       card_prefix: "Card number prefix",
@@ -887,6 +837,7 @@ export function registerFinish(
       library_address: "Shown on the home page",
       label_address: "Short address for labels, for example street and city: about two short lines fit. Labels use the address above when this is blank.",
       opening_hours: "Shown on the home page and account",
+      home_welcome: "Shown at the top of the home page (OPAC-11): who the library is for, what it costs and how to join. Leave a blank line between paragraphs. Leave it all blank to show nothing.",
       site_description: "One or two sentences shown under the home page in search results and link previews. Leave blank for a generated one.",
       timezone: "Used for due dates and notices",
       card_prefix: "Prefix for new card numbers",
@@ -900,7 +851,7 @@ export function registerFinish(
       cursor_party_url: "Optional. The https address of a cursor-party server's cursors.js. Visitors to public catalogue pages see each other's cursors, can chat by pressing /, and see how many are here; staff, account and kiosk pages never show it. The server's allowed websites must include this library's address. Leave blank for off.",
     };
     const groups: { legend: string; keys: (typeof SETTING_KEYS)[number][] }[] = [
-      { legend: "Library", keys: ["library_name", "library_short_name", "main_branch", "contact_email", "library_address", "label_address", "opening_hours", "site_description", "timezone"] },
+      { legend: "Library", keys: ["library_name", "library_short_name", "main_branch", "contact_email", "library_address", "label_address", "opening_hours", "home_welcome", "site_description", "timezone"] },
       { legend: "Cards and borrowers", keys: ["card_prefix", "auto_approve_domains", "retention_years"] },
       { legend: "Notices", keys: ["notices_enabled", "due_soon_days", "overdue_days"] },
       { legend: "Appearance", keys: ["theme_colour", "theme_heading_font", "theme_body_font", "cursor_party_url"] },
@@ -965,6 +916,8 @@ export function registerFinish(
                         <option value={zone} selected={(values[key] || "Pacific/Auckland") === zone}>{zone}</option>
                       ))}
                     </select>
+                  ) : key === "home_welcome" ? (
+                    <textarea class="medium" name={key} rows={5} maxlength={1000}>{values[key] ?? ""}</textarea>
                   ) : (
                     <input class="medium" name={key} value={values[key] ?? ""} />
                   )}

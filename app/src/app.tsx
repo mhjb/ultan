@@ -932,6 +932,7 @@ export function createApp(db: Database, options: AppOptions = {}) {
       itemTypeLabels: labels.itemTypes,
       sort: c.req.query("sort") ?? "relevance",
       openingLine: openingLine || undefined,
+      welcome: filtering ? undefined : ((await setting(db, "home_welcome")) ?? undefined),
       newTitles: newest,
       returnedTitles: returned,
       classCounts: LC_CLASSES.map((row) => ({

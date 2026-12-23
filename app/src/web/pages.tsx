@@ -174,6 +174,8 @@ export function HomePage(props: {
   searchReturnTo?: string;
   offset?: number;
   openingLine?: string;
+  /** OPAC-11: plain-text welcome from Settings; blank lines separate paragraphs. */
+  welcome?: string;
   newTitles?: SearchHit[];
   /** OPAC-10: titles back on the shelf most recently. */
   returnedTitles?: SearchHit[];
@@ -184,6 +186,7 @@ export function HomePage(props: {
   reserve?: { pickup: string; held: Set<number>; returnTo: string };
 }) {
   const searching = props.searching ?? Boolean(props.query);
+  const welcome = searching ? [] : (props.welcome ?? "").split(/\r?\n\s*\r?\n/).map((part) => part.trim()).filter(Boolean);
   const groups = searching ? groupFacets(props.facets) : [];
   const sort = props.sort ?? "relevance";
   const state: SearchState = props.state ?? { q: props.query, sort };
@@ -384,9 +387,17 @@ export function HomePage(props: {
     </div>
   );
   const liveBody = searching ? resultsBlock : (
-    <div class="results-layout home-layout" id="catalogue-live">
-      {browseBlock}
-      {emptyMain}
+    <div id="catalogue-live">
+      {welcome.length > 0 ? (
+        <section class="home-welcome" aria-label="Welcome">
+          {welcome.map((paragraph) => <p>{paragraph}</p>)}
+          {props.signedInName ? null : <p><a href="/register">Join the library</a></p>}
+        </section>
+      ) : null}
+      <div class="results-layout home-layout">
+        {browseBlock}
+        {emptyMain}
+      </div>
     </div>
   );
   if (props.liveFragment) return liveBody;
