@@ -11,7 +11,7 @@ import {
   sortIsbnsForDisplay,
 } from "../domain/record-opac.ts";
 import { displayTitle } from "../domain/text.ts";
-import type { HoldingView, SearchHit, Facet } from "../services/search.ts";
+import type { HoldingView, SearchHit, Facet, Widened } from "../services/search.ts";
 import type { Child } from "hono/jsx";
 import { B_SUBCLASSES, LC_CLASSES } from "./lc-classes.ts";
 import { displayCode } from "./labels.ts";
@@ -170,6 +170,10 @@ export function HomePage(props: {
   selected?: { name: string; value: string; clearHref: string }[];
   state?: SearchState;
   total?: number;
+  /** OPAC-12: set when nothing matched exactly and the search was widened. */
+  widened?: Widened;
+  /** OPAC-12: where to ask when nothing matched at all. */
+  contactEmail?: string;
   /** UX-142: catalogue return path appended to record links while a search is active. */
   searchReturnTo?: string;
   offset?: number;
@@ -344,10 +348,17 @@ export function HomePage(props: {
             <a class="chip clear" href={clearAllHref(state)}>Clear all</a>
           </p>
         ) : null}
+        {props.widened ? (
+          <p class="search-widened">
+            {props.widened.kind === "spelling"
+              ? <>Nothing matched “{props.query}”. Showing results for <a href={`/?q=${encodeURIComponent(props.widened.query ?? "")}`}>{props.widened.query}</a>.</>
+              : <>Nothing matched every word of “{props.query}”. Showing books that match some of them.</>}
+          </p>
+        ) : null}
         <div class="results-meta">
           <p>
             {total === 0 ? "0 results" : `${offset + 1}–${offset + props.hits.length} of ${total}`}
-            {props.query ? <> for <em>{props.query}</em></> : null}
+            {props.query && !props.widened ? <> for <em>{props.query}</em></> : null}
           </p>
         </div>
         <ul class="hits">
@@ -375,7 +386,12 @@ export function HomePage(props: {
             </li>
           ))}
         </ul>
-        {props.hits.length === 0 ? <p class="empty">No records matched.</p> : null}
+        {props.hits.length === 0 ? (
+          <p class="empty">
+            No records matched.
+            {props.contactEmail ? <> Looking for something? <a href={`mailto:${props.contactEmail}`}>Ask the library</a>.</> : null}
+          </p>
+        ) : null}
         {offset + props.hits.length < total ? (
           <p>
             <a class="btn secondary" href={searchHref({ ...state, offset: offset + 50 })}>

@@ -10,7 +10,7 @@ import { labelRow, labelRows, labelsFor, ownershipTemplate, resolveTemplate, row
 import { nextItemBarcode } from "../../src/domain/items.ts";
 import { extractRecord, linkExactHeadings, marcFromLines, marcFromQuickForm, normaliseHeading, overlayMarc } from "../../src/domain/marc.ts";
 import { noticeForLoan, renderNotice } from "../../src/domain/notices.ts";
-import { parseQuery } from "../../src/domain/search-query.ts";
+import { correctSpelling, parseQuery, wordForms } from "../../src/domain/search-query.ts";
 import { normaliseForSearch } from "../../src/domain/text.ts";
 import { libraryName, withLibraryIdentity } from "../../src/lib/brand.ts";
 
@@ -47,6 +47,24 @@ describe("search and classification", () => {
       kind: "match",
       match: 'title : "sermon on the mount" theolog*',
     });
+  });
+
+  it("OPAC-12 searches singular and plural forms together, but not inside phrases or call numbers", () => {
+    expect(parseQuery("theologies hope")).toEqual({ kind: "match", match: "(theologies OR theology) AND hope*" });
+    expect(parseQuery("au:barth churches")).toEqual({ kind: "match", match: "author : (barth OR barths) AND (churches* OR church* OR churche*)" });
+    expect(parseQuery('"church fathers"')).toEqual({ kind: "match", match: '"church fathers"' });
+    expect(parseQuery("cn:bx1234")).toEqual({ kind: "match", match: "call_number : bx1234*" });
+    expect(wordForms("jesus")).toEqual(["jesus"]);
+    expect(parseQuery("the cost of grace", { any: true })).toEqual({ kind: "match", match: "(cost OR costs) OR grace*" });
+  });
+
+  it("OPAC-12 corrects words the catalogue lacks to the closest it has", () => {
+    const words = new Map([["bonhoeffer", 9], ["discipleship", 5], ["grace", 7], ["grade", 1], ["theology", 40]]);
+    expect(correctSpelling("bonhoeffer discipelship", words)).toBe("bonhoeffer discipleship");
+    expect(correctSpelling("au:Bonhoffer", words)).toBe("au:bonhoeffer");
+    expect(correctSpelling("grare", words)).toBe("grace");
+    expect(correctSpelling("theolog", words)).toBeNull();
+    expect(correctSpelling("zzzzzz", words)).toBeNull();
   });
 
   it("OPAC-1 a bare ISBN jumps to the record", () => {

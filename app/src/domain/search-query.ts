@@ -17,13 +17,33 @@ const COLUMN: Record<string, string> = {
   cn: "call_number",
 };
 
-/** Build an FTS5 MATCH string. The last bare word is a prefix. */
-export function parseQuery(raw: string): ParsedQuery {
+/** Too common to be worth matching on their own when a search falls back to any of its words (OPAC-12). */
+const COMMON = new Set(["a", "an", "and", "as", "at", "by", "for", "from", "in", "into", "is", "of", "on", "or", "the", "to", "with"]);
+
+/** OPAC-12: the word with its singular or plural forms, so "theologies" finds "theology" and the reverse. */
+export function wordForms(word: string): string[] {
+  if (!/^[a-z]{4,}$/.test(word)) return [word];
+  if (/[^aeiou]ies$/.test(word)) return [word, `${word.slice(0, -3)}y`];
+  if (/[^aeiou]y$/.test(word)) return [word, `${word.slice(0, -1)}ies`];
+  if (/(?:s|x|z|ch|sh)es$/.test(word)) return [word, word.slice(0, -2), word.slice(0, -1)];
+  if (/(?:us|is)$/.test(word)) return [word];
+  if (/[^s]s$/.test(word)) return [word, word.slice(0, -1)];
+  if (/(?:ss|x|z|ch|sh)$/.test(word)) return [word, `${word}es`];
+  return [word, `${word}s`];
+}
+
+/**
+ * Build an FTS5 MATCH string. The last bare word is a prefix. With `any`, a record needs only one of the words;
+ * ranking still puts records with more of them first.
+ */
+export function parseQuery(raw: string, options: { any?: boolean } = {}): ParsedQuery {
   const trimmed = raw.trim();
   if (!trimmed) return { kind: "browse" };
   if (isIsbn(trimmed)) return { kind: "isbn", value: digitsOnlyIsbn(trimmed) };
   if (BARCODE.test(trimmed)) return { kind: "barcode", value: trimmed.toUpperCase() };
-  const tokens = tokenise(trimmed);
+  const all = tokenise(trimmed);
+  const telling = options.any ? all.filter((token) => token.kind === "phrase" || !COMMON.has(token.value)) : all;
+  const tokens = telling.length > 0 ? telling : all;
   if (tokens.length === 0) return { kind: "browse" };
   let lastWord = -1;
   tokens.forEach((token, index) => {
@@ -31,11 +51,59 @@ export function parseQuery(raw: string): ParsedQuery {
   });
   const parts = tokens.map((token, index) => {
     const column = token.field ? COLUMN[token.field] : undefined;
-    const prefix = index === lastWord && token.kind === "word" ? "*" : "";
-    const text = token.kind === "phrase" ? `"${token.value}"` : `${token.value}${prefix}`;
+    const prefix = index === lastWord ? "*" : "";
+    const exact = token.field === "isbn" || token.field === "cn";
+    // A prefix already covers the longer forms of the word.
+    const forms = token.kind === "phrase" || exact ? [token.value] : wordForms(token.value).filter((form, at) => at === 0 || !prefix || !form.startsWith(token.value));
+    const terms = forms.map((form) => (token.kind === "phrase" ? `"${form}"` : `${form}${prefix}`));
+    const text = terms.length > 1 ? `(${terms.join(" OR ")})` : terms[0]!;
     return column ? `${column} : ${text}` : text;
   });
-  return { kind: "match", match: parts.join(" ") };
+  // FTS5 reads a space as AND only between plain terms, not beside brackets.
+  const joiner = options.any ? " OR " : parts.some((part) => part.includes("(")) ? " AND " : " ";
+  return { kind: "match", match: parts.join(joiner) };
+}
+
+/** Edits to turn one word into another, counting swapped neighbours as one. Stops caring past `limit`. */
+function editDistance(left: string, right: string, limit: number): number {
+  if (Math.abs(left.length - right.length) > limit) return limit + 1;
+  let before: number[] = [];
+  let previous = Array.from({ length: right.length + 1 }, (_, index) => index);
+  for (let i = 1; i <= left.length; i += 1) {
+    const row = [i];
+    for (let j = 1; j <= right.length; j += 1) {
+      const cost = left[i - 1] === right[j - 1] ? 0 : 1;
+      let best = Math.min(previous[j]! + 1, row[j - 1]! + 1, previous[j - 1]! + cost);
+      if (i > 1 && j > 1 && left[i - 1] === right[j - 2] && left[i - 2] === right[j - 1]) best = Math.min(best, before[j - 2]! + 1);
+      row.push(best);
+    }
+    if (Math.min(...row) > limit) return limit + 1;
+    before = previous;
+    previous = row;
+  }
+  return previous[right.length]!;
+}
+
+/**
+ * OPAC-12: the query with words the catalogue doesn't have replaced by the closest one it does, or null when there
+ * is nothing to change. Between equally close words, the more common wins.
+ */
+export function correctSpelling(raw: string, vocabulary: Map<string, number>): string | null {
+  const words = [...vocabulary.keys()];
+  const corrected = raw.replace(/(?:\b(?:ti|au|su):)?([\p{L}\p{M}]+)/giu, (whole, found: string) => {
+    const word = normaliseForSearch(found);
+    if (word.length < 4 || vocabulary.has(word) || words.some((known) => known.startsWith(word))) return whole;
+    const limit = word.length < 7 ? 1 : 2;
+    let best: { word: string; distance: number; count: number } | null = null;
+    for (const [known, count] of vocabulary) {
+      if (known.length < 4) continue;
+      const distance = editDistance(word, known, limit);
+      if (distance > limit) continue;
+      if (!best || distance < best.distance || (distance === best.distance && count > best.count)) best = { word: known, distance, count };
+    }
+    return best ? whole.slice(0, whole.length - found.length) + best.word : whole;
+  });
+  return corrected === raw ? null : corrected;
 }
 
 type Token = { kind: "word" | "phrase"; value: string; field?: string };
