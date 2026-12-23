@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { kohaSearchPath, kohaTarget } from "../../src/domain/koha-urls.ts";
+import { isRetiredKohaSearch, kohaSearchPath, kohaTarget } from "../../src/domain/koha-urls.ts";
 
 const qs = (s: string) => new URLSearchParams(s);
 
@@ -31,5 +31,16 @@ describe("KOHA-4 old Koha URLs", () => {
     expect(kohaTarget("", qs(""))).toEqual({ kind: "path", to: "/" });
     expect(kohaTarget("circ/circulation.pl", qs("borrowernumber=5"))).toEqual({ kind: "path", to: "/staff/checkout" });
     expect(kohaTarget("mainpage.pl", qs(""))).toEqual({ kind: "path", to: "/staff" });
+  });
+
+  it("KOHA-5 retires filter, paging and ccl links but keeps plain searches and record links", () => {
+    const opac = "/cgi-bin/koha/opac-search.pl";
+    expect(isRetiredKohaSearch(opac, qs("q=ccl%3Dsu%3ABible&limit=au:Smith"))).toBe(true);
+    expect(isRetiredKohaSearch(opac, qs("q=theology&offset=20"))).toBe(true);
+    expect(isRetiredKohaSearch("/cgi-bin/koha/catalogue/search.pl", qs("q=ccl=an:4"))).toBe(true);
+    expect(isRetiredKohaSearch("/", qs("q=ccl%3Dsu+Bible"))).toBe(true);
+    expect(isRetiredKohaSearch(opac, qs("idx=ti&q=grace"))).toBe(false);
+    expect(isRetiredKohaSearch("/cgi-bin/koha/opac-detail.pl", qs("biblionumber=4"))).toBe(false);
+    expect(isRetiredKohaSearch("/", qs("q=theology&offset=50"))).toBe(false);
   });
 });

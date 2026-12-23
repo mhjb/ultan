@@ -116,3 +116,18 @@ export function kohaTarget(script: string, params: URLSearchParams): KohaTarget 
   }
   return { kind: "path", to: staff ? "/staff" : "/" };
 }
+
+/** Parameters Koha adds to the filter, sort and paging links on its own results pages. */
+const KOHA_RESULT_PARAMS = ["limit", "nolimit", "limit-yr", "offset", "sort_by", "expand", "format", "count"];
+
+/**
+ * KOHA-5: links that only ever came from inside a Koha results page (filters, paging, "ccl=" queries). They have
+ * no useful equivalent and crawlers walk them endlessly, so they are answered as gone without touching the
+ * database. Plain searches such as ?idx=ti&q=grace still redirect.
+ */
+export function isRetiredKohaSearch(path: string, params: URLSearchParams): boolean {
+  const ccl = params.getAll("q").some((q) => /^\s*ccl\s*[=:]/i.test(q));
+  if (path === "/") return ccl;
+  if (!/^\/cgi-bin\/koha\/+(opac-search|catalogue\/search)\.pl$/i.test(path)) return false;
+  return ccl || KOHA_RESULT_PARAMS.some((name) => params.has(name));
+}

@@ -673,6 +673,33 @@ describe("UI review behaviours", () => {
     expect(results).toContain("<title>Catalogue — Example</title>");
   });
 
+  it("KOHA-5 answers old Koha filter links as gone without a query, and OPAC-10 keeps the home page to a few queries", async () => {
+    const db = await database();
+    await catalogue(db);
+    await db.run("update items set labelled_at = ?", [now.toISOString()]);
+    const queries: string[] = [];
+    const counted: typeof db = {
+      ...db,
+      get: (sql, params) => (queries.push(sql), db.get(sql, params)),
+      all: (sql, params) => (queries.push(sql), db.all(sql, params)),
+      run: (sql, params) => (queries.push(sql), db.run(sql, params)),
+    };
+    const app = createApp(counted, { now: () => now });
+    for (const path of ["/cgi-bin/koha/opac-search.pl?q=ccl%3Dsu%3ABible&limit=au:Smith", "/?q=ccl%3Dsu+Bible"]) {
+      const gone = await app.request(`http://example.org.nz${path}`, { redirect: "manual" });
+      expect(gone.status).toBe(410);
+      expect(await gone.text()).toContain('href="/"');
+    }
+    expect(queries).toEqual([]);
+    await app.request("http://example.org.nz/"); // fills the six-hourly counts
+    queries.length = 0;
+    const home = await (await app.request("http://example.org.nz/")).text();
+    expect(home).toContain("Recently added");
+    expect(home).toContain("Example title");
+    expect(queries.length).toBeLessThan(30);
+    expect(queries.filter((sql) => /count\(|json_each/.test(sql))).toEqual([]);
+  });
+
   it("SEO-3 keeps crawlers out of staging and off the search link graph", async () => {
     const db = await database();
     await catalogue(db);
@@ -700,7 +727,7 @@ describe("UI review behaviours", () => {
     await app.request("http://example.org.nz/");
     const first = await db.get<{ value: string }>("select value from settings where key = 'cache:browse_counts'");
     expect(first?.value).toContain('"at":"2026-11-11');
-    await db.run("update settings set value = ? where key = 'cache:browse_counts'", [JSON.stringify({ at: now.toISOString(), classes: { Z: 99 }, b: {} })]);
+    await db.run("update settings set value = ? where key = 'cache:browse_counts'", [JSON.stringify({ at: now.toISOString(), titles: 1, classes: { Z: 99 }, b: {} })]);
     const home = await (await app.request("http://example.org.nz/")).text();
     expect(home).toContain("99");
   });

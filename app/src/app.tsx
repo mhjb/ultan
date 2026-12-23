@@ -6,7 +6,7 @@ import { exchangeGoogleCode, type GoogleProfile } from "./auth/google.ts";
 import { buildGoogleAuthorizeUrl, newToken, pkceChallenge, safeEqual, sha256 } from "./auth/tokens.ts";
 import { lcShapeWarning, lcSortKey, spineLines } from "./domain/call-number.ts";
 import { nextItemBarcode } from "./domain/items.ts";
-import { kohaTarget } from "./domain/koha-urls.ts";
+import { isRetiredKohaSearch, kohaTarget } from "./domain/koha-urls.ts";
 import { holdStatusText, holdsToCsv, organizeStaffHolds, queuePosition } from "./domain/holds.ts";
 import { LABEL_LAYOUT_SETTING, labelsFor, parseLabelLayout, resolveTemplate, toZpl, type LabelData, type LabelKind } from "./domain/labels.ts";
 import { labelSheet } from "./web/label-sheet.ts";
@@ -57,7 +57,7 @@ import {
   staffCancelHold,
   staffHoldsReport,
 } from "./services/circulation.ts";
-import { recentlyReturned, recordPage, searchRecords } from "./services/search.ts";
+import { recentlyAdded, recentlyReturned, recordPage, searchRecords } from "./services/search.ts";
 import { flashRedirect, takeFlash } from "./web/flash.ts";
 import { isHtmx, renderDesk, renderDeskError } from "./web/htmx.ts";
 import { csrfField, Layout } from "./web/layout.tsx";
@@ -509,6 +509,17 @@ export function createApp(db: Database, options: AppOptions = {}) {
       return c.redirect(url.toString(), method === "GET" || method === "HEAD" ? 301 : 308);
     });
   }
+  // KOHA-5: registered before anything that reads the database, so crawlers on old filter links cost nothing.
+  app.use("*", async (c, next) => {
+    const url = new URL(c.req.url);
+    if (!isRetiredKohaSearch(url.pathname, url.searchParams)) return next();
+    c.header("Cache-Control", "public, max-age=86400");
+    c.header("X-Robots-Tag", "noindex");
+    return c.html(
+      '<!doctype html><html lang="en"><meta charset="utf-8"><title>Search link retired</title><p>That search link came from the old catalogue and no longer works. <a href="/">Search the catalogue</a></p></html>',
+      410,
+    );
+  });
   const now = () => options.now?.() ?? new Date();
   const copySearchLimiter = createRateLimiter({ limit: 30, windowMs: 60_000 });
 
@@ -834,7 +845,20 @@ export function createApp(db: Database, options: AppOptions = {}) {
     const bot = isLikelyBot(c.req.header("user-agent"), options.missingUserAgentIsBot);
     // Facet counts scan every matching item; past a few filters they only feed crawlers walking the link graph.
     const activeFilters = [state.branch, state.type, state.collection, state.decade, state.lcc, state.available, au, su].filter(Boolean).length;
-    const result = await searchRecords(db, query, {
+    const filtering = Boolean(
+      query ||
+        state.branch ||
+        state.type ||
+        state.collection ||
+        state.decade ||
+        state.lcc ||
+        state.available ||
+        au ||
+        su ||
+        (state.sort && state.sort !== "relevance"),
+    );
+    // The unfiltered home page shows no results list or filters, so it skips the search and its counts.
+    const result = !filtering ? NO_RESULTS : await searchRecords(db, query, {
       facets: !bot && activeFilters <= MAX_FACETED_FILTERS,
       branch: state.branch,
       itemType: state.type,
@@ -848,7 +872,7 @@ export function createApp(db: Database, options: AppOptions = {}) {
       offset,
       limit: 50,
     });
-    if ((result.parsed.kind === "isbn" || result.parsed.kind === "barcode") && result.hits.length === 1 && offset === 0) {
+    if ((result.parsed?.kind === "isbn" || result.parsed?.kind === "barcode") && result.hits.length === 1 && offset === 0) {
       return c.redirect(`/records/${result.hits[0]!.id}`);
     }
     if (query && offset === 0 && !bot) {
@@ -868,18 +892,6 @@ export function createApp(db: Database, options: AppOptions = {}) {
     const patron = c.get("patronId")
       ? await db.get<{ preferred_name: string; first_name: string }>("select preferred_name, first_name from patrons where id = ?", [c.get("patronId")])
       : null;
-    const filtering = Boolean(
-      query ||
-        state.branch ||
-        state.type ||
-        state.collection ||
-        state.decade ||
-        state.lcc ||
-        state.available ||
-        au ||
-        su ||
-        (state.sort && state.sort !== "relevance"),
-    );
     const clearBase = { q: query, sort: state.sort };
     const selected = [
       state.branch ? { name: "Branch", value: labels.branches.get(state.branch) ?? state.branch, clearHref: searchStateHref({ ...state, branch: undefined, offset: 0 }) } : null,
@@ -894,12 +906,9 @@ export function createApp(db: Database, options: AppOptions = {}) {
     const hours = (await setting(db, "opening_hours")) ?? "";
     const address = (await setting(db, "library_address")) ?? "";
     const openingLine = [hours, address].filter(Boolean).join(" · ");
-    const newest = filtering
-      ? []
-      : (await searchRecords(db, "", { sort: "newest", limit: 8, offset: 0 })).hits;
+    const newest = filtering ? [] : await recentlyAdded(db, 8);
     const returned = filtering ? [] : await recentlyReturned(db, 8);
     const origin = new URL(c.req.url).origin;
-    const titleCount = filtering ? 0 : ((await db.get<{ n: number }>("select count(*) as n from records"))?.n ?? 0);
     const here = new URL(c.req.url);
     const reserve = c.get("patronId") != null
       ? { ...(await reserveContext(c, c.get("patronId")!, result.hits.map((hit) => hit.id))), returnTo: here.pathname + here.search }
@@ -939,7 +948,7 @@ export function createApp(db: Database, options: AppOptions = {}) {
       head: (
         <SocialHead
           title={filtering ? "Catalogue" : homeTitle()}
-          description={filtering ? catalogueDescription() : homeDescription({ titles: titleCount, custom: await setting(db, "site_description") })}
+          description={filtering ? catalogueDescription() : homeDescription({ titles: browse.titles, custom: await setting(db, "site_description") })}
           url={absoluteUrl(origin, c.req.path + (c.req.url.includes("?") ? `?${c.req.url.split("?")[1]}` : ""))}
           type="website"
           image={await siteSocialImage(origin)}
@@ -4371,17 +4380,20 @@ export function isPublicHost(hostname: string): boolean {
   return !hostname.endsWith(".workers.dev") && hostname !== "localhost" && hostname !== "127.0.0.1";
 }
 
-type BrowseCounts = { at: string; classes: Record<string, number>; b: Record<string, number> };
+type BrowseCounts = { at: string; titles: number; classes: Record<string, number>; b: Record<string, number> };
 const BROWSE_CACHE_KEY = "cache:browse_counts";
 const BROWSE_CACHE_MS = 6 * 60 * 60 * 1000;
 
-/** LC browse counts scan every item, so they are kept in settings and refreshed at most every six hours. */
+const NO_RESULTS: Omit<Awaited<ReturnType<typeof searchRecords>>, "parsed"> & { parsed?: undefined } = { hits: [], facets: [], total: 0 };
+
+/** LC browse and title counts scan the whole catalogue, so they are kept in settings and refreshed at most every six hours. */
 async function browseCounts(db: Database, at: Date): Promise<BrowseCounts> {
   const cached = await setting(db, BROWSE_CACHE_KEY);
   if (cached) {
     try {
       const parsed = JSON.parse(cached) as BrowseCounts;
-      if (at.getTime() - new Date(parsed.at).getTime() < BROWSE_CACHE_MS) return parsed;
+      const current = at.getTime() - new Date(parsed.at).getTime() < BROWSE_CACHE_MS;
+      if (current && typeof parsed.titles === "number") return parsed;
     } catch {
       // fall through and rebuild
     }
@@ -4394,8 +4406,10 @@ async function browseCounts(db: Database, at: Date): Promise<BrowseCounts> {
     `select upper(substr(call_number, 1, 2)) as code, count(distinct record_id) as n
      from items where upper(call_number) like 'B%' group by upper(substr(call_number, 1, 2))`,
   );
+  const titles = await db.get<{ n: number }>("select count(*) as n from records");
   const fresh: BrowseCounts = {
     at: at.toISOString(),
+    titles: titles?.n ?? 0,
     classes: Object.fromEntries(classRows.map((row) => [row.letter, row.n])),
     b: Object.fromEntries(bRows.map((row) => [row.code, row.n])),
   };
