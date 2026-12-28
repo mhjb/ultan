@@ -39,6 +39,7 @@ describe("KOHA-4 old Koha URLs", () => {
     expect(isRetiredKohaSearch(opac, qs("q=theology&offset=20"))).toBe(true);
     expect(isRetiredKohaSearch("/cgi-bin/koha/catalogue/search.pl", qs("q=ccl=an:4"))).toBe(true);
     expect(isRetiredKohaSearch("/", qs("q=ccl%3Dsu+Bible"))).toBe(true);
+    expect(isRetiredKohaSearch("/cgi-bin/koha/opac-export.pl", qs("bib=4&format=ris&op=export"))).toBe(true);
     expect(isRetiredKohaSearch(opac, qs("idx=ti&q=grace"))).toBe(false);
     expect(isRetiredKohaSearch("/cgi-bin/koha/opac-detail.pl", qs("biblionumber=4"))).toBe(false);
     expect(isRetiredKohaSearch("/", qs("q=theology&offset=50"))).toBe(false);

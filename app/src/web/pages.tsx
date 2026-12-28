@@ -185,6 +185,8 @@ export function HomePage(props: {
   returnedTitles?: SearchHit[];
   head?: Child;
   liveFragment?: boolean;
+  /** OPAC-13: filters were left out because the search was opened from outside the site; offer them. */
+  offerFilters?: boolean;
   flash?: string;
   /** ACCT-5: set when a borrower is signed in, so each result can offer Reserve. */
   reserve?: { pickup: string; held: Set<number>; returnTo: string };
@@ -325,6 +327,12 @@ export function HomePage(props: {
             <button type="button" class="btn secondary refine-toggle" data-refine-toggle="1" aria-controls="facets" aria-expanded="false">
               Refine{appliedCount > 0 ? ` (${appliedCount})` : ""}
             </button>
+          ) : props.offerFilters && total > 1 ? (
+            <form method="get" action="/" class="inline-form">
+              {hiddenSearchFields(state)}
+              <input type="hidden" name="show" value="1" />
+              <button type="submit" class="btn secondary">Show filters</button>
+            </form>
           ) : <span />}
           <form method="get" action="/" class="inline-form">
             {hiddenSearchFields(state, ["sort"])}
@@ -1976,6 +1984,22 @@ function hiddenSearchFields(state: SearchState, skip: string[] = []) {
   return entries
     .filter(([key, value]) => value && !skip.includes(key))
     .map(([key, value]) => <input type="hidden" name={key} value={value!} />);
+}
+
+/** OPAC-13: stands in for a narrowed search opened from outside the site. A form, because crawlers follow links. */
+export function ShowSearchPage(props: { state: SearchState }) {
+  return (
+    <Layout title="Catalogue" noindex>
+      <h1>Show this search?</h1>
+      <p>This link opens a search with several filters. Press the button to see the books.</p>
+      <form method="get" action="/">
+        {hiddenSearchFields(props.state)}
+        {props.state.offset ? <input type="hidden" name="offset" value={String(props.state.offset)} /> : null}
+        <input type="hidden" name="show" value="1" />
+        <button type="submit" class="btn primary">Show the books</button>
+      </form>
+    </Layout>
+  );
 }
 
 function facetHref(facet: Facet, state: SearchState): string {
