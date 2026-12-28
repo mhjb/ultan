@@ -724,7 +724,7 @@ describe("UI review behaviours", () => {
     expect(await (await app.request("http://example.org.nz/?q=example")).text()).not.toContain("home-welcome");
   });
 
-  it("KOHA-5 answers old Koha filter links as gone without a query, and OPAC-10 keeps the home page to a few queries", async () => {
+  it("KOHA-8 answers old Koha filter links as gone without a query, and OPAC-10 keeps the home page to a few queries", async () => {
     const db = await database();
     await catalogue(db);
     await db.run("update items set labelled_at = ?", [now.toISOString()]);

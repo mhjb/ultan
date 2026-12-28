@@ -33,7 +33,7 @@ describe("KOHA-4 old Koha URLs", () => {
     expect(kohaTarget("mainpage.pl", qs(""))).toEqual({ kind: "path", to: "/staff" });
   });
 
-  it("KOHA-5 retires filter, paging and ccl links but keeps plain searches and record links", () => {
+  it("KOHA-8 retires filter, paging and ccl links but keeps plain searches and record links", () => {
     const opac = "/cgi-bin/koha/opac-search.pl";
     expect(isRetiredKohaSearch(opac, qs("q=ccl%3Dsu%3ABible&limit=au:Smith"))).toBe(true);
     expect(isRetiredKohaSearch(opac, qs("q=theology&offset=20"))).toBe(true);
