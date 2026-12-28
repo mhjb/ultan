@@ -1459,9 +1459,10 @@ export function createApp(db: Database, options: AppOptions = {}) {
     const summary = weeklySummary(revisions.map((row) => ({ action: row.action, entityType: row.entity_type, at: row.at, actor: row.actor })), since);
     const mine = summary.find((row) => row.actor === c.get("email")) ?? summary[0];
     const lastBackup = await setting(db, LAST_BACKUP_KEY);
-    const backupLate = Boolean(lastBackup) && now().getTime() - new Date(lastBackup!).getTime() > 2 * 86_400_000;
+    // REP-9: "none yet" is a warning too, so a job that never works doesn't go unnoticed.
+    const backupLate = now().getTime() - new Date(lastBackup ?? 0).getTime() > 2 * 86_400_000;
     const attention = [
-      backupLate ? { href: "#backup", label: "No backup for more than two days" } : null,
+      options.bucket && backupLate ? { href: "#backup", label: lastBackup ? "No backup for more than two days" : "No backup saved yet" } : null,
       (pending?.n ?? 0) > 0 ? { href: "/staff/patrons?status=pending", label: `${pending?.n} registration waiting` } : null,
       (overdue?.n ?? 0) > 0 ? { href: "/staff/reports/overdues", label: `${overdue?.n} overdue` } : null,
       (holdsWaiting?.n ?? 0) > 0 ? { href: "/staff/reports/holds", label: `${holdsWaiting?.n} hold waiting` } : null,
