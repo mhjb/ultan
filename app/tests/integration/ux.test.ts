@@ -85,6 +85,27 @@ describe("UI review behaviours", () => {
     expect(home).not.toContain(">Admin<");
   });
 
+  it("REP-9 staff home warns until a backup is saved, and again when the last one is old", async () => {
+    const db = await database();
+    await catalogue(db);
+    const staff = await session(db, { token: "staff-backup", email: "staff@example.org.nz", role: "admin" });
+    const bucket = memoryBucket();
+    let at = now;
+    const app = createApp(db, { now: () => at, bucket });
+    const home = async () => (await app.request("http://example.org.nz/staff", { headers: { cookie: staff.cookie } })).text();
+    expect(await home()).toContain("No backup saved yet");
+    const saved = await app.request("http://example.org.nz/staff/backup", {
+      method: "POST", redirect: "manual", headers: { cookie: staff.cookie, "content-type": "application/x-www-form-urlencoded" }, body: `csrf=${staff.csrf}`,
+    });
+    expect(saved.status).toBe(302);
+    expect(bucket.keys().some((key) => key.endsWith("/manifest.json"))).toBe(true);
+    const fresh = await home();
+    expect(fresh).not.toContain("No backup");
+    expect(fresh).not.toContain("none yet");
+    at = new Date(now.getTime() + 3 * 86_400_000);
+    expect(await home()).toContain("No backup for more than two days");
+  });
+
   it("UX-18 /app uses the borrower session", async () => {
     const db = await database();
     await catalogue(db);

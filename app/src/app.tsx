@@ -83,7 +83,7 @@ import {
   type SocialImage,
 } from "./web/seo.tsx";
 import { staffShell } from "./web/staff-context.ts";
-import { dumpDatabase } from "./jobs/backup.ts";
+import { LAST_BACKUP_KEY, saveBackup } from "./jobs/backup.ts";
 import { previewNotices } from "./jobs/notices.ts";
 import { calendarDate, formatDate } from "./domain/clock.ts";
 import { COVER_ACCEPT, COVER_IMAGE_TYPES } from "./domain/images.ts";
@@ -1479,7 +1479,11 @@ export function createApp(db: Database, options: AppOptions = {}) {
     );
     const summary = weeklySummary(revisions.map((row) => ({ action: row.action, entityType: row.entity_type, at: row.at, actor: row.actor })), since);
     const mine = summary.find((row) => row.actor === c.get("email")) ?? summary[0];
+    const lastBackup = await setting(db, LAST_BACKUP_KEY);
+    // REP-9: "none yet" is a warning too, so a job that never works doesn't go unnoticed.
+    const backupLate = now().getTime() - new Date(lastBackup ?? 0).getTime() > 2 * 86_400_000;
     const attention = [
+      options.bucket && backupLate ? { href: "#backup", label: lastBackup ? "No backup for more than two days" : "No backup saved yet" } : null,
       (pending?.n ?? 0) > 0 ? { href: "/staff/patrons?status=pending", label: `${pending?.n} registration waiting` } : null,
       (overdue?.n ?? 0) > 0 ? { href: "/staff/reports/overdues", label: `${overdue?.n} overdue` } : null,
       (holdsWaiting?.n ?? 0) > 0 ? { href: "/staff/reports/holds", label: `${holdsWaiting?.n} hold waiting` } : null,
@@ -1504,6 +1508,7 @@ export function createApp(db: Database, options: AppOptions = {}) {
           failedNotices: failed?.n ?? 0,
         }}
         attention={attention}
+        lastBackup={lastBackup ? formatDate(lastBackup, (await setting(db, "timezone")) ?? "UTC", now()) : undefined}
         summary={mine ? `${mine.actor}: ${mine.added} added, ${mine.edited} edited, ${mine.deleted} deleted this week` : ""}
       />,
     );
@@ -1932,16 +1937,14 @@ export function createApp(db: Database, options: AppOptions = {}) {
 
   app.post("/staff/backup", async (c) => {
     if (!options.bucket) return c.html(<ErrorPage title="Backup" message="Backup storage is not configured." staff action={{ href: "/staff", label: "Staff home" }} />, 404);
-    let payload: string;
+    const folder = `backups/${now().toISOString().replaceAll(":", "-")}`;
     try {
-      payload = await dumpDatabase(db);
+      await saveBackup(db, options.bucket, folder, now());
     } catch (error) {
       const message = error instanceof Error ? error.message : "The backup failed.";
       return c.html(<MessagePage title="Backup" message={message} staff />, 500);
     }
-    const key = `backups/${now().toISOString().replaceAll(":", "-")}.json`;
-    await options.bucket.put(key, payload);
-    return flashRedirect(c, "/staff", `Saved ${key}.`);
+    return flashRedirect(c, "/staff", `Saved ${folder}.`);
   });
 
   app.get("/staff/checkout", async (c) => {
