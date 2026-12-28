@@ -1,4 +1,5 @@
 import { itemStatus, type ItemFlags } from "../domain/circulation.ts";
+import { yearFrom008, type MarcRecord } from "../domain/marc.ts";
 import { correctSpelling, parseQuery } from "../domain/search-query.ts";
 import { normaliseForSearch } from "../domain/text.ts";
 import type { Database } from "../db/database.ts";
@@ -281,11 +282,15 @@ async function facetsFor(db: Database, from: string, where: string[], params: (s
     params,
   );
   const subjectClause = where.length ? `where ${where.join(" and ")}` : "";
+  // OPAC-2: headings that differ only by capitals ("Christian Life", "Christian life") are one filter, named by the
+  // commoner form: SQLite takes `value` from the row with the max. The subject filter already ignores capitals.
   const subjects = await db.all<{ value: string; count: number }>(
-    `select j.value as value, count(distinct r.id) as count
-     from ${from}, json_each(r.subjects) j
-     ${subjectClause}
-     group by j.value order by count desc limit 8`,
+    `select value, max(n) as commonest, sum(n) as count from (
+       select j.value as value, count(distinct r.id) as n
+       from ${from}, json_each(r.subjects) j
+       ${subjectClause}
+       group by j.value
+     ) group by lower(value) order by count desc limit 8`,
     params,
   );
   const types = await db.all<{ value: string; count: number }>(
@@ -347,6 +352,8 @@ export async function recordPage(db: Database, id: number) {
     lc_class: string;
   }>("select * from records where id = ?", [id]);
   if (!record) return null;
+  // OPAC-6: records indexed before the 008 year was read still show it.
+  record.pub_year ||= yearFrom008(JSON.parse(record.marc) as MarcRecord);
   const items = await db.all<{
     id: number;
     barcode: string;

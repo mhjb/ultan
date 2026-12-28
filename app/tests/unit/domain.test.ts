@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { canPlaceHold, holdsToCsv, organizeStaffHolds, type StaffHoldItem } from "../../src/domain/holds.ts";
 import { lcShapeWarning, lcSortKey, spineLines } from "../../src/domain/call-number.ts";
-import { apa7, citationDownloadFilename } from "../../src/domain/citations.ts";
+import { apa7, bibtex, chicago, citationDownloadFilename, ris } from "../../src/domain/citations.ts";
 import { calendarDate, dueInstant, shouldRunDailyJob } from "../../src/domain/clock.ts";
 import { decideCheckout, decideRenewal, itemStatus, type CheckoutInput } from "../../src/domain/circulation.ts";
 import { loanIdsToAnonymise, registrationIsApproved } from "../../src/domain/patrons.ts";
@@ -272,6 +272,23 @@ describe("notices, labels, brand", () => {
 
   it("OPAC-6 builds an APA citation", () => {
     expect(apa7({ authors: ["Example, A."], year: "2017", title: "Example title", edition: "", publisher: "Example Press" })).toContain("Example Press");
+  });
+
+  it("OPAC-6 takes catalogue punctuation, doubled full stops and missing details out of citations", () => {
+    const messy = { authors: ["Example, Ada B."], year: "2007", title: "Example title  : a study ", edition: "2nd ed.", publisher: "London ; New York : Example & Co. ;" };
+    expect(apa7(messy)).toBe("Example, Ada B. (2007). Example title: a study (2nd ed). Example & Co.");
+    expect(chicago(messy)).toBe("Example, Ada B. Example title: a study. 2nd ed. Example & Co., 2007.");
+    expect(ris(messy)).toContain("PB  - Example & Co.\n");
+    const bare = { authors: [], year: "", title: "Is this an example?", edition: "", publisher: "" };
+    expect(apa7(bare)).toBe("Is this an example? (n.d.).");
+    expect(chicago(bare)).toBe("Is this an example? n.d.");
+    expect(bibtex(bare)).toBe("@book{Isthisanexample, title={Is this an example?}}");
+  });
+
+  it("OPAC-6 reads the year from the 008 when the imprint has none", () => {
+    const f008 = (value: string) => ({ leader: "", fields: [{ "008": value }] });
+    expect(extractRecord(f008("170412t20172017ctu           000 0 eng c")).pubYear).toBe("2017");
+    expect(extractRecord(f008("240503b        |||||||| |||| 00| 0 eng d")).pubYear).toBe("");
   });
 
   it("OPAC-6 names citation downloads from the book title", () => {
