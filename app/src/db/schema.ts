@@ -30,7 +30,7 @@ export const records = sqliteTable("records", {
   kohaBiblionumber: integer("koha_biblionumber"),
   createdAt: text("created_at").notNull(),
   updatedAt: text("updated_at").notNull(),
-});
+}, (table) => [index("records_koha_biblionumber").on(table.kohaBiblionumber).where(sql`koha_biblionumber is not null`)]);
 
 export const items = sqliteTable(
   "items",
@@ -60,7 +60,7 @@ export const items = sqliteTable(
     totalLoans: integer("total_loans").notNull().default(0),
     kohaItemnumber: integer("koha_itemnumber"),
   },
-  (table) => [uniqueIndex("items_barcode").on(table.barcode), index("items_record").on(table.recordId)],
+  (table) => [uniqueIndex("items_barcode").on(table.barcode), index("items_record").on(table.recordId), index("items_newest_labelled").on(sql`date_acquired desc`, sql`record_id desc`).where(sql`labelled_at is not null`)],
 );
 
 export const authorities = sqliteTable("authorities", {

@@ -6,6 +6,7 @@ import { exchangeGoogleCode, type GoogleProfile } from "./auth/google.ts";
 import { buildGoogleAuthorizeUrl, newToken, pkceChallenge, safeEqual, sha256 } from "./auth/tokens.ts";
 import { lcShapeWarning, lcSortKey, spineLines } from "./domain/call-number.ts";
 import { nextItemBarcode } from "./domain/items.ts";
+import { isDeepSearch, reachedFromSite } from "./domain/search-query.ts";
 import { isRetiredKohaSearch, kohaTarget } from "./domain/koha-urls.ts";
 import { holdStatusText, holdsToCsv, organizeStaffHolds, queuePosition } from "./domain/holds.ts";
 import { LABEL_LAYOUT_SETTING, labelsFor, parseLabelLayout, resolveTemplate, toZpl, type LabelData, type LabelKind } from "./domain/labels.ts";
@@ -115,6 +116,7 @@ import {
   DeskCheckoutWorkspace,
   ErrorPage,
   HomePage,
+  ShowSearchPage,
   MessagePage,
   PatronEditPage,
   PatronListPage,
@@ -399,6 +401,8 @@ type Vars = {
   rotateSession: () => Promise<void>;
   form: Record<string, string>;
   files: Record<string, { bytes: Uint8Array; type: string }>;
+  /** Set on a page that shouldn't count as a page view. */
+  uncounted?: boolean;
 };
 
 const COOKIE = "session";
@@ -793,7 +797,7 @@ export function createApp(db: Database, options: AppOptions = {}) {
       !path.startsWith("/account") &&
       !path.startsWith("/auth") &&
       !path.startsWith("/kiosk");
-    if (publicHtml && !isLikelyBot(c.req.header("user-agent"), options.missingUserAgentIsBot)) {
+    if (publicHtml && !c.get("uncounted") && !isLikelyBot(c.req.header("user-agent"), options.missingUserAgentIsBot)) {
       const event = usageEvent({ kind: "pageview", label: "site" });
       await db.run(
         `insert into usage_days (day, kind, label, count) values (?, ?, ?, 1)
@@ -857,10 +861,17 @@ export function createApp(db: Database, options: AppOptions = {}) {
         su ||
         (state.sort && state.sort !== "relevance"),
     );
+    // OPAC-13: crawlers posing as browsers walk every combination of filters, and each one scans the catalogue.
+    const visitor = bot || Boolean(c.req.header("user-agent"));
+    const cold = visitor && !isHtmx(c) && c.get("patronId") == null && c.get("staffRole") == null && !reachedFromSite(c.req.header("sec-fetch-site"), c.req.query("show"));
+    if (cold && isDeepSearch({ query, filters: activeFilters, offset })) {
+      c.set("uncounted", true);
+      return c.html(<ShowSearchPage state={state} />);
+    }
     // The unfiltered home page shows no results list or filters, so it skips the search and its counts.
     const search = bot ? searchRecords : forgivingSearch;
     const result: Omit<SearchResult, "parsed"> & { parsed?: SearchResult["parsed"]; widened?: Widened } = !filtering ? NO_RESULTS : await search(db, query, {
-      facets: !bot && activeFilters <= MAX_FACETED_FILTERS,
+      facets: !bot && !cold && activeFilters <= MAX_FACETED_FILTERS,
       branch: state.branch,
       itemType: state.type,
       collection: state.collection,
@@ -876,7 +887,7 @@ export function createApp(db: Database, options: AppOptions = {}) {
     if ((result.parsed?.kind === "isbn" || result.parsed?.kind === "barcode") && result.hits.length === 1 && offset === 0) {
       return c.redirect(`/records/${result.hits[0]!.id}`);
     }
-    if (query && offset === 0 && !bot) {
+    if (query && offset === 0 && !bot && !cold) {
       const event = usageEvent({ kind: result.hits.length === 0 || result.widened ? "zero" : "search", label: query });
       if (event.label) {
         await db.run(
@@ -923,6 +934,7 @@ export function createApp(db: Database, options: AppOptions = {}) {
       widened: result.widened,
       contactEmail: filtering && result.hits.length === 0 ? ((await setting(db, "contact_email")) ?? undefined) : undefined,
       offset,
+      offerFilters: cold && !bot,
       state,
       selected,
       staff: c.get("staffRole") != null,

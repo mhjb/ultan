@@ -717,7 +717,7 @@ describe("UI review behaviours", () => {
     await catalogue(db);
     await db.run("insert into settings (key, value) values ('contact_email', 'library@example.org.nz') on conflict(key) do update set value = excluded.value");
     const app = createApp(db, { now: () => now });
-    const page = async (q: string) => (await app.request(`http://example.org.nz/?q=${encodeURIComponent(q)}`, { headers: { "user-agent": "Mozilla/5.0 (Macintosh) Safari/605.1.15" } })).text();
+    const page = async (q: string) => (await app.request(`http://example.org.nz/?q=${encodeURIComponent(q)}`, { headers: { "user-agent": "Mozilla/5.0 (Macintosh) Safari/605.1.15", "sec-fetch-site": "same-origin" } })).text();
     const spelling = await page("exmaple");
     expect(spelling).toContain('Showing results for <a href="/?q=example">example</a>');
     expect(spelling).toContain("Example title");
@@ -741,7 +741,7 @@ describe("UI review behaviours", () => {
     const robots = await (await app.request("http://example.org.nz/robots.txt")).text();
     expect(robots).toContain("Disallow: /*?");
     expect(robots).toContain("Allow: /records/");
-    const browser = { "user-agent": "Mozilla/5.0 (Macintosh) AppleWebKit/605.1.15 Safari/605.1.15" };
+    const browser = { "user-agent": "Mozilla/5.0 (Macintosh) AppleWebKit/605.1.15 Safari/605.1.15", "sec-fetch-site": "same-origin" };
     const filtered = await (await app.request("http://example.org.nz/?q=example", { headers: browser })).text();
     expect(filtered).toContain('content="noindex,nofollow"');
     expect(filtered).toMatch(/rel="nofollow"/);
@@ -750,6 +750,56 @@ describe("UI review behaviours", () => {
     const logged = await db.all<{ label: string }>("select label from usage_days");
     expect(logged.map((row) => row.label)).not.toContain("crawled");
     expect(logged.map((row) => row.label)).toContain("example");
+  });
+
+  it("OPAC-13 a narrowed search opened from outside the site asks first, without searching", async () => {
+    const db = await database();
+    await catalogue(db);
+    const second = await insertRecord(db, marcFromQuickForm({
+      title: "Another example", author: "B. Example", isbn: "", edition: "", publisher: "Example Press", pubYear: "1998", extent: "",
+      series: "", note: "", summary: "", subjects: ["Theology"], lcClass: "BT10", lcCutter: ".E9", dewey: "",
+    }), { now: now.toISOString(), actor: "test", source: "staff edit" });
+    expect(second).toBeGreaterThan(0);
+    const queries: string[] = [];
+    const app = createApp({ ...db, all: (sql, params) => { queries.push(sql); return db.all(sql, params); } }, { now: () => now });
+    const agent = { "user-agent": "Mozilla/5.0 (Macintosh) Chrome/145.0.0.0 Safari/537.36" };
+    const get = async (path: string, headers: Record<string, string> = {}) => (await app.request(`http://example.org.nz${path}`, { headers: { ...agent, ...headers } })).text();
+    const deep = "/?q=example&su=Theology&decade=201";
+    for (const headers of [{} as Record<string, string>, { "sec-fetch-site": "none" }, { "sec-fetch-site": "cross-site" }]) {
+      const asked = await get(deep, headers);
+      expect(asked).toContain("Show the books");
+      expect(asked).toContain('name="su" value="Theology"');
+      expect(asked).not.toContain("Example title");
+    }
+    expect(queries.filter((sql) => /records/.test(sql))).toEqual([]);
+    expect(await db.all("select * from usage_days")).toEqual([]);
+    expect(await get(deep, { "sec-fetch-site": "same-origin" })).toContain("Example title");
+    expect(await get(`${deep}&show=1`)).toContain("Example title");
+    const patron = await session(db, { token: "patron-deep", email: "ada@example.org.nz", patronId: 1 });
+    expect(await get(deep, { cookie: patron.cookie })).toContain("Example title");
+    // A plain search still opens from a bookmark or another site, with its filters one press away.
+    const plain = await get("/?q=example");
+    expect(plain).toContain("Example title");
+    expect(plain).toContain("Show filters");
+    expect(plain).not.toContain("facet-groups");
+    const shown = await get("/?q=example&show=1");
+    expect(shown).toContain("facet-groups");
+    expect(shown).not.toContain("Show filters");
+  });
+
+  it("OPAC-10 KOHA-4 the home page and old record links read through indexes, not whole tables", async () => {
+    const db = await database();
+    const id = await catalogue(db);
+    // Two copies of one title show once.
+    await insertItem(db, { recordId: id, homeBranch: "NORTH", currentBranch: "NORTH", barcode: "2026-0002", callNumber: "BS2095 .H86 2017", itemType: "BOOK", now: now.toISOString(), actor: "test" });
+    await db.run("update items set labelled_at = date_acquired");
+    const { recentlyAdded } = await import("../../src/services/search.ts");
+    let sql = "";
+    const hits = await recentlyAdded({ ...db, all: (text, params) => { sql = text; return db.all(text, params); } });
+    expect(hits.map((hit) => hit.id)).toEqual([id]);
+    const plan = async (query: string) => (await db.all<{ detail: string }>(`explain query plan ${query}`, [1])).map((row) => row.detail).join("\n");
+    expect(await plan(sql)).toContain("items_newest_labelled");
+    expect(await plan("select id from records where koha_biblionumber = ?")).toContain("records_koha_biblionumber");
   });
 
   it("OPAC-9 reuses cached browse counts instead of scanning items on every home page", async () => {

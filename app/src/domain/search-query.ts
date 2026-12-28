@@ -123,3 +123,16 @@ function tokenise(raw: string): Token[] {
   }
   return tokens;
 }
+
+/**
+ * OPAC-13: whether a search was reached from this site's own pages. Browsers say so in Sec-Fetch-Site; crawlers that
+ * pose as browsers open filter links as if they had been typed in. `show` is the button on the pages that ask.
+ */
+export function reachedFromSite(secFetchSite: string | undefined, show: string | undefined): boolean {
+  return secFetchSite === "same-origin" || show === "1";
+}
+
+/** OPAC-13: a search narrowed or paged beyond what people usually share as a link. */
+export function isDeepSearch(input: { query: string; filters: number; offset: number }): boolean {
+  return input.offset > 0 || input.filters + (input.query ? 1 : 0) > 1;
+}
