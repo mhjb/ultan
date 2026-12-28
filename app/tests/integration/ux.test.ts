@@ -712,6 +712,26 @@ describe("UI review behaviours", () => {
     expect(queries.filter((sql) => /count\(|json_each/.test(sql))).toEqual([]);
   });
 
+  it("OPAC-12 a search with no match tries other spellings, then some of the words, then offers to ask the library", async () => {
+    const db = await database();
+    await catalogue(db);
+    await db.run("insert into settings (key, value) values ('contact_email', 'library@example.org.nz') on conflict(key) do update set value = excluded.value");
+    const app = createApp(db, { now: () => now });
+    const page = async (q: string) => (await app.request(`http://example.org.nz/?q=${encodeURIComponent(q)}`, { headers: { "user-agent": "Mozilla/5.0 (Macintosh) Safari/605.1.15" } })).text();
+    const spelling = await page("exmaple");
+    expect(spelling).toContain('Showing results for <a href="/?q=example">example</a>');
+    expect(spelling).toContain("Example title");
+    const some = await page("example zebra");
+    expect(some).toContain("Showing books that match some of them");
+    expect(some).toContain("Example title");
+    expect(await page("examples")).toContain("Example title");
+    const none = await page("zebra");
+    expect(none).toContain("No records matched.");
+    expect(none).toContain('<a href="mailto:library@example.org.nz">Ask the library</a>');
+    const zero = await db.all<{ label: string }>("select label from usage_days where kind = 'zero' order by label");
+    expect(zero.map((row) => row.label)).toEqual(["example zebra", "exmaple", "zebra"]);
+  });
+
   it("SEO-3 keeps crawlers out of staging and off the search link graph", async () => {
     const db = await database();
     await catalogue(db);

@@ -1,5 +1,6 @@
 import { itemStatus, type ItemFlags } from "../domain/circulation.ts";
-import { parseQuery } from "../domain/search-query.ts";
+import { correctSpelling, parseQuery } from "../domain/search-query.ts";
+import { normaliseForSearch } from "../domain/text.ts";
 import type { Database } from "../db/database.ts";
 
 export type SearchHit = {
@@ -17,26 +18,54 @@ export type SearchHit = {
 
 export type Facet = { name: string; value: string; count: number };
 
-export async function searchRecords(
-  db: Database,
-  rawQuery: string,
-  filters: {
-    branch?: string;
-    available?: boolean;
-    itemType?: string;
-    collection?: string;
-    decade?: string;
-    lcc?: string;
-    sort?: string;
-    author?: string;
-    subject?: string;
-    offset?: number;
-    limit?: number;
-    /** Set false to skip facet counts (they scan every matching item). */
-    facets?: boolean;
-  },
-): Promise<{ hits: SearchHit[]; parsed: ReturnType<typeof parseQuery>; facets: Facet[]; total: number }> {
-  const parsed = parseQuery(rawQuery);
+type SearchFilters = {
+  branch?: string;
+  available?: boolean;
+  itemType?: string;
+  collection?: string;
+  decade?: string;
+  lcc?: string;
+  sort?: string;
+  author?: string;
+  subject?: string;
+  offset?: number;
+  limit?: number;
+  /** Set false to skip facet counts (they scan every matching item). */
+  facets?: boolean;
+  /** OPAC-12: match any of the words instead of all of them. */
+  any?: boolean;
+};
+
+export type SearchResult = { hits: SearchHit[]; parsed: ReturnType<typeof parseQuery>; facets: Facet[]; total: number };
+
+/** OPAC-12: how a search with no exact match was widened. `query` is set when the spelling was corrected. */
+export type Widened = { kind: "spelling" | "any"; query?: string };
+
+/** OPAC-12: a search that, finding nothing, tries close spellings and then any of the words. */
+export async function forgivingSearch(db: Database, rawQuery: string, filters: SearchFilters): Promise<SearchResult & { widened?: Widened }> {
+  const exact = await searchRecords(db, rawQuery, filters);
+  if (exact.total > 0 || exact.parsed.kind !== "match") return exact;
+  const query = correctSpelling(rawQuery, await vocabulary(db)) ?? undefined;
+  if (query) {
+    const respelled = await searchRecords(db, query, filters);
+    if (respelled.total > 0) return { ...respelled, widened: { kind: "spelling", query } };
+  }
+  const some = await searchRecords(db, query ?? rawQuery, { ...filters, any: true });
+  return some.total > 0 ? { ...some, widened: { kind: "any", query } } : exact;
+}
+
+/** Every word in titles, authors and subjects, with how many records use it. One pass over the records table. */
+async function vocabulary(db: Database): Promise<Map<string, number>> {
+  const rows = await db.all<{ words: string }>("select title || ' ' || author || ' ' || subjects as words from records");
+  const counts = new Map<string, number>();
+  for (const row of rows) {
+    for (const word of new Set(normaliseForSearch(row.words).match(/\p{L}+/gu))) counts.set(word, (counts.get(word) ?? 0) + 1);
+  }
+  return counts;
+}
+
+export async function searchRecords(db: Database, rawQuery: string, filters: SearchFilters): Promise<SearchResult> {
+  const parsed = parseQuery(rawQuery, { any: filters.any });
   const limit = filters.limit ?? 50;
   const offset = filters.offset ?? 0;
   if (parsed.kind === "isbn" || parsed.kind === "barcode") {
@@ -138,7 +167,7 @@ export async function searchRecords(
     limit ? offset ?`;
   const rawHits = await db.all<SearchHit>(sql, [...params, limit, offset]);
   const hits = await Promise.all(rawHits.map((hit) => withAvailability(db, hit)));
-  const facets = filters.facets === false ? [] : await facetsFor(db, from, where, params);
+  const facets = filters.facets === false || totalRow?.n === 0 ? [] : await facetsFor(db, from, where, params);
   return { hits, parsed, facets, total: totalRow?.n ?? hits.length };
 }
 

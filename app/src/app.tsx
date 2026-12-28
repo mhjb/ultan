@@ -57,7 +57,7 @@ import {
   staffCancelHold,
   staffHoldsReport,
 } from "./services/circulation.ts";
-import { recentlyAdded, recentlyReturned, recordPage, searchRecords } from "./services/search.ts";
+import { forgivingSearch, recentlyAdded, recentlyReturned, recordPage, searchRecords, type SearchResult, type Widened } from "./services/search.ts";
 import { flashRedirect, takeFlash } from "./web/flash.ts";
 import { isHtmx, renderDesk, renderDeskError } from "./web/htmx.ts";
 import { csrfField, Layout } from "./web/layout.tsx";
@@ -858,7 +858,8 @@ export function createApp(db: Database, options: AppOptions = {}) {
         (state.sort && state.sort !== "relevance"),
     );
     // The unfiltered home page shows no results list or filters, so it skips the search and its counts.
-    const result = !filtering ? NO_RESULTS : await searchRecords(db, query, {
+    const search = bot ? searchRecords : forgivingSearch;
+    const result: Omit<SearchResult, "parsed"> & { parsed?: SearchResult["parsed"]; widened?: Widened } = !filtering ? NO_RESULTS : await search(db, query, {
       facets: !bot && activeFilters <= MAX_FACETED_FILTERS,
       branch: state.branch,
       itemType: state.type,
@@ -876,7 +877,7 @@ export function createApp(db: Database, options: AppOptions = {}) {
       return c.redirect(`/records/${result.hits[0]!.id}`);
     }
     if (query && offset === 0 && !bot) {
-      const event = usageEvent({ kind: result.hits.length === 0 ? "zero" : "search", label: query });
+      const event = usageEvent({ kind: result.hits.length === 0 || result.widened ? "zero" : "search", label: query });
       if (event.label) {
         await db.run(
           `insert into usage_days (day, kind, label, count) values (?, ?, ?, 1)
@@ -919,6 +920,8 @@ export function createApp(db: Database, options: AppOptions = {}) {
       hits: result.hits,
       facets: result.facets,
       total: result.total,
+      widened: result.widened,
+      contactEmail: filtering && result.hits.length === 0 ? ((await setting(db, "contact_email")) ?? undefined) : undefined,
       offset,
       state,
       selected,
@@ -4254,7 +4257,7 @@ export function createApp(db: Database, options: AppOptions = {}) {
 
   app.get("/kiosk", async (c) => {
     const query = c.req.query("q") ?? "";
-    const result = query ? await searchRecords(db, query, {}) : { hits: [], facets: [], total: 0 };
+    const result = query ? await forgivingSearch(db, query, {}) : { hits: [], facets: [], total: 0 };
     const rows = [
       { keys: ["Q", "W", "E", "R", "T", "Y", "U", "I", "O", "P"], className: "keys-row" },
       { keys: ["A", "S", "D", "F", "G", "H", "J", "K", "L"], className: "keys-row indent-half" },
@@ -4385,7 +4388,7 @@ type BrowseCounts = { at: string; titles: number; classes: Record<string, number
 const BROWSE_CACHE_KEY = "cache:browse_counts";
 const BROWSE_CACHE_MS = 6 * 60 * 60 * 1000;
 
-const NO_RESULTS: Omit<Awaited<ReturnType<typeof searchRecords>>, "parsed"> & { parsed?: undefined } = { hits: [], facets: [], total: 0 };
+const NO_RESULTS: Omit<SearchResult, "parsed"> = { hits: [], facets: [], total: 0 };
 
 /** LC browse and title counts scan the whole catalogue, so they are kept in settings and refreshed at most every six hours. */
 async function browseCounts(db: Database, at: Date): Promise<BrowseCounts> {
