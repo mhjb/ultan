@@ -1,0 +1,18 @@
+/* OPAC-14: books either side on the shelf. Phones swipe; wider screens get arrows. */
+.shelf { margin-top: var(--space-s6); }
+.shelf-row { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: var(--space-s3); align-items: center; }
+.shelf-row .btn { padding-inline: var(--space-s3); }
+.shelf-row .btn[aria-disabled="true"] { visibility: hidden; }
+.shelf-books { position: relative; display: flex; gap: var(--space-s4); margin: 0; padding: var(--space-s2) var(--space-s1); list-style: none; overflow-x: auto; }
+.shelf-books li { flex: 0 0 7rem; margin: 0; padding-top: var(--space-s2); border-top: 4px solid transparent; }
+.shelf-books li.current { border-top-color: var(--ink); }
+.shelf-book { display: block; color: var(--ink); text-decoration: none; }
+.shelf-book .cover-slot { display: block; }
+.shelf-book :is(.cover-slot, .cover, .cover-fallback) { width: 7rem; height: 10.5rem; }
+.shelf-title { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; margin: var(--space-s2) 0 var(--space-s1); font-size: 14px; line-height: 20px; }
+a.shelf-book:hover .shelf-title { text-decoration: underline; }
+.shelf-book .call { display: block; overflow-wrap: anywhere; }
+@media (max-width: 39.99rem) {
+  .shelf-row { grid-template-columns: minmax(0, 1fr); }
+  .shelf-row .btn { display: none; }
+}

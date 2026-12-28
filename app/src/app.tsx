@@ -60,6 +60,8 @@ import {
   staffHoldsReport,
 } from "./services/circulation.ts";
 import { forgivingSearch, recentlyAdded, recentlyReturned, recordPage, searchRecords, type SearchResult, type Widened } from "./services/search.ts";
+import { shelfAlong, shelfAround } from "./services/shelf.ts";
+import { ShelfBooks, ShelfSection } from "./web/shelf.tsx";
 import { flashRedirect, takeFlash } from "./web/flash.ts";
 import { isHtmx, renderDesk, renderDeskError } from "./web/htmx.ts";
 import { csrfField, Layout } from "./web/layout.tsx";
@@ -1043,6 +1045,7 @@ export function createApp(db: Database, options: AppOptions = {}) {
         branches={branches}
         defaultPickup={reserve?.pickup}
         alreadyHolding={reserve?.held.has(page.record.id) ?? false}
+        shelf={page.holdings.some((holding) => holding.callNumber.trim() !== "")}
         holdMessage={takeFlash(c)}
         head={
           <SocialHead
@@ -1063,6 +1066,24 @@ export function createApp(db: Database, options: AppOptions = {}) {
         }
       />,
     );
+  });
+
+  // OPAC-14: a fragment for /shelf.js. Opened any other way it goes to the record, before reading any books.
+  app.get("/records/:id{[0-9]+}/shelf", async (c) => {
+    const id = Number(c.req.param("id"));
+    if (!c.req.header("x-shelf")) return c.redirect(`/records/${id}`);
+    c.set("uncounted", true);
+    c.header("Cache-Control", "private, max-age=600");
+    c.header("Vary", "X-Shelf");
+    c.header("X-Robots-Tag", "noindex");
+    for (const direction of ["before", "after"] as const) {
+      const copy = c.req.query(direction);
+      if (copy === undefined) continue;
+      if (!/^\d{1,12}$/.test(copy)) return c.body(null, 400);
+      return c.html(<ShelfBooks run={await shelfAlong(db, id, direction, Number(copy))} />);
+    }
+    const shelf = await shelfAround(db, id);
+    return shelf ? c.html(<ShelfSection shelf={shelf} />) : c.body(null, 204);
   });
 
   app.get("/bib/:id", async (c) => {
@@ -3451,6 +3472,7 @@ export function createApp(db: Database, options: AppOptions = {}) {
       "Allow: /browse/",
       // Search and filter URLs form an endless link graph; records are listed in the sitemap instead.
       "Disallow: /*?",
+      "Disallow: /records/*/shelf",
       "Disallow: /search",
       "Disallow: /staff",
       "Disallow: /account",
