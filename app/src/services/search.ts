@@ -408,7 +408,8 @@ export async function recordPage(db: Database, id: number) {
  * first, without the counts and availability lookups that the results list needs.
  */
 export async function recentlyAdded(db: Database, limit = 8): Promise<SearchHit[]> {
-  return db.all<SearchHit>(
+  // Reads the newest copies through items_newest_labelled; several copies of one title count once.
+  const rows = await db.all<SearchHit>(
     `select r.id, r.title, r.author, r.pub_year as pubYear,
             coalesce(
               (select call_number from items where record_id = r.id and trim(call_number) != '' order by id limit 1),
@@ -416,14 +417,16 @@ export async function recentlyAdded(db: Database, limit = 8): Promise<SearchHit[
               ''
             ) as callNumber
      from (
-       select record_id, max(date_acquired) as acquired from items
+       select record_id, date_acquired from items
        where labelled_at is not null
-       group by record_id order by acquired desc, record_id desc limit ?
+       order by date_acquired desc, record_id desc limit ?
      ) newest
      join records r on r.id = newest.record_id
-     order by newest.acquired desc, r.id desc`,
-    [limit],
+     order by newest.date_acquired desc, r.id desc`,
+    [limit * 5],
   );
+  const seen = new Set<number>();
+  return rows.filter((row) => !seen.has(row.id) && seen.add(row.id)).slice(0, limit);
 }
 
 /**

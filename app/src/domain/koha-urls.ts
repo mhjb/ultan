@@ -121,13 +121,15 @@ export function kohaTarget(script: string, params: URLSearchParams): KohaTarget 
 const KOHA_RESULT_PARAMS = ["limit", "nolimit", "limit-yr", "offset", "sort_by", "expand", "format", "count"];
 
 /**
- * KOHA-5: links that only ever came from inside a Koha results page (filters, paging, "ccl=" queries). They have
+ * KOHA-5: links that only ever came from inside Koha's own pages (filters, paging, "ccl=" queries, record downloads). They have
  * no useful equivalent and crawlers walk them endlessly, so they are answered as gone without touching the
  * database. Plain searches such as ?idx=ti&q=grace still redirect.
  */
 export function isRetiredKohaSearch(path: string, params: URLSearchParams): boolean {
   const ccl = params.getAll("q").some((q) => /^\s*ccl\s*[=:]/i.test(q));
   if (path === "/") return ccl;
+  // Downloads of single records in library formats: only crawlers ask for these now.
+  if (/^\/cgi-bin\/koha\/+opac-export\.pl$/i.test(path)) return true;
   if (!/^\/cgi-bin\/koha\/+(opac-search|catalogue\/search)\.pl$/i.test(path)) return false;
   return ccl || KOHA_RESULT_PARAMS.some((name) => params.has(name));
 }

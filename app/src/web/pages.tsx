@@ -185,6 +185,8 @@ export function HomePage(props: {
   returnedTitles?: SearchHit[];
   head?: Child;
   liveFragment?: boolean;
+  /** OPAC-13: filters were left out because the search was opened from outside the site; offer them. */
+  offerFilters?: boolean;
   flash?: string;
   /** ACCT-5: set when a borrower is signed in, so each result can offer Reserve. */
   reserve?: { pickup: string; held: Set<number>; returnTo: string };
@@ -325,6 +327,12 @@ export function HomePage(props: {
             <button type="button" class="btn secondary refine-toggle" data-refine-toggle="1" aria-controls="facets" aria-expanded="false">
               Refine{appliedCount > 0 ? ` (${appliedCount})` : ""}
             </button>
+          ) : props.offerFilters && total > 1 ? (
+            <form method="get" action="/" class="inline-form">
+              {hiddenSearchFields(state)}
+              <input type="hidden" name="show" value="1" />
+              <button type="submit" class="btn secondary">Show filters</button>
+            </form>
           ) : <span />}
           <form method="get" action="/" class="inline-form">
             {hiddenSearchFields(state, ["sort"])}
@@ -1200,13 +1208,36 @@ export function AuthPage(props: {
   );
 }
 
+/** ACCT-3, step one: confirm the email address before asking for anything else. */
+export function RegisterStartPage(props: { csrf: string; googleConfigured: boolean; mailConfigured: boolean }) {
+  return (
+    <Layout title="Register" csrf={props.csrf} kicker="Account" noindex>
+      <h1>Register</h1>
+      {props.googleConfigured || props.mailConfigured ? <p>First, confirm your email address.</p> : <p>Please ask at the desk to join.</p>}
+      <div class="auth-actions">
+        {props.googleConfigured ? <p><a class="btn secondary auth-btn" href="/auth/google">Continue with Google</a></p> : null}
+        {props.googleConfigured && props.mailConfigured ? <p class="or-divider" role="separator"><span>or</span></p> : null}
+        {props.mailConfigured ? (
+          <form class="stack auth-email" method="post" action="/register/email">
+            {csrfField(props.csrf)}
+            <label class="field">Email
+              <input class="medium" type="email" name="email" required autocomplete="email" enterkeyhint="send" />
+            </label>
+            <button class="btn secondary auth-btn" type="submit">Email me a link</button>
+          </form>
+        ) : null}
+      </div>
+      <p><a href="/auth">Already registered? Sign in</a></p>
+    </Layout>
+  );
+}
+
 export function RegisterPage(props: {
   csrf: string;
   email: string;
   surname: string;
   firstName: string;
   categories: { code: string; label: string }[];
-  lockedEmail: boolean;
 }) {
   return (
     <Layout title="Register" csrf={props.csrf} kicker="Account" noindex>
@@ -1220,7 +1251,7 @@ export function RegisterPage(props: {
           <input class="medium" name="first_name" value={props.firstName} autocomplete="given-name" />
         </label>
         <label class="field">Email (required)
-          <input class="medium" type="email" name="email" value={props.email} required readonly={props.lockedEmail} autocomplete="email" />
+          <input class="medium" type="email" name="email" value={props.email} required readonly autocomplete="email" />
         </label>
         <label class="field">Phone (required)
           <input class="short" type="tel" name="phone" required autocomplete="tel" enterkeyhint="next" />
@@ -1956,6 +1987,22 @@ function hiddenSearchFields(state: SearchState, skip: string[] = []) {
   return entries
     .filter(([key, value]) => value && !skip.includes(key))
     .map(([key, value]) => <input type="hidden" name={key} value={value!} />);
+}
+
+/** OPAC-13: stands in for a narrowed search opened from outside the site. A form, because crawlers follow links. */
+export function ShowSearchPage(props: { state: SearchState }) {
+  return (
+    <Layout title="Catalogue" noindex>
+      <h1>Show this search?</h1>
+      <p>This link opens a search with several filters. Press the button to see the books.</p>
+      <form method="get" action="/">
+        {hiddenSearchFields(props.state)}
+        {props.state.offset ? <input type="hidden" name="offset" value={String(props.state.offset)} /> : null}
+        <input type="hidden" name="show" value="1" />
+        <button type="submit" class="btn primary">Show the books</button>
+      </form>
+    </Layout>
+  );
 }
 
 function facetHref(facet: Facet, state: SearchState): string {
