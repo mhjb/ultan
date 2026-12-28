@@ -4,6 +4,7 @@ import type { D1Like } from "./db/d1.ts";
 import { openD1 } from "./db/d1.ts";
 import { identity, setting } from "./db/queries.ts";
 import { shouldRunDailyJob } from "./domain/clock.ts";
+import { nightlyBackup } from "./jobs/backup.ts";
 import { runNotices } from "./jobs/notices.ts";
 import type { ObjectBucket } from "./storage.ts";
 import { sendWebPush } from "./services/web-push.ts";
@@ -67,6 +68,8 @@ async function runScheduled(env: Env): Promise<void> {
   const zone = (await setting(db, "timezone")) ?? "UTC";
   const now = new Date();
   if (!shouldRunDailyJob(now, 7, zone)) return;
+  // REP-9: first, and on its own, so trouble with notices never costs a backup and the reverse.
+  if (env.BUCKET) await nightlyBackup(db, env.BUCKET, now, zone).catch((error: unknown) => console.error("nightly backup failed", error));
   await purgeExpiredSessions(db, now);
   const vapidPublic = env.VAPID_PUBLIC_KEY || (await setting(db, "vapid_public_key"));
   const vapidPrivate = env.VAPID_PRIVATE_KEY || (await setting(db, "vapid_private_key"));

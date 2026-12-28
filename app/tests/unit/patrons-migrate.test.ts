@@ -8,7 +8,9 @@ import { reconcile } from "../../src/domain/reconcile.ts";
 import type { KohaExport, LoadedLibrary } from "../../src/domain/reconcile.ts";
 import { applyMigrationFiles } from "../../src/db/migrate.ts";
 import { openSqlite } from "../../src/db/sqlite.ts";
-import { dumpDatabase, ftsPresent, restoreDatabase } from "../../src/jobs/backup.ts";
+import { insertRecord } from "../../src/db/queries.ts";
+import type { ObjectBucket } from "../../src/storage.ts";
+import { ftsPresent, nightlyBackup, restoreBackup } from "../../src/jobs/backup.ts";
 import { hitsFromMarcXml } from "../../src/services/sru.ts";
 import { fetchGooglePicture } from "../../src/services/patron-photo.ts";
 import { transformDirectory } from "../../scripts/migrate.ts";
@@ -126,17 +128,56 @@ describe("KOHA reconcile", () => {
   });
 });
 
-describe("REP-4 backup", () => {
-  it("restores rows onto a database that already has the search index", async () => {
+describe("REP-4 REP-9 backup", () => {
+  const migrations = fileURLToPath(new URL("../../migrations", import.meta.url));
+  function memoryBucket() {
+    const stored = new Map<string, string>();
+    const bucket: ObjectBucket = {
+      put: async (key, value) => stored.set(key, String(value)),
+      get: async (key) => (stored.has(key) ? { arrayBuffer: async () => new TextEncoder().encode(stored.get(key)).buffer as ArrayBuffer } : null),
+      delete: async (key) => stored.delete(key),
+    };
+    return { stored, bucket };
+  }
+
+  it("REP-9 saves every table each night and restores it into an empty database, search included", async () => {
     const db = openSqlite();
-    await applyMigrationFiles(db, fileURLToPath(new URL("../../migrations", import.meta.url)));
-    await db.run("insert into patrons (card_number, category, email, status) values ('C0008', 'COMMUNITY', 'ada@example.org.nz', 'active')");
-    const payload = await dumpDatabase(db);
-    await db.run("delete from patrons");
-    await restoreDatabase(db, payload);
-    const patron = await db.get<{ email: string }>("select email from patrons where card_number = 'C0008'");
-    expect(patron?.email).toBe("ada@example.org.nz");
-    expect(await ftsPresent(db)).toBe(true);
+    await applyMigrationFiles(db, migrations);
+    const night = new Date("2026-12-01T18:00:00.000Z");
+    const marc = { leader: "", fields: [{ "245": { ind1: "0", ind2: "0", subfields: [{ a: "Example title" }] } }] };
+    await insertRecord(db, marc, { now: night.toISOString(), actor: "test", source: "test" });
+    // More than one page of rows, so the parts have to join up.
+    for (let index = 0; index < 501; index += 1) {
+      await db.run("insert into patrons (card_number, category, status) values (?, 'COMMUNITY', 'active')", [`C${index}`]);
+    }
+    await db.run("insert into login_tokens (token_hash, email, expires_at) values ('secret-hash', 'ada@example.org.nz', '2027-01-01')");
+    const { stored, bucket } = memoryBucket();
+    const manifest = await nightlyBackup(db, bucket, night, "Pacific/Auckland");
+    expect(manifest.rows.patrons).toBe(501);
+    expect([...stored.keys()]).toContain("nightly/2026-12-02/patrons-0002.json");
+    expect([...stored.values()].join()).not.toContain("secret-hash");
+
+    const fresh = openSqlite();
+    await applyMigrationFiles(fresh, migrations);
+    await restoreBackup(fresh, bucket, "nightly/2026-12-02");
+    expect((await fresh.get<{ n: number }>("select count(*) as n from patrons"))?.n).toBe(501);
+    expect(await fresh.all("select * from settings where key not like 'cache:%' order by key")).toEqual(await db.all("select * from settings where key not like 'cache:%' order by key"));
+    expect((await fresh.all("select rowid from records_fts where records_fts match 'example'")).length).toBe(1);
+    expect(await ftsPresent(fresh)).toBe(true);
+  });
+
+  it("REP-9 clears nightly backups after thirty days and refuses an unfinished one", async () => {
+    const db = openSqlite();
+    await applyMigrationFiles(db, migrations);
+    const { stored, bucket } = memoryBucket();
+    await nightlyBackup(db, bucket, new Date("2026-11-01T18:00:00.000Z"), "UTC");
+    await nightlyBackup(db, bucket, new Date("2026-11-30T18:00:00.000Z"), "UTC");
+    expect([...stored.keys()].some((key) => key.startsWith("nightly/2026-11-01/"))).toBe(true);
+    await nightlyBackup(db, bucket, new Date("2026-12-01T18:00:00.000Z"), "UTC");
+    expect([...stored.keys()].some((key) => key.startsWith("nightly/2026-11-01/"))).toBe(false);
+    expect([...stored.keys()].some((key) => key.startsWith("nightly/2026-11-30/"))).toBe(true);
+    stored.delete("nightly/2026-11-30/manifest.json");
+    await expect(restoreBackup(db, bucket, "nightly/2026-11-30")).rejects.toThrow("no finished backup");
   });
 });
 

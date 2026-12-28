@@ -801,6 +801,8 @@ export function StaffHome(props: {
   };
   attention?: { href: string; label: string }[];
   summary?: string;
+  /** REP-9: the day of the last finished backup. */
+  lastBackup?: string;
 }) {
   const counts = props.counts ?? {
     onLoan: 0,
@@ -840,8 +842,9 @@ export function StaffHome(props: {
       )}
       {props.summary ? <p class="muted">{props.summary}</p> : null}
       {props.csrf ? (
-        <form method="post" action="/staff/backup">
+        <form method="post" action="/staff/backup" id="backup">
           {csrfField(props.csrf)}
+          <p class="muted">Last backup: {props.lastBackup ?? "none yet"}. One is saved every morning and kept for 30 days.</p>
           <button class="btn secondary" type="submit">Save a backup</button>
         </form>
       ) : null}
