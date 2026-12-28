@@ -41,6 +41,7 @@ import {
   safeRecordFrom,
   titleFieldsFromMarc,
 } from "./domain/record-opac.ts";
+import { safeLocalPath } from "./domain/local-path.ts";
 import { displayAuthor, displayTitle } from "./domain/text.ts";
 import type { Database } from "./db/database.ts";
 import { identity, theme, insertItem, insertRecord, loadTemplate, revisionStatement, setting, updateRecord } from "./db/queries.ts";
@@ -125,6 +126,7 @@ import {
   PhoneCircToggle,
   RecordPage,
   RegisterPage,
+  RegisterStartPage,
   StaffHome,
   StaffHoldsReportPage,
   type DeskHold,
@@ -1101,7 +1103,7 @@ export function createApp(db: Database, options: AppOptions = {}) {
     if (!result.ok) return c.html(<MessagePage title="Hold" message={result.message} />, 400);
     // ACCT-5: a hold placed from search results returns to the same results.
     const next = z.string().max(2000).optional().parse(c.get("form").next) ?? "";
-    const back = next.startsWith("/") && !next.startsWith("//") && !next.startsWith("/\\") ? next : `/records/${c.req.param("id")}`;
+    const back = safeLocalPath(next) ?? `/records/${c.req.param("id")}`;
     const branchName = (await branchOptions(db)).find((b) => b.code === pickup)?.label ?? pickup;
     return flashRedirect(c, back, `Reserved for pickup at ${branchName} · you are ${result.position} in the queue.`);
   });
@@ -1145,37 +1147,40 @@ export function createApp(db: Database, options: AppOptions = {}) {
       "update sessions set email = ?, patron_id = null, staff_role = ?, expires_at = ? where id_hash = ?",
       [staff.email, staff.role, expires.toISOString(), c.get("sessionHash")],
     );
-    const next = c.req.query("next") || "/staff/reports/holds";
-    return c.redirect(next.startsWith("/") ? next : "/staff/reports/holds");
+    return c.redirect(safeLocalPath(c.req.query("next")) ?? "/staff/reports/holds");
   });
 
-  app.post("/auth/email", async (c) => {
-    const parsed = z.string().trim().email().safeParse(c.get("form").email);
-    if (!parsed.success) {
-      return c.html(<ErrorPage title="Sign in" message="That doesn't look like an email address." action={{ href: "/auth", label: "Try again" }} />, 400);
-    }
-    const email = parsed.data.toLowerCase();
+  /**
+   * Emails a one-time link that proves the person reads that address. Addresses the library doesn't know get one
+   * only when they are registering (ACCT-3). The reply is the same whether or not a link was sent.
+   */
+  async function sendSignInLink(c: Context<{ Variables: Vars }>, email: string, opts: { next?: string; registering?: boolean }) {
     const isLocal = isLocalRequest(c);
+    const title = opts.registering ? "Register" : "Sign in";
     if (!isLocal && !options.mail) {
-      return c.html(<MessagePage title="Sign in" message="Email sign-in isn't available yet. Sign in with Google, or ask at the desk." action={{ href: "/auth", label: "Back" }} />);
+      return c.html(<MessagePage title={title} message={`Email ${opts.registering ? "registration" : "sign-in"} isn't available yet. ${opts.registering ? "Register" : "Sign in"} with Google, or ask at the desk.`} action={{ href: "/auth", label: "Back" }} />);
     }
     const minutes = 30;
     const issuedAt = now();
-    // Links go only to people the library knows, and at most one every two minutes per address,
-    // so the form can't be used to send mail to strangers. The reply is the same either way.
     const known = await db.get<{ n: number }>(
       `select (select count(*) from patrons where lower(email) = ? and anonymised_at is null and status != 'anonymised')
             + (select count(*) from staff_users where lower(email) = ? and active = 1) as n`,
       [email, email],
     );
+    // At most one link every two minutes per address.
     const recent = await db.get<{ n: number }>(
       "select count(*) as n from login_tokens where email = ? and used_at is null and expires_at > ?",
       [email, new Date(issuedAt.getTime() + (minutes - 2) * 60 * 1000).toISOString()],
     );
-    const nextRaw = c.get("form").next ?? "";
-    const nextParam = nextRaw.startsWith("/") ? `?next=${encodeURIComponent(nextRaw)}` : "";
+    let allowed = (known?.n ?? 0) > 0;
+    if (!allowed && opts.registering) {
+      // Registration can email strangers, so cap how many links are live at once across everyone.
+      const live = await db.get<{ n: number }>("select count(*) as n from login_tokens where expires_at > ?", [issuedAt.toISOString()]);
+      allowed = (live?.n ?? 0) < MAX_LIVE_LINKS_FOR_NEW_ADDRESSES;
+    }
+    const nextParam = opts.next ? `?next=${encodeURIComponent(opts.next)}` : "";
     let token: string | null = null;
-    if (isLocal || ((known?.n ?? 0) > 0 && (recent?.n ?? 0) === 0)) {
+    if (isLocal || (allowed && (recent?.n ?? 0) === 0)) {
       token = newToken();
       await db.run("insert into login_tokens (token_hash, email, expires_at) values (?, ?, ?)", [
         await sha256(token),
@@ -1198,12 +1203,18 @@ export function createApp(db: Database, options: AppOptions = {}) {
       const result = await options.mail(signInMessage({ to: email, link, libraryName: libraryName(), minutes, replyTo }, await loadTemplate(db, "sign_in")));
       if (!result.ok) console.error("sign-in email failed", result.error);
     }
-    return c.html(
-      <MessagePage
-        title="Check your email"
-        message={`If that address belongs to a borrower or staff member, a sign-in link is on its way. It works for ${minutes} minutes. Check your spam folder if it hasn't arrived after a few minutes.`}
-      />,
-    );
+    const message = opts.registering
+      ? `We've sent a link to that address. Open it to carry on. It works for ${minutes} minutes. Check your spam folder if it hasn't arrived after a few minutes, then try again or ask at the desk.`
+      : `If that address belongs to a borrower or staff member, a sign-in link is on its way. It works for ${minutes} minutes. Check your spam folder if it hasn't arrived after a few minutes.`;
+    return c.html(<MessagePage title="Check your email" message={message} />);
+  }
+
+  app.post("/auth/email", async (c) => {
+    const parsed = z.string().trim().email().safeParse(c.get("form").email);
+    if (!parsed.success) {
+      return c.html(<ErrorPage title="Sign in" message="That doesn't look like an email address." action={{ href: "/auth", label: "Try again" }} />, 400);
+    }
+    return sendSignInLink(c, parsed.data.toLowerCase(), { next: safeLocalPath(c.get("form").next) });
   });
 
   app.get("/auth/link/:token", async (c) => {
@@ -1227,8 +1238,10 @@ export function createApp(db: Database, options: AppOptions = {}) {
       "update sessions set email = ?, patron_id = ?, staff_role = ?, expires_at = ? where id_hash = ?",
       [row.email, patron?.id ?? null, staff?.role ?? null, expires.toISOString(), c.get("sessionHash")],
     );
-    const next = c.req.query("next");
-    if (next && next.startsWith("/")) return c.redirect(next);
+    // ACCT-3: the address is confirmed but belongs to nobody yet, so carry on registering.
+    if (!patron && !staff) return c.redirect("/register");
+    const next = safeLocalPath(c.req.query("next"));
+    if (next) return c.redirect(next);
     return c.redirect(staff ? "/staff" : "/account");
   });
 
@@ -1282,7 +1295,7 @@ export function createApp(db: Database, options: AppOptions = {}) {
     const signedIn = await linkGoogleProfile(db, profile, c.get("sessionHash"), now(), { bucket: options.bucket, fetch: options.fetch });
     if (signedIn === "register") {
       await db.run("update sessions set email = ? where id_hash = ?", [profile.email, c.get("sessionHash")]);
-      const params = new URLSearchParams({ email: profile.email, given: profile.givenName, family: profile.familyName });
+      const params = new URLSearchParams({ given: profile.givenName, family: profile.familyName });
       return c.html(
         <MessagePage
           title="Sign in"
@@ -3472,25 +3485,47 @@ export function createApp(db: Database, options: AppOptions = {}) {
 
   app.get("/register", async (c) => {
     if (c.get("patronId") != null) return c.redirect("/account");
+    // ACCT-3: the details form opens only once the address is confirmed, by Google or by an emailed link.
+    if (!c.get("email")) {
+      return c.html(
+        <RegisterStartPage
+          csrf={c.get("csrf")}
+          googleConfigured={Boolean(options.googleClientId)}
+          mailConfigured={Boolean(options.mail) || isLocalRequest(c)}
+        />,
+      );
+    }
     const categories = await patronCategories(db);
     return c.html(
       <RegisterPage
         csrf={c.get("csrf")}
-        email={c.req.query("email") ?? c.get("email")}
+        email={c.get("email")}
         surname={c.req.query("family") ?? ""}
         firstName={c.req.query("given") ?? ""}
         categories={categories}
-        lockedEmail={c.get("email") !== ""}
       />,
     );
   });
 
+  app.post("/register/email", async (c) => {
+    if (c.get("patronId") != null) return c.redirect("/account");
+    const parsed = z.string().trim().email().max(254).safeParse(c.get("form").email);
+    if (!parsed.success) {
+      return c.html(<ErrorPage title="Register" message="That doesn't look like an email address." action={{ href: "/register", label: "Try again" }} />, 400);
+    }
+    return sendSignInLink(c, parsed.data.toLowerCase(), { registering: true });
+  });
+
   app.post("/register", async (c) => {
     if (c.get("patronId") != null) return c.redirect("/account");
+    // Only a confirmed address can register: anyone can type someone else's.
+    const email = c.get("email");
+    if (!email) return c.redirect("/register");
     const form = c.get("form");
     if (form.agree !== "1") return c.html(<MessagePage title="Register" message="Please agree to the library terms." />, 400);
-    const email = z.string().email().parse(form.email).toLowerCase();
-    if (c.get("email") && c.get("email") !== email) return c.html(<ErrorPage title="Register" message="That form was not valid." action={{ href: "/register", label: "Back" }} />, 400);
+    if (z.string().email().parse(form.email).toLowerCase() !== email) return c.html(<ErrorPage title="Register" message="That form was not valid." action={{ href: "/register", label: "Back" }} />, 400);
+    const taken = await db.get<{ n: number }>("select count(*) as n from patrons where lower(email) = ? and anonymised_at is null", [email]);
+    if ((taken?.n ?? 0) > 0) return c.html(<MessagePage title="Register" message="The library already has a borrower with that email address. Please ask at the desk." />, 409);
     const surname = z.string().min(1).max(200).parse(form.surname);
     const firstName = z.string().max(200).parse(form.first_name ?? "");
     const phone = z.string().min(1).max(40).parse(form.phone);
@@ -4373,6 +4408,9 @@ export function createApp(db: Database, options: AppOptions = {}) {
 
   return app;
 }
+
+/** Registration emails nobody new while this many sign-in links are live (they last 30 minutes). */
+export const MAX_LIVE_LINKS_FOR_NEW_ADDRESSES = 30;
 
 /** More active filters than this and the search page skips facet counts. */
 export const MAX_FACETED_FILTERS = 2;

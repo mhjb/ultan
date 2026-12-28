@@ -407,7 +407,7 @@ describe("catalogue and lending", () => {
     const accountHtml = await account.text();
     expect(accountHtml).toContain("Borrowing history");
     expect(accountHtml).toContain('<time datetime="2026-01-20">');
-    const guest = await session(db, { token: "guest-token" });
+    const guest = await session(db, { token: "guest-token", email: "bea@example.org.nz" });
     const registered = await app.request("http://example.org.nz/register", {
       method: "POST",
       headers: { cookie: guest.cookie, "content-type": "application/x-www-form-urlencoded" },
