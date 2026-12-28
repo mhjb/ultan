@@ -1,5 +1,6 @@
 /** OPAC record page display (UX-133–142). Pure formatting over MARC and copy rows. */
 
+import { safeLocalPath } from "./local-path.ts";
 import { digitsOnlyIsbn } from "./isbn.ts";
 import type { MarcRecord } from "./marc.ts";
 import { fieldsWithTag, subfield } from "./marc.ts";
@@ -223,8 +224,7 @@ export function recordPageTitle(titleProper: string, fallbackTitle: string): str
 
 /** Safe return path for “Back to results” (same rules as auth next). */
 export function safeRecordFrom(value: string | undefined): string | undefined {
-  if (!value?.startsWith("/") || value.startsWith("//") || value.startsWith("/\\")) return undefined;
-  return value;
+  return safeLocalPath(value);
 }
 
 export function recordDetailHref(id: number, from?: string): string {

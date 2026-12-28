@@ -257,7 +257,8 @@ describe("UI review behaviours", () => {
   it("UX-127 register fields have autocomplete tokens", async () => {
     const db = await database();
     const app = createApp(db, { now: () => now });
-    const html = await (await app.request("http://example.org.nz/register")).text();
+    const { cookie } = await session(db, { token: "guest-token", email: "bea@example.org.nz" });
+    const html = await (await app.request("http://example.org.nz/register", { headers: { cookie } })).text();
     expect(html).toContain('autocomplete="family-name"');
     expect(html).toContain('autocomplete="given-name"');
     expect(html).toContain('autocomplete="email"');
