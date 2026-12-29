@@ -121,7 +121,7 @@ export function kohaTarget(script: string, params: URLSearchParams): KohaTarget 
 const KOHA_RESULT_PARAMS = ["limit", "nolimit", "limit-yr", "offset", "sort_by", "expand", "format", "count"];
 
 /**
- * KOHA-5: links that only ever came from inside Koha's own pages (filters, paging, "ccl=" queries, record downloads). They have
+ * KOHA-8: links that only ever came from inside Koha's own pages (filters, paging, "ccl=" queries, record downloads). They have
  * no useful equivalent and crawlers walk them endlessly, so they are answered as gone without touching the
  * database. Plain searches such as ?idx=ti&q=grace still redirect.
  */

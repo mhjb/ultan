@@ -155,6 +155,13 @@ function joined(record: MarcRecord, tags: string[], codes: string[]): string {
   return parts.join(" ");
 }
 
+/** The publication year coded in the 008 (positions 7 to 10), for records with no date in the 260 or 264. */
+export function yearFrom008(record: MarcRecord): string {
+  const field = fieldsWithTag(record, "008")[0];
+  const value = field ? Object.values(field)[0] : "";
+  return typeof value === "string" ? (/^.{7}([12]\d{3})/.exec(value)?.[1] ?? "") : "";
+}
+
 export function extractRecord(record: MarcRecord): ExtractedRecord {
   const titleProper = first(record, "245", "a").replace(/[:/]\s*$/, "").trim();
   const subtitle = first(record, "245", "b").replace(/[:/]\s*$/, "").trim();
@@ -162,7 +169,7 @@ export function extractRecord(record: MarcRecord): ExtractedRecord {
   const author = first(record, "100", "a").replace(/[,.]\s*$/, "") || first(record, "110", "a");
   const publisher = first(record, "264", "b") || first(record, "260", "b");
   const yearSource = first(record, "264", "c") || first(record, "260", "c");
-  const pubYear = yearSource.match(/\d{4}/)?.[0] ?? "";
+  const pubYear = yearSource.match(/\d{4}/)?.[0] ?? yearFrom008(record);
   const isbns = fieldsWithTag(record, "020").flatMap((field) => isbnIndexForms(subfield(field, "a")));
   const classNumber = first(record, "050", "a") || first(record, "090", "a");
   const cutter = first(record, "050", "a") ? first(record, "050", "b") : first(record, "090", "b");

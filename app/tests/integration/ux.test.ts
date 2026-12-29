@@ -502,6 +502,23 @@ describe("UI review behaviours", () => {
     expect(html).not.toContain("<html");
   });
 
+  it("OPAC-2 subject headings that differ only by capitals are one filter, named by the commoner form", async () => {
+    const db = await database();
+    await catalogue(db);
+    for (const [index, subject] of ["Christian Life", "Christian Life", "Christian life", "Prayer"].entries()) {
+      await insertRecord(db, marcFromQuickForm({
+        title: `Example ${index}`, author: "B. Example", isbn: "", edition: "", publisher: "", pubYear: "", extent: "",
+        series: "", note: "", summary: "", subjects: [subject], lcClass: "", lcCutter: "", dewey: "",
+      }), { now: now.toISOString(), actor: "test", source: "staff edit" });
+    }
+    const { searchRecords } = await import("../../src/services/search.ts");
+    const { facets } = await searchRecords(db, "example", {});
+    const subjects = facets.filter((facet) => facet.name === "subject");
+    expect(subjects).toContainEqual({ name: "subject", value: "Christian Life", count: 3 });
+    expect(subjects.map((facet) => facet.value)).not.toContain("Christian life");
+    expect((await searchRecords(db, "example", { subject: "Christian Life" })).total).toBe(3);
+  });
+
   it("UX-63 facets refine and stay in the DOM", async () => {
     const db = await database();
     await catalogue(db);
@@ -707,7 +724,7 @@ describe("UI review behaviours", () => {
     expect(await (await app.request("http://example.org.nz/?q=example")).text()).not.toContain("home-welcome");
   });
 
-  it("KOHA-5 answers old Koha filter links as gone without a query, and OPAC-10 keeps the home page to a few queries", async () => {
+  it("KOHA-8 answers old Koha filter links as gone without a query, and OPAC-10 keeps the home page to a few queries", async () => {
     const db = await database();
     await catalogue(db);
     await db.run("update items set labelled_at = ?", [now.toISOString()]);

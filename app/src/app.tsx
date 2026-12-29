@@ -517,7 +517,7 @@ export function createApp(db: Database, options: AppOptions = {}) {
       return c.redirect(url.toString(), method === "GET" || method === "HEAD" ? 301 : 308);
     });
   }
-  // KOHA-5: registered before anything that reads the database, so crawlers on old filter links cost nothing.
+  // KOHA-8: registered before anything that reads the database, so crawlers on old filter links cost nothing.
   app.use("*", async (c, next) => {
     const url = new URL(c.req.url);
     if (!isRetiredKohaSearch(url.pathname, url.searchParams)) return next();

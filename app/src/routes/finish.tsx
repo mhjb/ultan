@@ -31,7 +31,7 @@ import {
   vocabularyCode,
   weeklySummary,
 } from "../domain/finish.ts";
-import { normaliseHeading, subfields, tagOf, type MarcRecord } from "../domain/marc.ts";
+import { normaliseHeading, subfields, tagOf, yearFrom008, type MarcRecord } from "../domain/marc.ts";
 import { displayTitle } from "../domain/text.ts";
 import { checkinBarcode } from "../services/circulation.ts";
 import { monthlyVisionSpend } from "../services/imprint-extract.ts";
@@ -1334,11 +1334,11 @@ export function registerFinish(
 }
 
 async function citationFile(c: { req: { param(name: string): string }; text: (body: string, status?: number, headers?: Record<string, string>) => Response }, db: Database, kind: "ris" | "bib") {
-  const record = await db.get<{ title: string; author: string; pub_year: string; publisher: string }>("select title, author, pub_year, publisher from records where id = ?", [Number(c.req.param("id"))]);
+  const record = await db.get<{ title: string; author: string; pub_year: string; publisher: string; marc: string }>("select title, author, pub_year, publisher, marc from records where id = ?", [Number(c.req.param("id"))]);
   if (!record) return c.text("Record not found.", 404);
   const source: CitationSource = {
     authors: record.author ? [record.author] : [],
-    year: record.pub_year,
+    year: record.pub_year || yearFrom008(JSON.parse(record.marc) as MarcRecord),
     title: record.title,
     edition: "",
     publisher: record.publisher,
