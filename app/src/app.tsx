@@ -83,7 +83,7 @@ import {
   type SocialImage,
 } from "./web/seo.tsx";
 import { staffShell } from "./web/staff-context.ts";
-import { LAST_BACKUP_KEY, saveBackup } from "./jobs/backup.ts";
+import { driveCopyStatus, LAST_BACKUP_KEY, saveBackup } from "./jobs/backup.ts";
 import { previewNotices } from "./jobs/notices.ts";
 import { calendarDate, formatDate } from "./domain/clock.ts";
 import { COVER_ACCEPT, COVER_IMAGE_TYPES } from "./domain/images.ts";
@@ -101,6 +101,8 @@ import {
 } from "./services/covers.ts";
 import { extractFromImprintPhotos, loadVisionConfig, monthlyVisionSpend } from "./services/imprint-extract.ts";
 import { registerFinish } from "./routes/finish.tsx";
+import { BACKUPS_PATH, DRIVE_STATE, finishDriveConnection, registerBackups } from "./routes/backups.tsx";
+import { driveConnection } from "./services/google-drive.ts";
 import { registerLabelSettings } from "./routes/label-settings.tsx";
 import { registerPatronMerge } from "./routes/patron-merge.tsx";
 import { fetchGooglePicture } from "./services/patron-photo.ts";
@@ -529,6 +531,9 @@ export function createApp(db: Database, options: AppOptions = {}) {
     );
   });
   const now = () => options.now?.() ?? new Date();
+  const drive = options.googleClientId && options.googleClientSecret
+    ? { clientId: options.googleClientId, clientSecret: options.googleClientSecret, fetch: options.fetch }
+    : undefined;
   const copySearchLimiter = createRateLimiter({ limit: 30, windowMs: 60_000 });
 
   async function resolveDefaultBranch(
@@ -1297,10 +1302,17 @@ export function createApp(db: Database, options: AppOptions = {}) {
       "select oauth_state, oauth_verifier from sessions where id_hash = ?",
       [c.get("sessionHash")],
     );
+    if (!code && state.startsWith(DRIVE_STATE)) return flashRedirect(c, BACKUPS_PATH, "Google Drive was not connected.");
     if (!code || !pending?.oauth_state || !pending.oauth_verifier || !safeEqual(state, pending.oauth_state)) {
       return c.html(<ErrorPage title="Sign in" message="That Google sign-in could not be confirmed. Start again from the sign-in page." action={{ href: "/auth", label: "Sign in" }} />, 400);
     }
     const redirectUri = new URL("/auth/google/callback", c.req.url).toString();
+    if (state.startsWith(DRIVE_STATE)) {
+      // REP-10: only an admin can start this, so only an admin can finish it.
+      await db.run("update sessions set oauth_state = null, oauth_verifier = null where id_hash = ?", [c.get("sessionHash")]);
+      if (!drive || c.get("staffRole") !== "admin") return c.html(<ErrorPage title="Backups" message="An admin has to do that." action={{ href: "/auth", label: "Sign in" }} />, 403);
+      return finishDriveConnection(c, db, drive, { code, verifier: pending.oauth_verifier, redirectUri });
+    }
     const exchange = options.googleExchange ?? (options.googleClientId && options.googleClientSecret
       ? (input: { code: string; verifier: string; redirectUri: string }) => exchangeGoogleCode({
           ...input,
@@ -1482,7 +1494,9 @@ export function createApp(db: Database, options: AppOptions = {}) {
     const lastBackup = await setting(db, LAST_BACKUP_KEY);
     // REP-9: "none yet" is a warning too, so a job that never works doesn't go unnoticed.
     const backupLate = now().getTime() - new Date(lastBackup ?? 0).getTime() > 2 * 86_400_000;
+    const driveCopy = (await driveConnection(db)) ? await driveCopyStatus(db) : null;
     const attention = [
+      driveCopy?.error ? { href: BACKUPS_PATH, label: "The last backup was not copied to Google Drive" } : null,
       options.bucket && backupLate ? { href: "#backup", label: lastBackup ? "No backup for more than two days" : "No backup saved yet" } : null,
       (pending?.n ?? 0) > 0 ? { href: "/staff/patrons?status=pending", label: `${pending?.n} registration waiting` } : null,
       (overdue?.n ?? 0) > 0 ? { href: "/staff/reports/overdues", label: `${overdue?.n} overdue` } : null,
@@ -4415,6 +4429,7 @@ export function createApp(db: Database, options: AppOptions = {}) {
   });
 
   registerFinish(app as unknown as Parameters<typeof registerFinish>[0], db, now, { fetch: options.fetch, secureCookies: options.secureCookies, bucket: options.bucket });
+  registerBackups(app as unknown as Parameters<typeof registerBackups>[0], db, now, { bucket: options.bucket, drive });
   registerLabelSettings(app as unknown as Parameters<typeof registerLabelSettings>[0], db);
 
   app.onError((error, c) => {
