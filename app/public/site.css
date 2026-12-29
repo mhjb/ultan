@@ -473,6 +473,8 @@ button:active, .button:active, .btn:active, .btn.primary:active {
 .cover { width: 48px; height: 72px; object-fit: cover; background: transparent; border: 1px solid var(--concrete); }
 .cover.large { width: 72px; height: 108px; }
 .cover-slot {
+  /* A span: left inline, the cover's size came from the empty line box and Chrome drew it a few pixels high. */
+  display: block;
   position: relative;
   width: 48px;
   height: 72px;
