@@ -17,8 +17,10 @@
   } else {
     scan();
   }
-  document.body?.addEventListener("htmx:afterSwap", (event) => {
-    const target = event.target;
-    if (target instanceof Element) scan(target);
-  });
+  for (const added of ["htmx:afterSwap", "covers:added"]) {
+    document.body?.addEventListener(added, (event) => {
+      const target = event.target;
+      if (target instanceof Element) scan(target);
+    });
+  }
 })();

@@ -56,7 +56,7 @@ function coverFallback(callNumber: string) {
 }
 
 /** Cover img over LC receipt; fade in via /covers.js (UX-112). */
-function CoverSlot(props: { recordId: number; callNumber?: string; large?: boolean }) {
+export function CoverSlot(props: { recordId: number; callNumber?: string; large?: boolean }) {
   const size = props.large ? "cover-slot large" : "cover-slot";
   return (
     <span class={size}>
@@ -595,6 +595,8 @@ export function RecordPage(props: {
   defaultPickup?: string;
   /** ACCT-5: the signed-in borrower already has a queued or waiting hold on this record. */
   alreadyHolding?: boolean;
+  /** OPAC-14: a copy has a call number, so /shelf.js can fetch the books beside it. */
+  shelf?: boolean;
 }) {
   const source = citationSource(props.record);
   const subjects = (JSON.parse(props.record.subjects) as string[]).filter((value) => value.trim());
@@ -619,6 +621,8 @@ export function RecordPage(props: {
       <meta name="citation_publication_date" content={props.record.pub_year} />
       <meta name="citation_publisher" content={props.record.publisher} />
       <script src="/cite-copy.js" defer />
+      {props.shelf ? <link rel="stylesheet" href="/shelf.css" /> : null}
+      {props.shelf ? <script src="/shelf.js" defer /> : null}
     </>
   );
   return (
@@ -775,6 +779,7 @@ export function RecordPage(props: {
           ) : null}
         </div>
       </article>
+      {props.shelf ? <div data-shelf={`/records/${props.record.id}/shelf`} /> : null}
     </Layout>
   );
 }

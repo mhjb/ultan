@@ -824,6 +824,85 @@ describe("UI review behaviours", () => {
     expect(await plan("select id from records where koha_biblionumber = ?")).toContain("records_koha_biblionumber");
   });
 
+  it("OPAC-14 the bookshelf shows a book among its neighbours by call number and carries on along the shelf", async () => {
+    const db = await database();
+    const add = async (title: string, callNumbers: string[]) => {
+      const recordId = await insertRecord(db, marcFromQuickForm({
+        title, author: "", isbn: "", edition: "", publisher: "", pubYear: "", extent: "", series: "", note: "", summary: "", subjects: [], lcClass: "", lcCutter: "", dewey: "",
+      }), { now: now.toISOString(), actor: "test", source: "staff edit" });
+      for (const [index, callNumber] of callNumbers.entries()) {
+        await insertItem(db, { recordId, homeBranch: "NORTH", currentBranch: "NORTH", barcode: `S-${recordId}-${index}`, callNumber, itemType: "BOOK", now: now.toISOString(), actor: "test" });
+      }
+      return recordId;
+    };
+    // Added out of order: BX100 to BX129, then a title with three copies, one lost, one withdrawn and one unclassified.
+    const ids = new Map<number, number>();
+    for (let n = 29; n >= 0; n -= 1) ids.set(n, await add(`Shelf book ${n}`, [`BX${100 + n} .A1`]));
+    const copies = await add("Three copies", ["BX114.5 .A1", "BX114.5 .A1", "BX114.5 .A1"]);
+    const lost = await add("Lost book", ["BX114.6 .A1"]);
+    const withdrawn = await add("Withdrawn book", ["BX114.7 .A1"]);
+    const unclassified = await add("No call number", [""]);
+    await db.run("update items set lost = 1 where record_id = ?", [lost]);
+    await db.run("update items set withdrawn = 1 where record_id = ?", [withdrawn]);
+
+    const app = createApp(db, { now: () => now });
+    const get = (path: string, headers: Record<string, string> = { "x-shelf": "1" }) => app.request(`http://example.org.nz${path}`, { headers, redirect: "manual" });
+    const shown = (html: string) => [...html.matchAll(/data-record="(\d+)"/g)].map((match) => Number(match[1]));
+    const range = (from: number, to: number) => Array.from({ length: to - from + 1 }, (_, index) => ids.get(from + index)!);
+
+    const middle = ids.get(15)!;
+    const first = await (await get(`/records/${middle}/shelf`)).text();
+    expect(shown(first)).toEqual([...range(6, 14), copies, ...range(15, 25)]);
+    expect(first).toMatch(new RegExp(`data-record="${middle}" class="current" aria-current="true"`));
+    expect(first).not.toContain(`href="/records/${middle}"`);
+    const before = /data-before="(\d+)"/.exec(first)![1]!;
+    const after = /data-after="(\d+)"/.exec(first)![1]!;
+
+    const right = await (await get(`/records/${middle}/shelf?after=${after}`)).text();
+    expect(shown(right)).toEqual(range(26, 29));
+    expect(right).not.toContain("data-after");
+    const left = await (await get(`/records/${middle}/shelf?before=${before}`)).text();
+    expect(shown(left)).toEqual(range(0, 5));
+    expect(left).not.toContain("data-before");
+
+    // A lost book still shows where it would stand; an unclassified one has no shelf.
+    expect(shown(await (await get(`/records/${lost}/shelf`)).text())).toEqual([...range(6, 14), copies, lost, ...range(15, 24)]);
+    expect((await get(`/records/${unclassified}/shelf`)).status).toBe(204);
+    expect((await get(`/records/${middle}/shelf?after=x`)).status).toBe(400);
+    expect(await (await get(`/records/${middle}`, {})).text()).toContain(`data-shelf="/records/${middle}/shelf"`);
+    expect(await (await get(`/records/${unclassified}`, {})).text()).not.toContain("data-shelf");
+  });
+
+  it("OPAC-7 the cover slot is a block, so a record page cover is drawn at full size", () => {
+    const css = readFileSync(fileURLToPath(new URL("../../public/site.css", import.meta.url)), "utf8");
+    expect(/^\.cover-slot \{[^}]*\}/m.exec(css)?.[0]).toContain("display: block;");
+  });
+
+  it("OPAC-14 gives crawlers no new links, and reads the shelf through an index", async () => {
+    const db = await database();
+    const id = await catalogue(db);
+    const queries: string[] = [];
+    const app = createApp({ ...db, all: (sql, params) => { queries.push(sql); return db.all(sql, params); } }, { now: () => now });
+    const page = await (await app.request(`http://example.org.nz/records/${id}`)).text();
+    expect(page).not.toMatch(/href="[^"]*\/shelf["?]/);
+    queries.length = 0;
+    const opened = await app.request(`http://example.org.nz/records/${id}/shelf`, { redirect: "manual" });
+    expect(opened.headers.get("location")).toBe(`/records/${id}`);
+    expect(queries.filter((sql) => /items|records/.test(sql))).toEqual([]);
+    expect(await (await app.request("http://example.org.nz/robots.txt")).text()).toContain("Disallow: /records/*/shelf");
+
+    const visits = await db.all("select * from usage_days");
+    await app.request(`http://example.org.nz/records/${id}/shelf`, { headers: { "x-shelf": "1" } });
+    expect(await db.all("select * from usage_days")).toEqual(visits);
+    const runs = queries.filter((sql) => /call_number_sort, id\)/.test(sql));
+    expect(runs).toHaveLength(2);
+    for (const sql of runs) {
+      const plan = (await db.all<{ detail: string }>(`explain query plan ${sql}`, ["BX", 1])).map((row) => row.detail).join("\n");
+      expect(plan).toMatch(/SEARCH items USING COVERING INDEX items_shelf/);
+      expect(plan).not.toContain("TEMP B-TREE");
+    }
+  });
+
   it("OPAC-9 reuses cached browse counts instead of scanning items on every home page", async () => {
     const db = await database();
     await catalogue(db);
