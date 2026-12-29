@@ -1,3 +1,4 @@
+import { parseNoticeDays } from "../domain/notices.ts";
 import { lcSortKey } from "../domain/call-number.ts";
 import { Hono } from "hono";
 import { setCookie } from "hono/cookie";
@@ -99,6 +100,10 @@ const SETTING_KEYS = [
   "theme_body_font",
   "cursor_party_url",
 ] as const;
+
+/** NOTE-1 */
+const NOTICE_DAY_SETTINGS: ReadonlySet<string> = new Set(["due_soon_days", "overdue_days"]);
+const NOTICE_DAYS_INVALID = "Notice days must be whole numbers separated by commas, such as 1, 14, 28. Leave it blank to send none.";
 
 /** BRAND-7 */
 const CURSOR_PARTY_INVALID = "The cursor party script must be an https address ending in .js, such as https://cursors.example.org.nz/cursors.js.";
@@ -841,8 +846,8 @@ export function registerFinish(
       site_description: "One or two sentences shown under the home page in search results and link previews. Leave blank for a generated one.",
       timezone: "Used for due dates and notices",
       card_prefix: "Prefix for new card numbers",
-      due_soon_days: "Days before due for a reminder",
-      overdue_days: "Comma-separated days overdue for each notice, e.g. 1,14,28",
+      due_soon_days: "Days before due for a reminder. Blank sends none.",
+      overdue_days: "Comma-separated days overdue for each notice, e.g. 1,14,28. Blank sends none.",
       desk_sound: "Play a tone on desk scan success or error",
       notices_enabled: "Email due-date and overdue notices each morning. Leave off while another system still sends them.",
       theme_colour: "Header band, buttons and link underlines. A hex colour such as #1B6E3A; leave blank for the house buttercup. Text on it switches to white or ink, whichever reads better.",
@@ -988,8 +993,14 @@ export function registerFinish(
       if (key === "cursor_party_url" && value.trim() && !cursorPartyScript(value)) {
         return c.html(<MessagePage title="Settings" message={CURSOR_PARTY_INVALID} staff />, 400);
       }
+      if (NOTICE_DAY_SETTINGS.has(key) && !parseNoticeDays(value)) {
+        return c.html(<MessagePage title="Settings" message={NOTICE_DAYS_INVALID} staff />, 400);
+      }
       await db.run("insert into settings (key, value) values (?, ?) on conflict(key) do update set value = excluded.value", [key, value]);
       return c.redirect("/staff/settings");
+    }
+    for (const key of NOTICE_DAY_SETTINGS) {
+      if (key in form && !parseNoticeDays(form[key] ?? "")) return c.html(<MessagePage title="Settings" message={NOTICE_DAYS_INVALID} staff />, 400);
     }
     // BRAND-6: normalise theme values before the generic save, and refuse a colour we can't read.
     if ("theme_colour" in form) {

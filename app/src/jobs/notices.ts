@@ -1,5 +1,5 @@
 import { fillSubject, fillTemplate, renderEmailBody } from "../domain/email-templates.ts";
-import { noticeForLoan, noticesAllowed } from "../domain/notices.ts";
+import { noticeForLoan, noticesAllowed, parseNoticeDays } from "../domain/notices.ts";
 import { displayAuthor } from "../domain/text.ts";
 import type { Database } from "../db/database.ts";
 import { loadTemplate, setting } from "../db/queries.ts";
@@ -53,8 +53,9 @@ export async function previewNotices(db: Database, now: Date): Promise<{ to: str
 
 async function noticeGroups(db: Database, now: Date) {
   const zone = (await setting(db, "timezone")) ?? "UTC";
-  const dueSoonDays = Number((await setting(db, "due_soon_days")) ?? "3");
-  const overdueDays = JSON.parse((await setting(db, "overdue_days")) ?? "[1,14,28]") as number[];
+  // A setting that can't be read sends nothing of that kind, and never stops the rest of the morning's work.
+  const dueSoonDays = parseNoticeDays((await setting(db, "due_soon_days")) ?? "3")?.[0] ?? null;
+  const overdueDays = parseNoticeDays((await setting(db, "overdue_days")) ?? "1,14,28") ?? [];
   const loans = await db.all<{
     patron_id: number;
     email: string;
