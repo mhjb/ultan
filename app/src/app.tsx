@@ -118,6 +118,7 @@ import {
   ConfirmPage,
   DeskCheckinPage,
   DeskCheckoutPage,
+  LendAnywayForm,
   DeskCheckoutWorkspace,
   ErrorPage,
   HomePage,
@@ -1983,7 +1984,7 @@ export function createApp(db: Database, options: AppOptions = {}) {
       patron?: DeskPatron | null;
       rows?: { title: string; barcode: string; callNumber?: string; dueAt: string; ok: boolean; message?: string }[];
       error?: string;
-      override?: boolean;
+      confirm?: boolean;
       matchCount?: number;
     }) => (
       <DeskCheckoutPage
@@ -2047,7 +2048,7 @@ export function createApp(db: Database, options: AppOptions = {}) {
             {row.ok ? (
               <>✓ <cite>{row.title}</cite>{row.callNumber ? <> · <span class="call">{row.callNumber}</span></> : null} · due {row.dueAt.slice(0, 10)}</>
             ) : (
-              <>✗ {row.message}</>
+              <>✗ {row.message}{!result.ok && result.needsConfirm ? <LendAnywayForm csrf={c.get("csrf")} patronId={patronId} barcode={barcode} /> : null}</>
             )}
           </li>
           {result.ok && result.holdFilled ? <li id={`desk-hold-${result.holdFilled}`} hx-swap-oob="delete" /> : null}
@@ -2060,7 +2061,7 @@ export function createApp(db: Database, options: AppOptions = {}) {
         patron: result.ok ? await deskPatronCard(db, patronId, now()) : patronCard,
         rows: [row],
         error: result.ok ? undefined : result.message,
-        override: !result.ok,
+        confirm: !result.ok && result.needsConfirm === true,
       }),
       result.ok ? 200 : 422,
     );
