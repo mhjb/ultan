@@ -7,7 +7,6 @@
 .shelf-books li { flex: 0 0 7rem; margin: 0; padding-top: var(--space-s2); border-top: 4px solid transparent; }
 .shelf-books li.current { border-top-color: var(--ink); }
 .shelf-book { display: block; color: var(--ink); text-decoration: none; }
-.shelf-book .cover-slot { display: block; }
 .shelf-book :is(.cover-slot, .cover, .cover-fallback) { width: 7rem; height: 10.5rem; }
 .shelf-title { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; margin: var(--space-s2) 0 var(--space-s1); font-size: 14px; line-height: 20px; }
 a.shelf-book:hover .shelf-title { text-decoration: underline; }

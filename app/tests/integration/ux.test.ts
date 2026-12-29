@@ -873,6 +873,11 @@ describe("UI review behaviours", () => {
     expect(await (await get(`/records/${unclassified}`, {})).text()).not.toContain("data-shelf");
   });
 
+  it("OPAC-7 the cover slot is a block, so a record page cover is drawn at full size", () => {
+    const css = readFileSync(fileURLToPath(new URL("../../public/site.css", import.meta.url)), "utf8");
+    expect(/^\.cover-slot \{[^}]*\}/m.exec(css)?.[0]).toContain("display: block;");
+  });
+
   it("OPAC-14 gives crawlers no new links, and reads the shelf through an index", async () => {
     const db = await database();
     const id = await catalogue(db);
