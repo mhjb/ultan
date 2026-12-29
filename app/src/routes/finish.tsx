@@ -102,7 +102,12 @@ const SETTING_KEYS = [
 ] as const;
 
 /** NOTE-1 */
-const NOTICE_DAY_SETTINGS: ReadonlySet<string> = new Set(["due_soon_days", "overdue_days"]);
+const noticeDaysProblem = (key: string, value: string): string | null => {
+  if (key !== "due_soon_days" && key !== "overdue_days") return null;
+  const days = parseNoticeDays(value);
+  if (!days) return NOTICE_DAYS_INVALID;
+  return key === "due_soon_days" && days.length > 1 ? "Reminder days before due takes one number, such as 3. Leave it blank to send none." : null;
+};
 const NOTICE_DAYS_INVALID = "Notice days must be whole numbers separated by commas, such as 1, 14, 28. Leave it blank to send none.";
 
 /** BRAND-7 */
@@ -993,14 +998,14 @@ export function registerFinish(
       if (key === "cursor_party_url" && value.trim() && !cursorPartyScript(value)) {
         return c.html(<MessagePage title="Settings" message={CURSOR_PARTY_INVALID} staff />, 400);
       }
-      if (NOTICE_DAY_SETTINGS.has(key) && !parseNoticeDays(value)) {
-        return c.html(<MessagePage title="Settings" message={NOTICE_DAYS_INVALID} staff />, 400);
-      }
+      const daysProblem = noticeDaysProblem(key, value);
+      if (daysProblem) return c.html(<MessagePage title="Settings" message={daysProblem} staff />, 400);
       await db.run("insert into settings (key, value) values (?, ?) on conflict(key) do update set value = excluded.value", [key, value]);
       return c.redirect("/staff/settings");
     }
-    for (const key of NOTICE_DAY_SETTINGS) {
-      if (key in form && !parseNoticeDays(form[key] ?? "")) return c.html(<MessagePage title="Settings" message={NOTICE_DAYS_INVALID} staff />, 400);
+    for (const [key, value] of Object.entries(form)) {
+      const daysProblem = noticeDaysProblem(key, value);
+      if (daysProblem) return c.html(<MessagePage title="Settings" message={daysProblem} staff />, 400);
     }
     // BRAND-6: normalise theme values before the generic save, and refuse a colour we can't read.
     if ("theme_colour" in form) {
