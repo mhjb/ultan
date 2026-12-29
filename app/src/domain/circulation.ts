@@ -29,6 +29,7 @@ export type OpenLoan = {
   patronId: number;
   dueAt: string;
   renewals: number;
+  checkedOutAt: string;
 };
 
 export const BLOCK_CODES = [
@@ -41,12 +42,16 @@ export const BLOCK_CODES = [
   "TOO_MANY",
 ] as const;
 
-export const CONFIRM_CODES = ["ISSUED_TO_ANOTHER", "RESERVED", "RESERVE_WAITING"] as const;
+export const CONFIRM_CODES = ["ISSUED_TO_ANOTHER", "RESERVED", "RESERVE_WAITING", "NO_MORE_RENEWALS"] as const;
 
 export type BlockCode = (typeof BLOCK_CODES)[number];
 export type ConfirmCode = (typeof CONFIRM_CODES)[number];
 
 export type CheckoutDecision =
+  /** CIRC-5: this borrower already has the copy, so scanning it again renews that loan. */
+  | { outcome: "renew"; dueAt: string; renewals: number }
+  /** Scanned twice on the day it was lent: nothing to change. */
+  | { outcome: "already"; dueAt: string }
   | { outcome: "block"; code: BlockCode | ConfirmCode; message: string }
   | { outcome: "confirm"; code: ConfirmCode; message: string }
   | { outcome: "ok"; dueAt: string };
@@ -59,9 +64,10 @@ const MESSAGES: Record<BlockCode | ConfirmCode, string> = {
   EXPIRED: "This borrower's membership has expired.",
   DEBARRED: "This borrower is restricted.",
   TOO_MANY: "This borrower is at the loan limit.",
-  ISSUED_TO_ANOTHER: "This copy is on loan to someone else. Check it in first.",
+  ISSUED_TO_ANOTHER: "This copy is on loan to someone else. Lending it will check it in from them first.",
   RESERVED: "This copy is on hold for another borrower.",
   RESERVE_WAITING: "This borrower has overdue items.",
+  NO_MORE_RENEWALS: "This borrower already has this copy, with no renewals left.",
 };
 
 export function isRestricted(patron: PatronFlags, todayYmd: string): boolean {
@@ -161,8 +167,18 @@ export function decideCheckout(input: CheckoutInput): CheckoutDecision {
   if (input.patron.expiry && input.patron.expiry < today) return block("EXPIRED");
   if (isRestricted(input.patron, today)) return block("DEBARRED");
   if (!input.rule) return block("TOO_MANY");
+  if (input.openLoan && input.openLoan.patronId === input.patron.id) {
+    const loan = input.openLoan;
+    if (!input.overrideDueAt && calendarDate(new Date(loan.checkedOutAt), input.timeZone) === today) return { outcome: "already", dueAt: loan.dueAt };
+    if (input.staffOverride) {
+      const dueAt = input.overrideDueAt ?? dueInstant(today, input.rule.renewalDays, input.closedDays, input.timeZone);
+      return { outcome: "renew", dueAt, renewals: loan.renewals + 1 };
+    }
+    const renewal = decideRenewal({ ...input, openLoan: loan, rule: input.rule });
+    return renewal.outcome === "ok" ? { ...renewal, outcome: "renew" } : confirm(renewal.code);
+  }
   if (input.rule.maxLoans != null && input.openLoanCount >= input.rule.maxLoans) return block("TOO_MANY");
-  if (input.openLoan && input.openLoan.patronId !== input.patron.id) return confirm("ISSUED_TO_ANOTHER");
+  if (input.openLoan) return confirm("ISSUED_TO_ANOTHER");
   if (input.heldForOther) return confirm("RESERVED");
   if (input.overdueCount > 0) return confirm("RESERVE_WAITING");
   return okDue(input, today);
@@ -179,7 +195,7 @@ export type RenewDecision =
   | { outcome: "ok"; dueAt: string; renewals: number };
 
 export function decideRenewal(input: {
-  openLoan: OpenLoan;
+  openLoan: Pick<OpenLoan, "renewals">;
   rule: LoanRule;
   heldForOther: boolean;
   closedDays: ReadonlySet<string>;

@@ -133,7 +133,7 @@ describe("circulation rules", () => {
 
   it("CIRC-5 blocks a renewal when another patron holds the item", () => {
     const decision = decideRenewal({
-      openLoan: { patronId: 1, dueAt: "2026-11-20T00:00:00.000Z", renewals: 0 },
+      openLoan: { renewals: 0 },
       rule: { loanDays: 14, renewals: 2, renewalDays: 14, maxLoans: 10, holdsAllowed: 4 },
       heldForOther: true,
       closedDays: new Set(),

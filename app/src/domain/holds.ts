@@ -7,14 +7,25 @@ export type HoldRow = {
   status: HoldStatus;
   placedAt: string;
   priority: number;
+  /** The copy set aside, once the hold is waiting. */
+  itemId?: number | null;
 };
 
+const byPlace = (a: HoldRow, b: HoldRow) => a.placedAt.localeCompare(b.placedAt) || a.priority - b.priority || a.id - b.id;
+
 export function nextQueuedHold(holds: HoldRow[]): HoldRow | null {
-  return (
-    holds
-      .filter((hold) => hold.status === "queued")
-      .sort((a, b) => a.placedAt.localeCompare(b.placedAt) || a.priority - b.priority || a.id - b.id)[0] ?? null
-  );
+  return holds.filter((hold) => hold.status === "queued").sort(byPlace)[0] ?? null;
+}
+
+/**
+ * CIRC-3: whether lending this copy would jump the queue. It would if the copy is set aside for someone else, or if
+ * someone is queued ahead of this borrower. A copy already set aside for this borrower is theirs, whoever else waits.
+ */
+export function heldForSomeoneElse(holds: HoldRow[], input: { patronId: number; itemId: number }): boolean {
+  const setAside = holds.filter((hold) => hold.status === "waiting" && hold.itemId === input.itemId);
+  if (setAside.length > 0) return setAside.every((hold) => hold.patronId !== input.patronId);
+  const next = nextQueuedHold(holds);
+  return next != null && next.patronId !== input.patronId;
 }
 
 export function canPlaceHold(input: {

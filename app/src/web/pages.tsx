@@ -1685,12 +1685,25 @@ export function PatronSuggestList(props: { rows: PatronSuggestRow[]; csrf: strin
   );
 }
 
+/** CIRC-3: lend after a warning. Shown only when the warning is one staff may override. */
+export function LendAnywayForm(props: { csrf: string; patronId: number; barcode: string }) {
+  return (
+    <form class="inline-form" method="post" action="/staff/checkout" hx-post="/staff/checkout" hx-target="#desk-live" hx-swap="afterbegin">
+      {csrfField(props.csrf)}
+      <input type="hidden" name="patron_id" value={String(props.patronId)} />
+      <input type="hidden" name="barcode" value={props.barcode} />
+      <input type="hidden" name="override" value="1" />
+      <button class="btn secondary" type="submit">Lend anyway</button>
+    </form>
+  );
+}
+
 export function DeskCheckoutWorkspace(props: {
   csrf: string;
   patron?: DeskPatron | null;
   rows?: DeskCheckoutRow[];
   error?: string;
-  override?: boolean;
+  confirm?: boolean;
   matchCount?: number;
 }) {
   return (
@@ -1773,7 +1786,6 @@ export function DeskCheckoutWorkspace(props: {
                 aria-describedby={props.error ? "checkout-error" : undefined}
               />
             </label>
-            {props.override ? <input type="hidden" name="override" value="1" /> : null}
             <button class="btn primary" type="submit">Lend</button>
           </form>
           <button type="button" class="btn secondary desk-scan-open" data-desk-scan>Scan</button>
@@ -1781,13 +1793,7 @@ export function DeskCheckoutWorkspace(props: {
           {props.error ? (
             <div class="error" id="checkout-error" role="alert">
               <p>{props.error}</p>
-              <form class="inline-form" method="post" action="/staff/checkout" hx-post="/staff/checkout" hx-target="#desk-live" hx-swap="afterbegin">
-                {csrfField(props.csrf)}
-                <input type="hidden" name="patron_id" value={String(props.patron.id)} />
-                <input type="hidden" name="barcode" value={(props.rows ?? []).at(-1)?.barcode ?? ""} />
-                <input type="hidden" name="override" value="1" />
-                <button class="btn secondary" type="submit">Lend anyway</button>
-              </form>
+              {props.confirm ? <LendAnywayForm csrf={props.csrf} patronId={props.patron.id} barcode={(props.rows ?? []).at(-1)?.barcode ?? ""} /> : null}
             </div>
           ) : null}
           <DeskHoldsPanel csrf={props.csrf} patronId={props.patron.id} holds={props.patron.holds ?? []} />
@@ -1817,7 +1823,7 @@ export function DeskCheckoutPage(props: {
   patron?: DeskPatron | null;
   rows?: DeskCheckoutRow[];
   error?: string;
-  override?: boolean;
+  confirm?: boolean;
   matchCount?: number;
 }) {
   return (
