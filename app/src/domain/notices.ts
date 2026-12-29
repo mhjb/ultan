@@ -2,11 +2,18 @@ import { fillSubject, fillTemplate, renderEmailBody, templateDefinition } from "
 import { calendarDate, diffDays } from "./clock.ts";
 import { displayAuthor } from "./text.ts";
 
+/** NOTE-1: "1, 14, 28" or the older "[1,14,28]" as whole days, smallest first. Blank is none; null means it can't be read. */
+export function parseNoticeDays(value: string): number[] | null {
+  const parts = value.replace(/^\s*\[|\]\s*$/g, "").split(/[\s,]+/).filter(Boolean);
+  if (!parts.every((part) => /^\d{1,3}$/.test(part))) return null;
+  return [...new Set(parts.map(Number))].sort((a, b) => a - b);
+}
+
 export function noticeForLoan(
   dueAtIso: string,
   now: Date,
   timeZone: string,
-  dueSoonDays: number,
+  dueSoonDays: number | null,
   overdueDays: readonly number[],
 ): "due_soon" | "overdue" | null {
   const today = calendarDate(now, timeZone);
