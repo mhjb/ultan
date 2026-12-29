@@ -888,7 +888,7 @@ export function registerFinish(
       <Layout title="Settings" {...staffShell(c, "/staff/settings")} flash={takeFlash(c)}>
         <h1>Settings</h1>
         <p class="muted">
-          <a href="/staff/sources">Manage catalogue sources</a> · <a href="/staff/settings/labels">Label templates</a> · Photo extraction spend ({visionSpend.month}): NZ${visionSpend.totalNzd.toFixed(4)} ({visionSpend.calls} call{visionSpend.calls === 1 ? "" : "s"}).
+          <a href="/staff/sources">Manage catalogue sources</a> · <a href="/staff/settings/labels">Label templates</a> · <a href="/staff/settings/backups">Backups</a> · Photo extraction spend ({visionSpend.month}): NZ${visionSpend.totalNzd.toFixed(4)} ({visionSpend.calls} call{visionSpend.calls === 1 ? "" : "s"}).
         </p>
         <form class="stack" method="post" action="/staff/settings" enctype="multipart/form-data">
           {csrfField(c.get("csrf"))}

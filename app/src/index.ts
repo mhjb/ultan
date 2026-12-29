@@ -3,8 +3,9 @@ import { createApp } from "./app.tsx";
 import type { D1Like } from "./db/d1.ts";
 import { openD1 } from "./db/d1.ts";
 import { identity, setting } from "./db/queries.ts";
-import { shouldRunDailyJob } from "./domain/clock.ts";
-import { nightlyBackup } from "./jobs/backup.ts";
+import { calendarDate, shouldRunDailyJob } from "./domain/clock.ts";
+import { copyToDrive, nightlyBackup } from "./jobs/backup.ts";
+import { driveConnection } from "./services/google-drive.ts";
 import { runNotices } from "./jobs/notices.ts";
 import type { ObjectBucket } from "./storage.ts";
 import { sendWebPush } from "./services/web-push.ts";
@@ -69,7 +70,7 @@ async function runScheduled(env: Env): Promise<void> {
   const now = new Date();
   if (!shouldRunDailyJob(now, 7, zone)) return;
   // REP-9: first, and on its own, so trouble with notices never costs a backup and the reverse.
-  if (env.BUCKET) await nightlyBackup(db, env.BUCKET, now, zone).catch((error: unknown) => console.error("nightly backup failed", error));
+  if (env.BUCKET) await backUp(db, env, env.BUCKET, now, zone).catch((error: unknown) => console.error("nightly backup failed", error));
   await purgeExpiredSessions(db, now);
   const vapidPublic = env.VAPID_PUBLIC_KEY || (await setting(db, "vapid_public_key"));
   const vapidPrivate = env.VAPID_PRIVATE_KEY || (await setting(db, "vapid_private_key"));
@@ -92,6 +93,14 @@ async function runScheduled(env: Env): Promise<void> {
     mail ? (message) => mail({ ...message, replyTo }) : async () => ({ ok: false, error: "email service is not configured" }),
     sendPush,
   );
+}
+
+/** REP-9, REP-10: tonight's backup, then its copy in Google Drive if one is connected. */
+async function backUp(db: Database, env: Env, bucket: ObjectBucket, now: Date, zone: string): Promise<void> {
+  await nightlyBackup(db, bucket, now, zone);
+  if (!env.GOOGLE_CLIENT_ID || !env.GOOGLE_CLIENT_SECRET || !(await driveConnection(db))) return;
+  const copy = await copyToDrive(db, bucket, { clientId: env.GOOGLE_CLIENT_ID, clientSecret: env.GOOGLE_CLIENT_SECRET }, `nightly/${calendarDate(now, zone)}`, now);
+  if (copy.error) console.error("backup copy failed", copy.error);
 }
 
 /** Deletes expired sessions and sign-in tokens in bounded chunks so one run never holds the database for long. */
